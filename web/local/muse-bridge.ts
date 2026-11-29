@@ -61,7 +61,7 @@ async function museMissingAdvice(): Promise<string> {
     try {
         const response = await fetch("http://127.0.0.1:18610/healthz", { signal: AbortSignal.timeout(1500) });
         if (response.ok) {
-            return "检测到 Muse2API 正在运行（127.0.0.1:18610）。它是标准 OpenAI 接口，不归这个面板管——请到「渠道」标签页新建一个 OpenAI 格式渠道：地址填 http://127.0.0.1:18610/v1，Key 填 Muse2API 的 MUSE2API_KEY，模型选 muse-image（图片）或 muse-video（视频）。保存后回画布就能选到。";
+            return "检测到 Muse2API 正在运行（127.0.0.1:18610）。它走标准 OpenAI 接口，不归这个面板管——到「配置 → Muse」点「登录 Muse 账号」即可；账号可用后画布会自动把 muse-image / muse-video 接进模型下拉，不用手配渠道，也不用填密钥。";
         }
     } catch {
         // 18610 没服务，走下面的通用建议
@@ -146,7 +146,7 @@ export function createMuseBridge(options: BridgeOptions = {}) {
                         summary: "MuseCanvas 协议通道未启用（可选）。这不影响出图。",
                         notes: [
                             "出图不需要它：在画布顶部把生成通道切到「豆包」，登录豆包账号即可。",
-                            "如果你跑的是开源的 Muse2API（18610），它走「渠道」不走这个面板：新建 OpenAI 渠道，地址 http://127.0.0.1:18610/v1，模型 muse-image / muse-video。",
+                            "如果你跑的是开源的 Muse2API（18610），它走「渠道」不走这个面板：到「配置 → Muse」登录账号后，画布会自动把 muse-image / muse-video 接进模型下拉，不用手配地址和密钥。",
                             "如果你机器上装的是 MuseCanvas，在 canvas.config.json 里把 museInstall 指向它的 install.json。",
                         ],
                     });

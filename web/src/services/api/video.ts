@@ -215,8 +215,11 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
 }
 
 async function videoResultFromUrl(url: string, options?: RequestOptions): Promise<VideoGenerationResult> {
+    // 同源地址（本机画布转发出来的 Muse2API 媒体）不要再套一层本地代理，
+    // 否则会被转到 23210 上，反而取不到。
+    const sameOrigin = typeof window !== "undefined" && url.startsWith(`${window.location.origin}/`);
     try {
-        const response = await axios.get<Blob>(withLocalProxy(url), { responseType: "blob", signal: options?.signal });
+        const response = await axios.get<Blob>(sameOrigin ? url : withLocalProxy(url), { responseType: "blob", signal: options?.signal });
         await assertVideoBlob(response.data);
         return { blob: response.data };
     } catch (error) {

@@ -14,10 +14,26 @@ export function ConfigMuse() {
     const [accountLabel, setAccountLabel] = useState("");
     const [protocolNetwork, setProtocolNetwork] = useState<{ ok: boolean; route?: string; detail?: string } | null>(null);
     const [checkingProtocol, setCheckingProtocol] = useState(false);
+    // 装了 Muse2API 的机器只看新面板，旧的 MuseCanvas 那套直接不渲染。
+    // null = 还在探测，别急着去拉 MuseCanvas 状态（会白跑一次、还会闪一条错误）
+    const [muse2apiActive, setMuse2apiActive] = useState<boolean | null>(null);
     const { status, loading, loggingIn, error, hint, refresh, login } = useMuseStore();
     const connected = useConfigStore((state) => state.config.channels.some((channel) => channel.id === MUSE_CHANNEL_ID));
-    useEffect(() => { void refresh(); }, [refresh]);
-    useEffect(() => { void checkMuseProtocol().then(setProtocolNetwork).catch(() => setProtocolNetwork(null)); }, []);
+    useEffect(() => { if (muse2apiActive === false) void refresh(); }, [refresh, muse2apiActive]);
+    useEffect(() => {
+        let alive = true;
+        void (async () => {
+            try {
+                const response = await fetch("/muse2api/probe", { cache: "no-store" });
+                const data = (await response.json()) as { available?: boolean };
+                if (alive) setMuse2apiActive(Boolean(data?.available));
+            } catch {
+                if (alive) setMuse2apiActive(false);
+            }
+        })();
+        return () => { alive = false; };
+    }, []);
+    useEffect(() => { if (muse2apiActive === false) void checkMuseProtocol().then(setProtocolNetwork).catch(() => setProtocolNetwork(null)); }, [muse2apiActive]);
     const ready = status?.accounts.some((account) => account.ready);
     const stale = (status?.accounts || []).filter((account) => !account.ready);
     const removeStale = async () => {
@@ -41,9 +57,24 @@ export function ConfigMuse() {
     const fresh = Boolean(egress?.checked_at && egress.checked_at <= Date.now() / 1000 + 60 && Date.now() / 1000 - egress.checked_at <= 300);
     const known = Boolean(fresh && egress?.ip && /^[A-Z]{2}$/.test((egress.country || "").toUpperCase()));
     const cn = known && egress?.country?.toUpperCase() === "CN";
+    // 有 Muse2API 就只给新面板：旧那套（登录窗口/出口检测/协议状态）
+    // 只对闭源 MuseCanvas 有意义，留着只会让人困惑。
+    if (muse2apiActive === null) {
+        return (
+            <section className="space-y-5 py-2">
+                <p className="text-sm opacity-60">正在检测 Muse 环境…</p>
+            </section>
+        );
+    }
+    if (muse2apiActive) {
+        return (
+            <section className="space-y-5 py-2">
+                <ConfigMuse2api />
+            </section>
+        );
+    }
     return (
         <section className="space-y-5 py-2">
-            <ConfigMuse2api />
             <div>
                 <div className="flex items-center gap-2 text-base font-semibold">Muse {connected && ready ? <Tag color="success">已接入</Tag> : null}</div>
                 <p className="mt-2 text-sm opacity-65">Muse 负责生成图片和视频；Codex 负责 Agent 对话、规划与画布操作。连接后 Muse 会成为图片和视频的默认生成模型。</p>

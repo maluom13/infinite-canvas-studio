@@ -360,11 +360,11 @@ https://github.com/maluom13/infinite-canvas-studio/releases
 
 1. 下载源码 → `python -m venv venv` → 装依赖（用阿里云镜像）
 2. 写 `.env`：端口 `18610`、Chrome 路径、自定的 `MUSE2API_KEY`
-3. 启动服务，用 Chrome 扩展导入你自己的 muse.ai 账号
-4. 画布加一个 **OpenAI 格式**渠道：地址 `http://127.0.0.1:18610/v1`，Key 填 `.env` 里那个
-5. 模型填 `muse-image`（图片）、`muse-video`（视频）
+3. 启动服务
+4. 画布 → 配置 → **Muse** → 「登录 Muse 账号」，在弹出的窗口里登录你自己的 muse.ai 账号
+5. 完事。画布会自动建好渠道，模型下拉里直接有 `muse-image` / `muse-video`；账号和额度都在 Muse 面板里看
 
-因为接口就是标准 OpenAI 格式，**不需要写任何自定义脚本**。
+密钥由画布本地服务自己从 Muse2API 的 `.env` 读，**不需要手填**；接进渠道这一步也是自动的。
 
 ### 排查
 

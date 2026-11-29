@@ -1,189 +1,257 @@
 import { Alert, Button, Input, Tag } from "antd";
-import { LogIn, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Gauge, LogIn, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 
 /**
- * Muse2API 账号区。
+ * Muse 账号区。
  *
- * 为什么要单独一块：Muse2API 是标准 OpenAI 接口，账号靠浏览器会话导入，
- * 和旁边 MuseCanvas 那套（install.json → 池 + 协议）完全是两条线。
- * 但它对用户来说就是「我的 Muse 账号」，所以放在同一个 Muse 面板里，
- * 而不是把人赶去「渠道」页自己配。
+ * 用户视角只有一件事：登录我的 Muse 账号，然后看还剩多少额度。
+ * 所以这里刻意不暴露任何技术细节——不让他填 API Key（画布本地服务会自己从
+ * Muse2API 的 .env 里读），也不让他配地址（默认就是本机 18610）。
  *
- * 只有探测到 18610 上有 Muse2API 时才显示，没装的人看不到这一块。
+ * 只有探测到 Muse2API 在跑时才显示这一块；没装的机器看不到。
  */
 
-const BASE_KEY = "muse2api.base";
-const API_KEY = "muse2api.key";
-
-type Account = { id?: string; label?: string; enabled?: boolean; status?: string; expires_at?: number };
-type Stats = { total?: number; healthy?: number; expired?: number; error?: number };
-
-function readStore(name: string, fallback = "") {
-    try {
-        return localStorage.getItem(name) || fallback;
-    } catch {
-        return fallback;
-    }
-}
-
-function writeStore(name: string, value: string) {
-    try {
-        localStorage.setItem(name, value);
-    } catch {
-        // 隐私模式下写不进去，忽略
-    }
-}
+type Quota = { plan?: string; weeklyUsedPct?: number | null; weeklyReset?: string; extraLeft?: string; extraUsedPct?: number | null; extraExpires?: string; checkedAt?: number | null };
+type Account = { id?: string; label?: string; status?: string; ready?: boolean; expiresAt?: number | null; expiresEstimated?: boolean; useCount?: number; quota?: Quota | null };
+type Stats = { total?: number; ready?: number; expired?: number; error?: number };
+type Probe = { available?: boolean; base?: string; home?: string | null; hasKey?: boolean };
 
 export function ConfigMuse2api() {
     const [available, setAvailable] = useState(false);
-    const [base, setBase] = useState(() => readStore(BASE_KEY, "http://127.0.0.1:18610"));
-    const [apiKey, setApiKey] = useState(() => readStore(API_KEY));
+    const [base, setBase] = useState("http://127.0.0.1:18610");
+    const [hasKey, setHasKey] = useState(true);
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [stats, setStats] = useState<Stats | null>(null);
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState("");
     const [label, setLabel] = useState("");
+    const pollTimer = useRef<number | null>(null);
+    // 额度要真的开一次 muse.ai 面板，慢；只在进面板时补一次，之后交给「查额度」
+    const autoQuota = useRef(false);
 
-    // 探测：不需要 key，用来决定这块要不要显示
     useEffect(() => {
         let alive = true;
         void (async () => {
             try {
-                const response = await fetch(`/muse2api/probe?base=${encodeURIComponent(base)}`, { cache: "no-store" });
-                const data = (await response.json()) as { available?: boolean };
-                if (alive) setAvailable(Boolean(data?.available));
+                const response = await fetch("/muse2api/probe", { cache: "no-store" });
+                const data = (await response.json()) as Probe;
+                if (!alive) return;
+                setAvailable(Boolean(data?.available));
+                if (data?.base) setBase(data.base);
+                setHasKey(Boolean(data?.hasKey));
             } catch {
                 if (alive) setAvailable(false);
             }
         })();
         return () => {
             alive = false;
+            if (pollTimer.current) window.clearTimeout(pollTimer.current);
         };
-    }, [base]);
+    }, []);
 
-    const loadAccounts = useCallback(async () => {
-        if (!apiKey) return;
+    const loadAccounts = useCallback(async (silent = false) => {
         try {
-            const response = await fetch(`/muse2api/accounts?base=${encodeURIComponent(base)}`, {
-                cache: "no-store",
-                headers: { "X-Muse2API-Key": apiKey },
-            });
+            const response = await fetch(`/muse2api/accounts?base=${encodeURIComponent(base)}`, { cache: "no-store" });
             const data = (await response.json()) as { accounts?: Account[]; stats?: Stats; error?: string; detail?: string };
             if (data?.error || data?.detail) {
                 setMessage(String(data.error || data.detail));
-                return;
+                return [];
             }
-            setAccounts(data.accounts || []);
+            const list = data.accounts || [];
+            setAccounts(list);
             setStats(data.stats || null);
-            setMessage("");
+            if (!silent) setMessage("");
+            setHasKey(true);
+            // 有可用账号就把 Muse 渠道接进模型下拉，不然用户选模型时看不到 Muse
+            if (list.some((account) => account.ready)) void syncMuse2apiChannel();
+            return list;
         } catch (error) {
             setMessage(`读取账号失败：${error instanceof Error ? error.message : String(error)}`);
+            return [];
         }
-    }, [base, apiKey]);
+    }, [base]);
 
     useEffect(() => {
-        if (available && apiKey) void loadAccounts();
-    }, [available, apiKey, loadAccounts]);
-
-    if (!available) return null;
-
-    const saveAndReload = () => {
-        writeStore(BASE_KEY, base);
-        writeStore(API_KEY, apiKey);
-        void loadAccounts();
-    };
+        if (available) void loadAccounts();
+    }, [available, loadAccounts]);
 
     const startLogin = async () => {
-        if (!apiKey) {
-            setMessage("先填下面的 API Key（在 Muse2API 的 .env 里，m2a_ 开头）");
-            return;
-        }
-        writeStore(BASE_KEY, base);
-        writeStore(API_KEY, apiKey);
         setBusy("login");
         setMessage("");
         try {
-            const params = new URLSearchParams({ base, key: apiKey });
+            const params = new URLSearchParams({ base });
             if (label.trim()) params.set("label", label.trim());
             const response = await fetch(`/muse2api/login?${params.toString()}`, { method: "POST" });
             const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
             setMessage(data.ok ? data.message || "已打开登录窗口" : data.error || "启动失败");
-            if (data.ok) {
-                // 登录要人操作，等一会儿再刷新一次，让人看到结果
-                window.setTimeout(() => void loadAccounts(), 15000);
-            }
+            if (!data.ok) return;
+            // 登录要人操作，轮询几次把新账号接出来；登录窗口关掉就不再等
+            let attempts = 0;
+            const poll = async () => {
+                attempts += 1;
+                const list = await loadAccounts(true);
+                if (list.length && attempts < 24) pollTimer.current = window.setTimeout(() => void poll(), 5000);
+            };
+            pollTimer.current = window.setTimeout(() => void poll(), 8000);
         } catch (error) {
-            setMessage(`启动失败：${error instanceof Error ? error.message : String(error)}`);
+            setMessage(`启动登录窗口失败：${error instanceof Error ? error.message : String(error)}`);
         } finally {
             setBusy("");
         }
     };
 
+    const readQuota = async (account: Account) => {
+        if (!account.id) return;
+        setBusy(`quota:${account.id}`);
+        setMessage("");
+        try {
+            const params = new URLSearchParams({ base, id: account.id });
+            const response = await fetch(`/muse2api/quota?${params.toString()}`, { method: "POST" });
+            const data = (await response.json()) as { ok?: boolean; quota?: Quota; error?: string };
+            if (!data.ok || !data.quota) {
+                setMessage(data.error || "没读到额度，请稍后再试。");
+                return;
+            }
+            setAccounts((current) => current.map((item) => (item.id === account.id ? { ...item, quota: data.quota } : item)));
+            setMessage("额度已更新。");
+        } catch (error) {
+            setMessage(`读额度失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setBusy("");
+        }
+    };
+
+    // 进面板时如果所有账号都没读过额度，自动补一次，省得用户不知道要点按钮
+    useEffect(() => {
+        if (autoQuota.current || busy) return;
+        const target = accounts.find((account) => account.ready && !account.quota);
+        if (!target) return;
+        autoQuota.current = true;
+        void readQuota(target);
+        // readQuota 每次渲染都是新函数，这里只按账号变化触发
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [accounts, busy]);
+
+    if (!available) return null;
+
     return (
         <div className="space-y-3 rounded-lg border border-cyan-300/60 bg-cyan-50/50 p-4 dark:border-cyan-800 dark:bg-cyan-950/20">
             <div className="flex flex-wrap items-center gap-2">
-                <span className="text-base font-semibold">Muse2API 账号</span>
-                <Tag color="cyan">已连接 {base.replace(/^https?:\/\//, "")}</Tag>
-                <Tag color={accounts.length ? "success" : "warning"}>
+                <span className="text-base font-semibold">Muse 账号</span>
+                <Tag color={stats?.ready ? "success" : accounts.length ? "warning" : "default"}>
                     {accounts.length ? `${accounts.length} 个账号` : "还没有账号"}
                 </Tag>
-                {stats?.healthy != null ? <Tag>{stats.healthy} 个可用</Tag> : null}
+                {stats?.ready != null && accounts.length ? <Tag>{stats.ready} 个可用</Tag> : null}
+                {stats?.expired ? <Tag color="error">{stats.expired} 个已过期</Tag> : null}
             </div>
 
-            <p className="text-xs opacity-65">
-                这里管理的是 Muse2API（标准 OpenAI 接口）的账号。下面那一大块 MuseCanvas 的说明对本通道不适用，可以忽略。
-            </p>
+            <p className="text-sm opacity-65">登录一次即可，会话存在本机、48 小时自动续期。多账号会自动轮转。</p>
 
-            <div className="grid gap-2 sm:grid-cols-2">
-                <Input aria-label="Muse2API 地址" value={base} onChange={(event) => setBase(event.target.value)} placeholder="http://127.0.0.1:18610" />
-                <Input.Password aria-label="Muse2API 密钥" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="M2A_ 开头的 API Key" />
-            </div>
             <div className="flex flex-wrap gap-2">
-                <Button size="small" onClick={saveAndReload} loading={busy === "reload"}>
-                    保存并刷新
+                <Input
+                    aria-label="账号备注"
+                    className="max-w-[200px]"
+                    placeholder="备注（可不填）"
+                    value={label}
+                    onChange={(event) => setLabel(event.target.value)}
+                />
+                <Button type="primary" icon={<LogIn className="size-4" />} loading={busy === "login"} onClick={() => void startLogin()}>
+                    登录 Muse 账号
                 </Button>
-                <Button size="small" icon={<RefreshCw className="size-3.5" />} onClick={() => void loadAccounts()}>
-                    刷新账号
+                <Button icon={<RefreshCw className="size-3.5" />} onClick={() => void loadAccounts()}>
+                    刷新
                 </Button>
             </div>
 
-            <div className="space-y-2 border-t border-cyan-300/40 pt-3 dark:border-cyan-800/60">
-                <div className="text-sm font-medium">添加 Muse 账号</div>
-                <p className="text-xs opacity-65">点按钮会弹出一个独立浏览器窗口，在里面登录 muse.ai。登录完账号自动出现，窗口可以关掉。</p>
-                <div className="flex flex-wrap gap-2">
-                    <Input
-                        aria-label="账号备注"
-                        className="max-w-[220px]"
-                        placeholder="备注（可不填）"
-                        value={label}
-                        onChange={(event) => setLabel(event.target.value)}
-                    />
-                    <Button type="primary" icon={<LogIn className="size-4" />} loading={busy === "login"} onClick={() => void startLogin()}>
-                        添加 Muse 账号（弹出登录窗口）
-                    </Button>
-                </div>
-            </div>
+            <p className="text-xs opacity-55">点了会弹出一个独立浏览器窗口，在里面登录 muse.ai；登录完账号自动出现在下面，窗口可以关掉。</p>
 
+            {!hasKey ? (
+                <Alert
+                    showIcon
+                    type="warning"
+                    title="读不到 Muse2API 的密钥（它的安装目录里没有 .env）。请先确认 Muse2API 安装完整，或到它的目录里双击「启动.cmd」跑一次。"
+                />
+            ) : null}
             {message ? <Alert showIcon type="info" title={message} /> : null}
 
             {accounts.length ? (
-                <div className="space-y-1">
-                    {accounts.map((account, index) => (
-                        <div key={account.id || index} className="flex flex-wrap items-center gap-2 rounded-md bg-white/60 px-3 py-2 text-xs dark:bg-white/5">
-                            <span className="font-medium">{account.label || account.id || `账号 ${index + 1}`}</span>
-                            <Tag color={account.status === "error" ? "error" : account.enabled === false ? "default" : "success"}>
-                                {account.status === "error" ? "异常" : account.enabled === false ? "已停用" : "可用"}
-                            </Tag>
-                            {account.expires_at ? <span className="opacity-60">有效期至 {new Date(account.expires_at * 1000).toLocaleString()}</span> : null}
+                <div className="space-y-2">
+                    {accounts.map((account) => (
+                        <div key={account.id} className="rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
+                                <StatusTag status={account.status} />
+                                {account.useCount ? <span className="text-xs opacity-55">已用 {account.useCount} 次</span> : null}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs opacity-70">
+                                <span>{expiryText(account)}</span>
+                                {account.quota?.plan ? <span>{account.quota.plan}</span> : null}
+                                {account.quota?.weeklyUsedPct != null ? (
+                                    <span>
+                                        本周已用 {formatPct(account.quota.weeklyUsedPct)}
+                                        {account.quota.weeklyReset ? `（${account.quota.weeklyReset} 重置）` : ""}
+                                    </span>
+                                ) : null}
+                                {account.quota?.extraLeft ? <span>{account.quota.extraLeft}</span> : null}
+                                {!account.quota ? <span className="opacity-70">额度未读取</span> : null}
+                            </div>
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                                <Button
+                                    size="small"
+                                    icon={<Gauge className="size-3.5" />}
+                                    loading={busy === `quota:${account.id}`}
+                                    onClick={() => void readQuota(account)}
+                                >
+                                    查额度
+                                </Button>
+                                {account.quota?.checkedAt ? <span className="text-xs opacity-50">更新于 {timeText(account.quota.checkedAt)}</span> : null}
+                            </div>
                         </div>
                     ))}
                 </div>
             ) : (
-                <p className="text-xs opacity-55">还没有账号。点上面的按钮登录一次即可，登录后这里会列出来。</p>
+                <p className="text-xs opacity-55">还没有账号。点上面「登录 Muse 账号」登录一次即可。</p>
             )}
 
-            <p className="text-xs opacity-55">出图时请在「渠道」里用 OpenAI 格式指向 {base}/v1，模型选 muse-image（图片）或 muse-video（视频）。</p>
+            <p className="text-xs opacity-55">
+                {accounts.some((account) => account.ready)
+                    ? "已接入画布：出图/出视频时在模型下拉里选 Muse 的 muse-image 或 muse-video 即可。"
+                    : "登录成功后会自动接入画布，模型下拉里会出现 muse-image / muse-video。密钥由本机自动读取，不用填。"}
+            </p>
         </div>
     );
+}
+
+function StatusTag({ status }: { status?: string }) {
+    const map: Record<string, { color: string; text: string }> = {
+        ok: { color: "success", text: "可用" },
+        expired: { color: "error", text: "已过期" },
+        error: { color: "error", text: "会话异常" },
+        disabled: { color: "default", text: "已停用" },
+        unknown: { color: "warning", text: "待验证" },
+    };
+    const item = map[status || "unknown"] || map.unknown;
+    return <Tag color={item.color}>{item.text}</Tag>;
+}
+
+function formatPct(value: number) {
+    const rounded = Math.round(value * 10) / 10;
+    return `${rounded}%`;
+}
+
+function timeText(seconds: number) {
+    const date = new Date(seconds * 1000);
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function expiryText(account: Account) {
+    if (!account.expiresAt) return "有效期未知";
+    const date = new Date(account.expiresAt * 1000);
+    const days = Math.ceil((account.expiresAt * 1000 - Date.now()) / 86400000);
+    const stamp = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    if (days <= 0) return `已于 ${stamp} 过期`;
+    return `有效期至 ${stamp}（剩 ${days} 天${account.expiresEstimated ? "，估算" : ""}）`;
 }
