@@ -19,9 +19,9 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
@@ -249,6 +249,312 @@ async function callAdmin(base: string, key: string, path: string, init?: Request
     });
 }
 
+/**
+ * 随包带的 Muse2API 现在是什么状态。
+ *
+ * 客户可能把 `muse2api` 目录整块删掉（比如和别处那份撞了端口），这时旧版前端会
+ * 退回 MuseCanvas 那一套面板，看起来像换了个软件。把「源码还在不在、venv 还在不在、
+ * 有没有 Python」一并报给前端，让它给一个明确的「一键装回来」。
+ */
+function museEnvInfo() {
+    const vendorDir = resolve(projectRoot, "vendor", "muse2api");
+    const targetHome = resolve(projectRoot, "muse2api");
+    const hasSource = existsSync(resolve(vendorDir, "app.py"));
+    const knownPython = [
+        resolve(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python313", "python.exe"),
+        resolve(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python312", "python.exe"),
+        resolve(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python311", "python.exe"),
+        resolve(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python310", "python.exe"),
+        resolve(process.env.ProgramFiles || "", "Python313", "python.exe"),
+        resolve(process.env.ProgramFiles || "", "Python312", "python.exe"),
+    ].filter(Boolean);
+    return {
+        targetHome,
+        vendorDir,
+        hasSource,
+        hasHome: existsSync(resolve(targetHome, "app.py")),
+        venvReady: existsSync(resolve(targetHome, "venv", "Scripts", "python.exe")),
+        hasKey: Boolean(readEnv(targetHome).MUSE2API_KEY),
+        python: knownPython.find((item) => existsSync(item)) || "",
+        canSetup: hasSource,
+    };
+}
+
+/** 进程的 pid 记到画布状态目录，停止脚本才收得掉它。 */
+function canvasStateDir() {
+    try {
+        const config = JSON.parse(readFileSync(resolve(projectRoot, "canvas.config.json"), "utf8")) as { stateDir?: string };
+        if (config.stateDir) return config.stateDir;
+    } catch {
+        // 没有配置文件就按默认位置找
+    }
+    if (process.env.CANVAS_DATA_ROOT) return process.env.CANVAS_DATA_ROOT;
+    const legacy = "D:\\CodexData\\.codex\\infinite-canvas";
+    if (existsSync(legacy)) return legacy;
+    return resolve(process.env.LOCALAPPDATA || process.env.USERPROFILE || ".", "InfiniteCanvas");
+}
+
+function rememberMusePid(pid: number | undefined) {
+    if (!pid) return;
+    try {
+        const dir = canvasStateDir();
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(resolve(dir, "muse.pid"), String(pid), "utf8");
+    } catch {
+        // 记不下来不影响服务本身，只是停止脚本可能收不到它
+    }
+}
+
+/** 起一个子进程并等它结束：装依赖这种一次性动作，需要拿到退出码和报错原文。 */
+function runCommand(exe: string, args: string[], options: { cwd?: string; timeoutMs?: number } = {}) {
+    return new Promise<{ code: number | null; output: string }>((done) => {
+        let output = "";
+        let settled = false;
+        const finish = (code: number | null) => {
+            if (settled) return;
+            settled = true;
+            done({ code, output });
+        };
+        let child;
+        try {
+            child = spawn(exe, args, {
+                cwd: options.cwd,
+                windowsHide: true,
+                stdio: ["ignore", "pipe", "pipe"],
+                env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+            });
+        } catch (error) {
+            finish(-1);
+            output = String(error);
+            return;
+        }
+        const append = (chunk: Buffer) => {
+            output += chunk.toString("utf8");
+            if (output.length > 20000) output = output.slice(-20000);
+        };
+        child.stdout?.on("data", append);
+        child.stderr?.on("data", append);
+        const timer = setTimeout(() => {
+            try {
+                child.kill();
+            } catch {
+                // 已经退出了
+            }
+            finish(-1);
+        }, options.timeoutMs ?? 300000);
+        child.on("error", (error) => {
+            clearTimeout(timer);
+            append(Buffer.from(String(error)));
+            finish(-1);
+        });
+        child.on("close", (code) => {
+            clearTimeout(timer);
+            finish(code);
+        });
+    });
+}
+
+async function findBasePython() {
+    const info = museEnvInfo();
+    if (info.python) return info.python;
+    const launcher = await runCommand("py.exe", ["-3", "-c", "import sys;print(sys.executable)"], { timeoutMs: 15000 });
+    const candidate = launcher.output
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => /python\.exe$/i.test(line) && !line.includes("WindowsApps"));
+    if (launcher.code === 0 && candidate) return candidate;
+    const where = await runCommand("where.exe", ["python.exe"], { timeoutMs: 10000 });
+    const first = where.output
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => /python\.exe$/i.test(line) && !line.includes("WindowsApps"));
+    return first || "";
+}
+
+/** 复制随包源码，绝不覆盖客户的 .env 和 data（那里是账号会话）。 */
+function copyMuseSource(vendorDir: string, targetHome: string) {
+    mkdirSync(targetHome, { recursive: true });
+    cpSync(vendorDir, targetHome, {
+        recursive: true,
+        force: true,
+        filter: (src) => {
+            const rel = relative(vendorDir, src);
+            if (!rel) return true;
+            const first = rel.split(/[\\/]/)[0];
+            if (["data", "__pycache__", ".git", "venv", ".venv", "logs"].includes(first)) return false;
+            if (rel === ".env" || rel.endsWith(".pyc")) return false;
+            return true;
+        },
+    });
+}
+
+function ensureMuseKey(home: string) {
+    const existing = readEnv(home).MUSE2API_KEY;
+    if (existing) return existing;
+    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let secret = "";
+    for (let index = 0; index < 32; index += 1) secret += alphabet[Math.floor(Math.random() * alphabet.length)];
+    const key = `m2a_${secret}`;
+    writeFileSync(resolve(home, ".env"), `MUSE2API_KEY=${key}\r\nMUSE2API_HOST=127.0.0.1\r\nMUSE2API_PORT=18610\r\n`, "utf8");
+    return key;
+}
+
+function ensureMuseLauncher(home: string) {
+    const launcher = resolve(home, "启动 Muse.cmd");
+    if (existsSync(launcher)) return;
+    const text = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "cd /d \"%~dp0\"",
+        "echo 启动 Muse 服务（端口 18610），关掉这个窗口就停止。",
+        "\"%~dp0venv\\Scripts\\python.exe\" -m uvicorn app:app --host 127.0.0.1 --port 18610",
+        "pause",
+    ].join("\r\n");
+    writeFileSync(launcher, text, "utf8");
+}
+
+async function waitHealth(base: string, attempts: number, intervalMs: number) {
+    for (let index = 0; index < attempts; index += 1) {
+        try {
+            const response = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(1500) });
+            if (response.ok) return true;
+        } catch {
+            // 还没起来，继续等
+        }
+        if (index < attempts - 1) await new Promise((wait) => setTimeout(wait, intervalMs));
+    }
+    return false;
+}
+
+/**
+ * 拉起 Muse 服务。
+ *
+ * 用 cmd 包装脚本而不是直接 spawn python：日志有地方落盘，出问题时客户能把
+ * `muse2api\logs\service.log` 发过来；同时 pid 记成 cmd 的，停止脚本 /T 能连 python 一起收。
+ */
+async function startMuseService(home: string): Promise<{ ok: boolean; message: string }> {
+    const env = readEnv(home);
+    const port = Number(env.MUSE2API_PORT || 18610);
+    const host = env.MUSE2API_HOST && !["0.0.0.0", "::"].includes(env.MUSE2API_HOST) ? env.MUSE2API_HOST : "127.0.0.1";
+    const base = `http://${host}:${port}`;
+    const key = env.MUSE2API_KEY || "";
+
+    // 端口已经有人应答：必须先确认它是 Muse2API。旧的 MuseCanvas 也占 18610，
+    // 直接报「已启动」会让用户以为好了，实际还是连不上。
+    if (await waitHealth(base, 1, 0)) {
+        if (!key) return { ok: true, message: `Muse 服务已经在运行（${base}）` };
+        try {
+            const probe = await callAdmin(base, key, "/admin/accounts", undefined, 4000);
+            if (probe.ok || probe.status === 401 || probe.status === 403) {
+                return { ok: true, message: `Muse 服务已经在运行（${base}）` };
+            }
+            if (probe.status === 404) {
+                return { ok: false, message: `${port} 端口被别的程序占着（不是 Muse2API，很可能是旧的 MuseCanvas）。请先关掉它，再点一次「启动 Muse 服务」。` };
+            }
+            return { ok: true, message: `Muse 服务已经在运行（${base}，管理接口返回 ${probe.status}）` };
+        } catch {
+            return { ok: true, message: `Muse 服务已经在运行（${base}）` };
+        }
+    }
+
+    const python = resolve(home, "venv", "Scripts", "python.exe");
+    if (!existsSync(python)) return { ok: false, message: "Muse 服务还没安装（缺少运行环境）。请先点「一键安装 Muse 通道」。" };
+
+    const logDir = resolve(home, "logs");
+    mkdirSync(logDir, { recursive: true });
+    const logFile = resolve(logDir, "service.log");
+    const wrapper = resolve(logDir, "start-service.cmd");
+    writeFileSync(
+        wrapper,
+        [
+            "@echo off",
+            "chcp 65001 >nul",
+            `cd /d "${home}"`,
+            `"${python}" -m uvicorn app:app --host ${host} --port ${port} >> "${logFile}" 2>&1`,
+        ].join("\r\n"),
+        "utf8",
+    );
+
+    const cmdExe = resolve(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
+    try {
+        const child = spawn(cmdExe, ["/c", wrapper], { cwd: home, detached: true, stdio: "ignore", windowsHide: true });
+        child.once("error", () => undefined);
+        child.unref();
+        rememberMusePid(child.pid);
+    } catch (error) {
+        return { ok: false, message: `启动失败：${String(error)}` };
+    }
+
+    if (await waitHealth(base, 45, 800)) return { ok: true, message: `Muse 服务已启动（${base}）` };
+    return { ok: false, message: `Muse 服务没起来。日志：${logFile}` };
+}
+
+type SetupState = { running: boolean; ok: boolean; phase: string; log: string[]; error: string };
+let setupState: SetupState = { running: false, ok: false, phase: "idle", log: [], error: "" };
+
+function setupNote(phase: string, line: string) {
+    setupState.phase = phase;
+    setupState.log.push(`${new Date().toLocaleTimeString("zh-CN", { hour12: false })} ${line}`);
+    if (setupState.log.length > 80) setupState.log.splice(0, setupState.log.length - 80);
+}
+
+function tail(text: string, length = 600) {
+    const trimmed = text.trim();
+    return trimmed.length > length ? `…${trimmed.slice(-length)}` : trimmed;
+}
+
+/** 一键补齐：源码 → .env → venv → 依赖 → 启动。全程只动 muse2api 目录。 */
+async function runSetup() {
+    setupState = { running: true, ok: false, phase: "prepare", log: [], error: "" };
+    try {
+        const info = museEnvInfo();
+        if (!info.hasSource) throw new Error(`安装包里没有 Muse2API 源码（${info.vendorDir}）。请重新运行一次程序目录里的 install.cmd 补齐。`);
+
+        setupNote("copy", "复制 Muse2API 源码…");
+        copyMuseSource(info.vendorDir, info.targetHome);
+
+        setupNote("env", "生成访问密钥（只保存在本机，不用填）…");
+        ensureMuseKey(info.targetHome);
+
+        const venvPython = resolve(info.targetHome, "venv", "Scripts", "python.exe");
+        if (!existsSync(venvPython)) {
+            setupNote("python", "查找本机 Python…");
+            const basePython = await findBasePython();
+            if (!basePython) throw new Error("本机没有 Python 3。装一个 Python 3.10 以上（安装时勾选 Add python.exe to PATH）后再点一次。");
+            setupNote("venv", "创建运行环境（约 10 秒）…");
+            const created = await runCommand(basePython, ["-m", "venv", resolve(info.targetHome, "venv")], { cwd: info.targetHome, timeoutMs: 180000 });
+            if (!existsSync(venvPython)) throw new Error(`创建运行环境失败：${tail(created.output)}`);
+        }
+
+        const depsMark = resolve(info.targetHome, "venv", ".deps-ok");
+        if (!existsSync(depsMark)) {
+            setupNote("deps", "安装依赖（首次约 1–2 分钟）…");
+            const requirements = resolve(info.targetHome, "requirements.txt");
+            let installed = await runCommand(venvPython, ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "-r", requirements], { cwd: info.targetHome, timeoutMs: 600000 });
+            if (installed.code !== 0) {
+                setupNote("deps", "直连 PyPI 不通，换清华镜像重试…");
+                installed = await runCommand(venvPython, ["-m", "pip", "install", "--disable-pip-version-check", "--quiet", "-r", requirements, "-i", "https://pypi.tuna.tsinghua.edu.cn/simple"], { cwd: info.targetHome, timeoutMs: 600000 });
+            }
+            if (installed.code !== 0) throw new Error(`依赖没装上（多半是网络）：${tail(installed.output)}`);
+            writeFileSync(depsMark, new Date().toISOString(), "utf8");
+        }
+
+        ensureMuseLauncher(info.targetHome);
+
+        setupNote("start", "启动 Muse 服务…");
+        const started = await startMuseService(info.targetHome);
+        if (!started.ok) throw new Error(started.message);
+        resolvedMuse2apiHome = info.targetHome;
+        setupNote("done", "Muse 通道已就绪");
+        setupState.ok = true;
+    } catch (error) {
+        setupState.error = error instanceof Error ? error.message : String(error);
+        setupNote("failed", setupState.error);
+    } finally {
+        setupState.running = false;
+    }
+}
+
 export function muse2apiBridge(): Plugin {
     return {
         name: "lingjing-muse2api-bridge",
@@ -329,7 +635,47 @@ export function muse2apiBridge(): Plugin {
                     keyOk,
                     reason,
                     tried,
+                    env: museEnvInfo(),
+                    setup: setupState,
                 });
+            });
+
+            // 注意顺序：connect 的前缀匹配会让 /muse2api/setup 也吃掉 /setup/status，
+            // 所以更具体的 /setup/status 必须先注册，否则轮询会被当成非法方法。
+            server.middlewares.use("/muse2api/setup/status", (req, res) => {
+                if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
+                if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
+                return reply(res, 200, { ...setupState, env: museEnvInfo() });
+            });
+
+            // 一键补齐 Muse 通道：客户把 muse2api 目录删了也能就地装回来
+            server.middlewares.use("/muse2api/setup", async (req, res) => {
+                if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
+                if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
+                if (setupState.running) return reply(res, 409, { error: "正在安装中，稍等它跑完。" });
+                const info = museEnvInfo();
+                if (!info.hasSource) {
+                    return reply(res, 400, {
+                        error: `安装包里没有 Muse2API 源码（${info.vendorDir}）。请重新运行一次程序目录里的 install.cmd，或下载最新的安装包覆盖安装。`,
+                    });
+                }
+                setupState = { running: true, ok: false, phase: "prepare", log: ["正在准备…"], error: "" };
+                // 装依赖要一两分钟，不能堵在这个请求里——立刻回响应，前端轮询状态
+                void runSetup();
+                return reply(res, 200, { ok: true, started: true, message: "已开始安装，大约 1–2 分钟" });
+            });
+
+            // 只是没启动（目录和运行环境都还在）：直接拉起来，不必重装
+            server.middlewares.use("/muse2api/start", async (req, res) => {
+                if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
+                if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
+                const home = findMuse2apiHome();
+                if (!home || !existsSync(resolve(home, "app.py"))) {
+                    return reply(res, 400, { error: "Muse 通道还没安装，请先点「一键安装 Muse 通道」。" });
+                }
+                const started = await startMuseService(home);
+                if (started.ok) resolvedMuse2apiHome = home;
+                return reply(res, started.ok ? 200 : 500, started);
             });
 
             // 账号列表：密钥后端自己读，前端不用填

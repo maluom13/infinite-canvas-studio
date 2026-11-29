@@ -17,6 +17,17 @@ import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 type Quota = { plan?: string; weeklyUsedPct?: number | null; weeklyReset?: string; extraLeft?: string; extraUsedPct?: number | null; extraExpires?: string; checkedAt?: number | null };
 type Account = { id?: string; label?: string; status?: string; ready?: boolean; expiresAt?: number | null; expiresEstimated?: boolean; useCount?: number; quota?: Quota | null };
 type Stats = { total?: number; ready?: number; expired?: number; error?: number };
+type EnvInfo = {
+    targetHome?: string;
+    vendorDir?: string;
+    hasSource?: boolean;
+    hasHome?: boolean;
+    venvReady?: boolean;
+    hasKey?: boolean;
+    python?: string;
+    canSetup?: boolean;
+};
+type SetupState = { running?: boolean; ok?: boolean; phase?: string; log?: string[]; error?: string };
 type Probe = {
     available?: boolean;
     base?: string;
@@ -25,6 +36,8 @@ type Probe = {
     keyOk?: boolean;
     reason?: string;
     tried?: Array<{ home: string; keyHead: string; status: string }>;
+    env?: EnvInfo;
+    setup?: SetupState;
 };
 
 /** 诊断信息只显示路径末两段，够认出来又不至于把面板撑爆。 */
@@ -34,6 +47,7 @@ function shortPath(value: string) {
 }
 
 export function ConfigMuse2api() {
+    const [probeDone, setProbeDone] = useState(false);
     const [available, setAvailable] = useState(false);
     const [base, setBase] = useState("http://127.0.0.1:18610");
     const [hasKey, setHasKey] = useState(true);
@@ -41,6 +55,9 @@ export function ConfigMuse2api() {
     const [probeReason, setProbeReason] = useState("");
     // 探测时试过哪些安装目录、各自什么结果——两台机器各装一份时全靠它认
     const [probeTried, setProbeTried] = useState<Probe["tried"]>([]);
+    // 随包源码 / venv 还在不在：决定给「安装」还是只给「启动」
+    const [env, setEnv] = useState<EnvInfo>({});
+    const [setup, setSetup] = useState<SetupState>({});
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [stats, setStats] = useState<Stats | null>(null);
     const [message, setMessage] = useState("");
@@ -52,27 +69,32 @@ export function ConfigMuse2api() {
     // 额度要真的开一次 muse.ai 面板，慢；只在进面板时补一次，之后交给「查额度」
     const autoQuota = useRef(false);
 
+    const refreshProbe = useCallback(async () => {
+        try {
+            const response = await fetch("/muse2api/probe", { cache: "no-store" });
+            const data = (await response.json()) as Probe;
+            setAvailable(Boolean(data?.available));
+            if (data?.base) setBase(data.base);
+            setHasKey(Boolean(data?.hasKey));
+            setProbeReason(String(data?.reason || ""));
+            setProbeTried(data?.tried || []);
+            setEnv(data?.env || {});
+            if (data?.setup) setSetup(data.setup);
+            return data;
+        } catch {
+            setAvailable(false);
+            return null;
+        } finally {
+            setProbeDone(true);
+        }
+    }, []);
+
     useEffect(() => {
-        let alive = true;
-        void (async () => {
-            try {
-                const response = await fetch("/muse2api/probe", { cache: "no-store" });
-                const data = (await response.json()) as Probe;
-                if (!alive) return;
-                setAvailable(Boolean(data?.available));
-                if (data?.base) setBase(data.base);
-                setHasKey(Boolean(data?.hasKey));
-                setProbeReason(String(data?.reason || ""));
-                setProbeTried(data?.tried || []);
-            } catch {
-                if (alive) setAvailable(false);
-            }
-        })();
+        void refreshProbe();
         return () => {
-            alive = false;
             if (pollTimer.current) window.clearTimeout(pollTimer.current);
         };
-    }, []);
+    }, [refreshProbe]);
 
     const loadAccounts = useCallback(async (silent = false) => {
         try {
@@ -165,7 +187,131 @@ export function ConfigMuse2api() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [accounts, busy, polling]);
 
-    if (!available) return null;
+    // 已经装了、只是没在跑：直接拉起来，不用重装
+    const startService = async () => {
+        setBusy("start");
+        setMessage("");
+        try {
+            const response = await fetch("/muse2api/start", { method: "POST" });
+            const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
+            setMessage(data.ok ? data.message || "Muse 服务已启动" : data.error || data.message || "启动失败");
+            if (data.ok) await refreshProbe();
+        } catch (error) {
+            setMessage(`启动失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setBusy("");
+        }
+    };
+
+    // 目录被删了 / 从来没装过：用随包源码就地补齐，不需要重装整个画布
+    const installChannel = async () => {
+        setBusy("setup");
+        setMessage("");
+        try {
+            const response = await fetch("/muse2api/setup", { method: "POST" });
+            const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
+            if (!data.ok) {
+                setMessage(data.error || "启动安装失败");
+                return;
+            }
+            setMessage(data.message || "已开始安装");
+            let attempts = 0;
+            const poll = async () => {
+                attempts += 1;
+                try {
+                    const status = (await (await fetch("/muse2api/setup/status", { cache: "no-store" })).json()) as SetupState;
+                    setSetup(status);
+                    if (status.running && attempts < 240) {
+                        pollTimer.current = window.setTimeout(() => void poll(), 1500);
+                        return;
+                    }
+                    if (status.ok) {
+                        setMessage("Muse 通道已装好，接下来登录一次账号即可。");
+                        await refreshProbe();
+                    } else if (status.error) {
+                        setMessage(status.error);
+                    }
+                } catch {
+                    if (attempts < 240) pollTimer.current = window.setTimeout(() => void poll(), 2000);
+                }
+            };
+            pollTimer.current = window.setTimeout(() => void poll(), 1200);
+        } catch (error) {
+            setMessage(`安装失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setBusy("");
+        }
+    };
+
+    if (!probeDone) {
+        return (
+            <div className="rounded-lg border border-stone-200 p-4 text-sm opacity-60 dark:border-stone-800">
+                正在检测 Muse 环境…
+            </div>
+        );
+    }
+
+    if (!available) {
+        const canStart = Boolean(env.venvReady);
+        const canSetup = Boolean(env.canSetup);
+        const setupLog = (setup.log || []).slice(-6);
+        return (
+            <div className="space-y-3 rounded-lg border border-amber-300/60 bg-amber-50/40 p-4 dark:border-amber-800/60 dark:bg-amber-950/20">
+                <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-base font-semibold">Muse 账号</span>
+                    <Tag color="warning">未连接</Tag>
+                </div>
+                <p className="text-sm opacity-70">
+                    Muse 通道现在没在运行。用下面的按钮把它拉起来，装好后登录一次账号，就能出图、出视频。
+                </p>
+
+                {probeReason === "not-muse2api" ? (
+                    <Alert
+                        showIcon
+                        type="error"
+                        title="18610 端口上跑的不是 Muse2API（很可能是旧的 MuseCanvas）。请先关掉它——两者默认都占 18610，不能同时开，关掉后再点「启动 Muse 服务」。"
+                    />
+                ) : null}
+                {probeReason === "key-rejected" ? (
+                    <Alert
+                        showIcon
+                        type="error"
+                        title="Muse 服务在跑，但密钥对不上：这台机器上装了两份 Muse2API，正在跑的和画布读到的不是同一个。点「启动 Muse 服务」会改用程序目录里的那份。"
+                    />
+                ) : null}
+
+                <div className="flex flex-wrap gap-2">
+                    {canStart ? (
+                        <Button type="primary" loading={busy === "start"} onClick={() => void startService()}>
+                            启动 Muse 服务
+                        </Button>
+                    ) : null}
+                    {canSetup ? (
+                        <Button type={canStart ? "default" : "primary"} loading={busy === "setup"} onClick={() => void installChannel()}>
+                            {env.hasHome ? "修复 Muse 通道" : "一键安装 Muse 通道"}
+                        </Button>
+                    ) : null}
+                    <Button icon={<RefreshCw className="size-3.5" />} onClick={() => void refreshProbe()}>
+                        重新检测
+                    </Button>
+                </div>
+
+                {setupLog.length ? (
+                    <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-md bg-black/5 p-2 text-xs leading-5 dark:bg-white/5">
+                        {setupLog.join("\n")}
+                    </pre>
+                ) : null}
+
+                {message ? <Alert showIcon type="info" title={message} /> : null}
+
+                <p className="text-xs opacity-55">
+                    {canSetup
+                        ? `安装只会动这个目录：${env.targetHome || "muse2api"}。大约 1–2 分钟，装完自动启动，不用重启画布。`
+                        : "安装包里没有 Muse2API 源码（多半是安装包不完整）。到程序目录双击 install.cmd 可以补齐；补齐后再回来点「重新检测」。"}
+                </p>
+            </div>
+        );
+    }
 
     return (
         <div className="space-y-3 rounded-lg border border-cyan-300/60 bg-cyan-50/50 p-4 dark:border-cyan-800 dark:bg-cyan-950/20">
@@ -228,6 +374,23 @@ export function ConfigMuse2api() {
                         "请确认 Muse2API 安装完整，或到它的目录里双击「启动 Muse.cmd」跑一次。"
                     }
                 />
+            ) : null}
+            {/* 端口被占 / 密钥不对时也要给条出路，不能只报错 */}
+            {probeReason === "not-muse2api" || probeReason === "key-rejected" ? (
+                <div className="flex flex-wrap gap-2">
+                    <Button size="small" icon={<RefreshCw className="size-3.5" />} onClick={() => void refreshProbe()}>
+                        重新检测
+                    </Button>
+                    {env.venvReady ? (
+                        <Button size="small" type="primary" loading={busy === "start"} onClick={() => void startService()}>
+                            启动 Muse 服务
+                        </Button>
+                    ) : (
+                        <Button size="small" type="primary" loading={busy === "setup"} onClick={() => void installChannel()}>
+                            一键安装 Muse 通道
+                        </Button>
+                    )}
+                </div>
             ) : null}
             {message && probeReason !== "key-rejected" ? <Alert showIcon type="info" title={message} /> : null}
 
