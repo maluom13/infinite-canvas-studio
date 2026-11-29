@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.19',
+    [string]$Version = 'v0.21.20',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -294,6 +294,30 @@ foreach ($name in @('web', 'agent')) {
     }
     Remove-Item -LiteralPath $pidFile -ErrorAction SilentlyContinue
 }
+# pid 文件也可能不准：手动杀过进程、或启动脚本没写成功，都会剩下一个占着端口的旧服务。
+# 再按端口找一次，否则会出现「覆盖完了但跑的还是旧进程」，看起来就是更新没生效。
+if ($stopped -eq 0) {
+    $webPort = 3010
+    $agentPort = 17381
+    $canvasConfig = Join-Path $Destination 'canvas.config.json'
+    if (Test-Path -LiteralPath $canvasConfig) {
+        try {
+            $cfg = Get-Content -LiteralPath $canvasConfig -Raw | ConvertFrom-Json
+            if ($cfg.webPort) { $webPort = [int]$cfg.webPort }
+            if ($cfg.agentPort) { $agentPort = [int]$cfg.agentPort }
+        } catch { }
+    }
+    foreach ($port in @($webPort, $agentPort)) {
+        $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $conn) { continue }
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
+        if (-not $proc -or -not $proc.CommandLine -or -not $proc.CommandLine.Contains($Destination)) { continue }
+        if ($port -eq $webPort) { & taskkill.exe /PID $conn.OwningProcess /F | Out-Null }
+        else { & taskkill.exe /PID $conn.OwningProcess /T /F | Out-Null }
+        $stopped++
+    }
+}
+
 Start-Sleep -Seconds 2
 if ($stopped -gt 0) { Write-Ok "已停止 $stopped 个服务进程" } else { Write-Warn2 '没有找到在运行的服务，直接覆盖' }
 
