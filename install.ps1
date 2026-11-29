@@ -424,6 +424,112 @@ if ($doubaoReady) {
 }
 
 # ---------------------------------------------------------------------------
+# 7.5 Muse 通道（随包带的 Muse2API：装完登录一次就能出图/出视频）
+# ---------------------------------------------------------------------------
+Write-Step '准备 Muse 通道（随包带的 Muse2API）'
+
+$museHome = Join-Path $Destination 'muse2api'
+$museVenv = Join-Path $museHome 'venv'
+$musePython = Join-Path $museVenv 'Scripts\python.exe'
+$museVendor = Join-Path $PSScriptRoot 'vendor\muse2api'
+
+# 已经部署过就沿用，绝不覆盖 .env 和 data（那里有客户的账号会话）
+if (Test-Path -LiteralPath $musePython) {
+    Add-Result 'pass' 'Muse 通道' "已就绪（$museHome）"
+} elseif (-not (Test-Path -LiteralPath (Join-Path $museVendor 'app.py'))) {
+    Add-Result 'warn' 'Muse 通道' '安装包里没带 Muse2API 源码，跳过这一项。豆包通道不受影响'
+} elseif ($SkipDeps) {
+    Add-Result 'warn' 'Muse 通道' '已按参数跳过依赖安装，稍后去掉 -SkipDeps 重跑即可'
+} else {
+    $museBusy = $false
+    try {
+        $museProbe = Invoke-WebRequest -Uri 'http://127.0.0.1:18610/healthz' -TimeoutSec 2 -UseBasicParsing
+        $museBusy = $museProbe.StatusCode -eq 200
+    } catch { }
+
+    if ($museBusy) {
+        Add-Result 'pass' 'Muse 通道' '18610 上已经有 Muse 服务在跑，直接沿用'
+    } else {
+        # 豆包段可能因为「已就绪」提前跳过，这里自己再探一次基础 Python
+        $museBasePython = $basePython
+        if (-not $museBasePython) {
+            $pyExe = Get-Command py.exe -ErrorAction SilentlyContinue
+            if ($pyExe) {
+                $candidate = (& $pyExe.Source -3 -c 'import sys;print(sys.executable)' 2>$null | Select-Object -First 1)
+                if ($LASTEXITCODE -eq 0 -and $candidate -and "$candidate".Trim() -notlike '*WindowsApps*') { $museBasePython = "$candidate".Trim() }
+            }
+        }
+        if (-not $museBasePython) {
+            $museBasePython = @(
+                (Get-Command python.exe -ErrorAction SilentlyContinue).Source,
+                (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\python.exe'),
+                (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'),
+                (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'),
+                (Join-Path $env:ProgramFiles 'Python313\python.exe'),
+                (Join-Path $env:ProgramFiles 'Python312\python.exe')
+            ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) -and ($_ -notlike '*WindowsApps*') } | Select-Object -First 1
+        }
+
+        if (-not $museBasePython) {
+            Add-Result 'warn' 'Muse 通道' '本机没有可用的 Python 3，Muse 服务没部署。豆包通道不受影响，装好 Python 后重跑本脚本即可'
+        } else {
+            Write-Host "    正在部署 Muse2API（约 1 MB 源码）..." -ForegroundColor DarkGray
+            if (-not (Test-Path -LiteralPath $museHome)) { New-Item -ItemType Directory -Path $museHome -Force | Out-Null }
+            # 不带 /MIR：更新时不能删掉客户的 data 目录
+            & robocopy.exe $museVendor $museHome /E /NFL /NDL /NJH /NJS /NP /XF .env | Out-Null
+
+            $museEnvFile = Join-Path $museHome '.env'
+            if (-not (Test-Path -LiteralPath $museEnvFile)) {
+                $alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+                $secret = -join (1..32 | ForEach-Object { $alphabet[(Get-Random -Maximum $alphabet.Length)] })
+                $envLines = @(
+                    "MUSE2API_KEY=m2a_$secret",
+                    'MUSE2API_HOST=127.0.0.1',
+                    'MUSE2API_PORT=18610'
+                )
+                [System.IO.File]::WriteAllLines($museEnvFile, $envLines, (New-Object System.Text.UTF8Encoding($false)))
+            }
+
+            if (-not (Test-Path -LiteralPath $musePython)) {
+                Write-Host '    正在创建 Muse 服务的 Python 虚拟环境...' -ForegroundColor DarkGray
+                [void](Invoke-Quiet $museBasePython @('-m', 'venv', $museVenv))
+            }
+
+            if (-not (Test-Path -LiteralPath $musePython)) {
+                Add-Result 'warn' 'Muse 通道' "虚拟环境创建失败：$museVenv"
+            } else {
+                Write-Host '    正在安装 Muse 服务依赖（首次约 1-2 分钟）...' -ForegroundColor DarkGray
+                $req = Join-Path $museHome 'requirements.txt'
+                $museOk = (Invoke-Quiet $musePython @('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', '-r', $req)) -eq 0
+                if (-not $museOk) {
+                    # 直连 PyPI 慢或不通时换国内镜像，只影响这次安装
+                    $museOk = (Invoke-Quiet $musePython @('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', '-r', $req, '-i', 'https://pypi.tuna.tsinghua.edu.cn/simple')) -eq 0
+                }
+                if ($museOk) {
+                    Add-Result 'pass' 'Muse 通道' "已部署（$museHome）。打开画布 → 配置 → Muse，登录一次账号即可"
+                } else {
+                    Add-Result 'warn' 'Muse 通道' "依赖没装上（多半是网络）。稍后到 $museHome 双击「启动 Muse.cmd」重试"
+                }
+            }
+
+            # 给客户一个能自己重启的入口：画布起不来时也能单独把服务拉起来
+            $museLauncher = Join-Path $museHome '启动 Muse.cmd'
+            if ((Test-Path -LiteralPath $musePython) -and (-not (Test-Path -LiteralPath $museLauncher))) {
+                $launcherText = @(
+                    '@echo off',
+                    'chcp 65001 >nul',
+                    'cd /d "%~dp0"',
+                    'echo 启动 Muse 服务（端口 18610），关掉这个窗口就停止。',
+                    '"%~dp0venv\Scripts\python.exe" -m uvicorn app:app --host 127.0.0.1 --port 18610',
+                    'pause'
+                ) -join "`r`n"
+                [System.IO.File]::WriteAllText($museLauncher, $launcherText, (New-Object System.Text.UTF8Encoding($false)))
+            }
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
 # 8. 快捷方式
 # ---------------------------------------------------------------------------
 $museLauncherRenamed = $false

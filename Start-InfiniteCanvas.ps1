@@ -156,6 +156,15 @@ if (-not (Test-Endpoint "http://127.0.0.1:$webPort")) {
     $web = Start-Process -FilePath $node -ArgumentList @("`"$root\web\node_modules\vite\bin\vite.js`"", '--host', '127.0.0.1', '--port', "$webPort", '--strictPort') -WorkingDirectory (Join-Path $root 'web') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $state 'logs\web.log') -RedirectStandardError (Join-Path $state 'logs\web-error.log') -PassThru
     $web.Id | Set-Content (Join-Path $state 'web.pid')
 }
+# 随包带的 Muse2API：装了就在后台一起拉起来，客户不用记着单独启动
+$museHome = Join-Path $root 'muse2api'
+$musePy = Join-Path $museHome 'venv\Scripts\python.exe'
+if ((Test-Path -LiteralPath $musePy) -and -not (Test-Endpoint 'http://127.0.0.1:18610/healthz')) {
+    try {
+        $museProc = Start-Process -FilePath $musePy -ArgumentList @('-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', '18610') -WorkingDirectory $museHome -WindowStyle Hidden -PassThru
+        $museProc.Id | Set-Content (Join-Path $state 'muse.pid')
+    } catch { }
+}
 for ($i = 0; $i -lt 60; $i++) {
     if ((Test-Endpoint "http://127.0.0.1:$agentPort/health") -and (Test-Endpoint "http://127.0.0.1:$webPort")) { break }
     Start-Sleep -Seconds 1

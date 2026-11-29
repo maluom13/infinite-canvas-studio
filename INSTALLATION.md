@@ -359,19 +359,17 @@ https://github.com/maluom13/infinite-canvas-studio/releases
 2. 打开画布，顶部豆包面板点登录，弹出浏览器后自己扫码/输密码，遇到人机验证自己点一下。
 3. 生成时把通道切到豆包即可。登录态会保留，下次不用重复登录。
 
-### Muse2API 通道（开源，无水印）
+### Muse2API 通道（开源，无水印）—— 安装包已自带
 
-用开源项目 [Muse2API](https://github.com/czg86389-hub/muse2api) 把 muse.ai 接成标准 OpenAI 接口。它**不自带画布、不引导买账号**，只提供一个接口，正好接进本程序。
+从 v0.21.24 起，安装脚本会把随包的 [Muse2API](https://github.com/czg86389-hub/muse2api)（MIT 许可）部署到 `程序目录\muse2api`：自动建 Python 虚拟环境、装依赖、生成只监听本机的 `.env`，并随画布一起启动和停止。**不需要自己去项目主页下载，也不需要填任何 Key。**
 
-完整步骤见 **[docs/MUSE2API.md](docs/MUSE2API.md)**，这里只列要点：
+1. 打开画布 → 配置 → **Muse** → 点「登录 Muse 账号」，在弹出的窗口里登录你自己的 muse.ai 账号
+2. 登录后账号出现在面板里，状态、有效期、额度都能看到
+3. 画布自动建好渠道，模型下拉里直接有 `muse-image` / `muse-video`
 
-1. 下载源码 → `python -m venv venv` → 装依赖（用阿里云镜像）
-2. 写 `.env`：端口 `18610`、Chrome 路径、自定的 `MUSE2API_KEY`
-3. 启动服务
-4. 画布 → 配置 → **Muse** → 「登录 Muse 账号」，在弹出的窗口里登录你自己的 muse.ai 账号
-5. 完事。画布会自动建好渠道，模型下拉里直接有 `muse-image` / `muse-video`；账号和额度都在 Muse 面板里看
+密钥由画布本地服务从 `muse2api\.env` 读取，**不需要手填**。要手动重启服务：到 `程序目录\muse2api` 双击「启动 Muse.cmd」。更新程序不会覆盖已有的 `muse2api` 目录，账号会话与数据都保留。
 
-密钥由画布本地服务自己从 Muse2API 的 `.env` 读，**不需要手填**；接进渠道这一步也是自动的。
+> 想装到别的机器/端口、或想了解底层细节，看 [docs/MUSE2API.md](docs/MUSE2API.md)。
 
 ### 排查
 

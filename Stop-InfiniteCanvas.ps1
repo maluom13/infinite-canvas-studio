@@ -16,7 +16,7 @@ if (-not $state) {
     else { $state = Join-Path $env:LOCALAPPDATA 'InfiniteCanvas' }
 }
 
-foreach ($name in @('web', 'agent')) {
+foreach ($name in @('web', 'agent', 'muse')) {
     $file = Join-Path $state "$name.pid"
     if (Test-Path -LiteralPath $file) {
         $processId = [int](Get-Content -LiteralPath $file)
