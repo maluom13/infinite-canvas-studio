@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.16',
+    [string]$Version = 'v0.21.17',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -8,6 +8,9 @@
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# 没有控制台时，Start-Transcript 默认按 ASCII 落盘，中文会全变成问号。
+# 先把输出编码定成 UTF-8，用户把 logs/update.log 发过来才能看懂。
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 # 一键更新时是画布在后台调用本脚本，没有控制台可看。把过程记下来，
 # 出问题能查是卡在下载、解压还是覆盖。写入失败也不影响更新本身。
@@ -260,11 +263,13 @@ if (Test-Path -LiteralPath $stopScript) {
 # ---------------------------------------------------------------------------
 Write-Step '覆盖程序文件'
 
-# /XF 保留配置；update.ps1 / update.cmd 可能正在被占用，跳过避免报错
+# /XF 只保留用户配置和入口批处理。
+# update.ps1 必须一起覆盖：以前把它排除掉，导致更新器的修复永远到不了老用户机器上
+# （脚本运行时已经整份读进内存，覆盖它不会影响当前这次更新）。
 $rcArgs = @(
     $root.FullName, $Destination,
     '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP',
-    '/XF', 'canvas.config.json', 'update.ps1', 'update.cmd'
+    '/XF', 'canvas.config.json', 'update.cmd'
 )
 # 不用 Start-Process：机器上同时存在 HTTPS_PROXY 与 https_proxy 时，
 # Start-Process 重建环境块会抛“字典中已添加关键字”，导致复制根本没执行。
