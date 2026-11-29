@@ -433,18 +433,28 @@ if (-not $NoShortcut) {
         $startScript = Join-Path $Destination 'Start-InfiniteCanvas.ps1'
         $stopScript = Join-Path $Destination 'Stop-InfiniteCanvas.ps1'
 
+        # 用本程序的品牌图标，别用 PowerShell 默认的蓝色图标：
+        # 桌面上旁边常有别的软件（比如橙色小机器人），默认图标既不好看也不显眼，
+        # 客户会点错、点到别人的东西上去。图标缺失时退回系统图标，不影响创建。
+        $icon = Join-Path $Destination 'assets\lingjing.ico'
+        if (-not (Test-Path -LiteralPath $icon)) { $icon = 'powershell.exe' }
+        $stopIcon = Join-Path $Destination 'assets\lingjing-stop.ico'
+        if (-not (Test-Path -LiteralPath $stopIcon)) { $stopIcon = $icon }
+
         $lnk = $shell.CreateShortcut((Join-Path $desktop '无限画布.lnk'))
         $lnk.TargetPath = 'powershell.exe'
         $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$startScript`""
         $lnk.WorkingDirectory = $Destination
-        $lnk.IconLocation = 'powershell.exe,0'
+        $lnk.IconLocation = "$icon,0"
+        $lnk.Description = '灵境画布 · AI 内容生产与自动发布'
         $lnk.Save()
 
         $lnkStop = $shell.CreateShortcut((Join-Path $desktop '无限画布 - 停止.lnk'))
         $lnkStop.TargetPath = 'powershell.exe'
         $lnkStop.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$stopScript`""
         $lnkStop.WorkingDirectory = $Destination
-        $lnkStop.IconLocation = 'powershell.exe,0'
+        $lnkStop.IconLocation = "$stopIcon,0"
+        $lnkStop.Description = '停止灵境画布的后台服务'
         $lnkStop.Save()
 
         Add-Result 'pass' '桌面快捷方式' '「无限画布」与「无限画布 - 停止」'

@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.5',
+    [string]$Version = 'v0.21.6',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -272,7 +272,47 @@ if ($after -eq $Version) {
 }
 
 # ---------------------------------------------------------------------------
-# 6. 启动
+# 6. 刷新桌面快捷方式图标
+# 老版本用的是 PowerShell 默认蓝色图标，桌面上旁边若还有别的软件（常见是橙色小机器人），
+# 客户容易点错、点到别人的东西上去。这里把已有的快捷方式换成品牌图标。
+# ---------------------------------------------------------------------------
+Write-Step '刷新桌面快捷方式'
+try {
+    $icon = Join-Path $Destination 'assets\lingjing.ico'
+    $stopIcon = Join-Path $Destination 'assets\lingjing-stop.ico'
+    if (-not (Test-Path -LiteralPath $stopIcon)) { $stopIcon = $icon }
+    if (Test-Path -LiteralPath $icon) {
+        $shell = New-Object -ComObject WScript.Shell
+        $desktops = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory')) | Where-Object { $_ }
+        $fixed = 0
+        foreach ($desk in $desktops) {
+            $mainLnk = Join-Path $desk '无限画布.lnk'
+            if (Test-Path -LiteralPath $mainLnk) {
+                $lnk = $shell.CreateShortcut($mainLnk)
+                $lnk.IconLocation = "$icon,0"
+                $lnk.Description = '灵境画布 · AI 内容生产与自动发布'
+                $lnk.Save()
+                $fixed++
+            }
+            $stopLnk = Join-Path $desk '无限画布 - 停止.lnk'
+            if (Test-Path -LiteralPath $stopLnk) {
+                $lnk = $shell.CreateShortcut($stopLnk)
+                $lnk.IconLocation = "$stopIcon,0"
+                $lnk.Save()
+                $fixed++
+            }
+        }
+        if ($fixed -gt 0) { Write-Ok "已更新 $fixed 个桌面快捷方式的图标" }
+        else { Write-Host '  桌面没有找到快捷方式，跳过（不影响使用）' -ForegroundColor Gray }
+    } else {
+        Write-Host '  包里没有图标文件，保留原来的图标' -ForegroundColor Gray
+    }
+} catch {
+    Write-Warn2 "刷新图标失败：$($_.Exception.Message)。不影响使用。"
+}
+
+# ---------------------------------------------------------------------------
+# 7. 启动
 # ---------------------------------------------------------------------------
 if (-not $NoStart) {
     Write-Step '启动'
