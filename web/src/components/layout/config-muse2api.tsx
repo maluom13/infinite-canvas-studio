@@ -17,12 +17,14 @@ import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 type Quota = { plan?: string; weeklyUsedPct?: number | null; weeklyReset?: string; extraLeft?: string; extraUsedPct?: number | null; extraExpires?: string; checkedAt?: number | null };
 type Account = { id?: string; label?: string; status?: string; ready?: boolean; expiresAt?: number | null; expiresEstimated?: boolean; useCount?: number; quota?: Quota | null };
 type Stats = { total?: number; ready?: number; expired?: number; error?: number };
-type Probe = { available?: boolean; base?: string; home?: string | null; hasKey?: boolean };
+type Probe = { available?: boolean; base?: string; home?: string | null; hasKey?: boolean; keyOk?: boolean; reason?: string };
 
 export function ConfigMuse2api() {
     const [available, setAvailable] = useState(false);
     const [base, setBase] = useState("http://127.0.0.1:18610");
     const [hasKey, setHasKey] = useState(true);
+    // 探测结论：no-key / key-rejected / not-muse2api / offline，用来给出不同的引导
+    const [probeReason, setProbeReason] = useState("");
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [stats, setStats] = useState<Stats | null>(null);
     const [message, setMessage] = useState("");
@@ -44,6 +46,7 @@ export function ConfigMuse2api() {
                 setAvailable(Boolean(data?.available));
                 if (data?.base) setBase(data.base);
                 setHasKey(Boolean(data?.hasKey));
+                setProbeReason(String(data?.reason || ""));
             } catch {
                 if (alive) setAvailable(false);
             }
@@ -178,14 +181,26 @@ export function ConfigMuse2api() {
 
             <p className="text-xs opacity-55">点了会弹出一个独立浏览器窗口，在里面登录 muse.ai；登录完账号自动出现在下面，窗口可以关掉。</p>
 
-            {!hasKey ? (
+            {probeReason === "key-rejected" ? (
+                <Alert
+                    showIcon
+                    type="error"
+                    title="18610 上的 Muse2API 不认这台机器读到的密钥。多半是它启动之后 .env 又被改过——到 Muse2API 目录把它关掉、重新启动一次，再点「刷新」。"
+                />
+            ) : probeReason === "not-muse2api" ? (
+                <Alert
+                    showIcon
+                    type="error"
+                    title="18610 端口上跑的不是 Muse2API（很可能是旧的 MuseCanvas）。请关掉它，改用 Muse2API；两者默认都占 18610，不能同时开。"
+                />
+            ) : probeReason === "no-key" || !hasKey ? (
                 <Alert
                     showIcon
                     type="warning"
                     title="读不到 Muse2API 的密钥（它的安装目录里没有 .env）。请先确认 Muse2API 安装完整，或到它的目录里双击「启动.cmd」跑一次。"
                 />
             ) : null}
-            {message ? <Alert showIcon type="info" title={message} /> : null}
+            {message && probeReason !== "key-rejected" ? <Alert showIcon type="info" title={message} /> : null}
 
             {accounts.length ? (
                 <div className="space-y-2">

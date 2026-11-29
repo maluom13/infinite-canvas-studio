@@ -52,10 +52,18 @@ export function WorkbuddyAccount({ url, token }: { url: string; token: string })
     const openLoginPage = async () => {
         try {
             const body = (await request("/agent/workbuddy/login", { method: "POST", body: "{}" })) as unknown as { url?: string };
-            if (body?.url) window.open(body.url, "_blank", "noopener,noreferrer");
+            // 没有地址时不能说「已打开」，否则用户对着一个没开的页面等扫码
+            if (!body?.url) {
+                message.warning("这次没拿到登录地址。请打开 WorkBuddy 客户端本体登录一次，回来点「验证登录」。");
+                return;
+            }
+            window.open(body.url, "_blank", "noopener,noreferrer");
             message.success("已打开 WorkBuddy 登录页，用手机扫码或在页面里完成登录，然后点「验证登录」。");
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "无法打开 WorkBuddy 登录页");
+            message.error({
+                content: error instanceof Error ? error.message : "无法打开 WorkBuddy 登录页",
+                duration: 12,
+            });
         }
     };
 

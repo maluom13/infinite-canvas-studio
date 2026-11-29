@@ -221,12 +221,32 @@ export async function openCodebuddyLogin() {
     const runtime = resolveCodebuddyRuntime();
     if (!runtime) throw new Error("未找到 WorkBuddy 内置的 CodeBuddy CLI，请确认 WorkBuddy 已安装并至少启动过一次。");
     const bridge = await ensureServeBridge(runtime);
-    const payload = (await bridgeJson(bridge, "/api/v1/auth/account/login", { method: "POST", body: "{}" })) as { data?: { authUrl?: string; success?: boolean }; error?: { message?: string } };
-    const url = String(payload?.data?.authUrl || "").trim();
-    if (!url) throw new Error(payload?.error?.message || "CodeBuddy 没有返回登录地址，请稍后重试。");
-    // 只返回登录地址，由前端打开唯一一个标签页，避免服务端和前端各弹一个浏览器窗口
-    logger.info("Generated WorkBuddy login URL", { url: url.split("?")[0] });
-    return url;
+    if (!bridge.cookie) {
+        throw new Error("本地 CodeBuddy 服务没给会话凭据，登录走不下去。请先打开 WorkBuddy 客户端本体登录一次，回来点「验证登录」。");
+    }
+
+    // 不同 CLI 版本下发的接口与字段名不完全一样，逐个试；全失败时把真实返回带出来，
+    // 不要只说一句「没有返回登录地址」——用户和我们都无从判断卡在哪。
+    const attempts = ["/api/v1/auth/account/login", "/api/v1/auth/login"];
+    let detail = "";
+    for (const path of attempts) {
+        try {
+            const { status, payload } = await bridgeJsonRaw(bridge, path, { method: "POST", body: "{}" });
+            const data = (payload?.data || {}) as Record<string, unknown>;
+            const url = String(data.authUrl || data.auth_url || data.url || data.loginUrl || payload?.authUrl || payload?.url || "").trim();
+            if (url) {
+                // 只返回登录地址，由前端打开唯一一个标签页，避免服务端和前端各弹一个浏览器窗口
+                logger.info("Generated WorkBuddy login URL", { url: url.split("?")[0], path });
+                return url;
+            }
+            const hint = (payload?.error as { message?: string } | undefined)?.message || "";
+            detail = `${path} → HTTP ${status} ${JSON.stringify(payload).slice(0, 160)}${hint ? `（${hint}）` : ""}`;
+        } catch (error) {
+            detail = `${path} 请求失败：${errorMessage(error)}`;
+        }
+    }
+
+    throw new Error(`本机 CodeBuddy 没给出登录地址（${detail}）。先在 WorkBuddy 客户端本体里登录一次，回来点「验证登录」；仍然不行就把括号里这句发给我。`);
 }
 
 /** 执行一次对话并把 CLI 的 stream-json 输出转换为画布事件。 */
@@ -608,29 +628,50 @@ function waitForServePassword(child: ChildProcess) {
     });
 }
 
-/** 用启动密码换一个本地会话 cookie。 */
+/** 用启动密码换一个本地会话 cookie，返回完整的 `name=value`。
+ *  cookie 名在不同 CLI 版本里不一定是 gateway_session，所以按名字优先级挑，最后兜底取第一个像会话的。 */
 async function fetchSessionCookie(port: number, password: string) {
     try {
         const response = await fetch(`http://127.0.0.1:${port}/?password=${encodeURIComponent(password)}`, { redirect: "manual" });
         const raw = typeof response.headers.getSetCookie === "function" ? response.headers.getSetCookie() : [response.headers.get("set-cookie") || ""];
+        let fallback = "";
         for (const line of raw) {
-            const match = /gateway_session=([^;]+)/.exec(line || "");
-            if (match) return match[1];
+            const match = /^\s*([^=;\s]+)=([^;]+)/.exec(line || "");
+            if (!match) continue;
+            const pair = `${match[1]}=${match[2]}`;
+            if (match[1] === "gateway_session") return pair;
+            if (!fallback && /session|token|auth/i.test(match[1])) fallback = pair;
         }
-        return "";
+        return fallback;
     } catch (error) {
         logger.debug("Failed to fetch CodeBuddy session cookie", { error: errorMessage(error) });
         return "";
     }
 }
 
-/** 带会话 cookie 调用 CodeBuddy 本地接口。 */
+/** 带会话 cookie 调用 CodeBuddy 本地接口；cookie 已经是完整的 `name=value`。 */
 async function bridgeJson(bridge: ServeBridge, path: string, init: RequestInit = {}) {
     const response = await fetch(`http://127.0.0.1:${bridge.port}${path}`, {
         ...init,
-        headers: { "content-type": "application/json", cookie: `gateway_session=${bridge.cookie}`, ...(init.headers || {}) },
+        headers: { "content-type": "application/json", cookie: bridge.cookie, ...(init.headers || {}) },
     });
     return (await response.json().catch(() => ({}))) as unknown;
+}
+
+/** 同 bridgeJson，但把状态码和原文一起带回来，登录失败时才能说清卡在哪一步。 */
+async function bridgeJsonRaw(bridge: ServeBridge, path: string, init: RequestInit = {}) {
+    const response = await fetch(`http://127.0.0.1:${bridge.port}${path}`, {
+        ...init,
+        headers: { "content-type": "application/json", cookie: bridge.cookie, ...(init.headers || {}) },
+    });
+    const text = await response.text().catch(() => "");
+    let payload: Record<string, unknown> = {};
+    try {
+        payload = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+        payload = { raw: text.slice(0, 200) };
+    }
+    return { status: response.status, payload };
 }
 
 function isPortBusy(port: number) {

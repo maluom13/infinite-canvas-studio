@@ -235,14 +235,39 @@ export function muse2apiBridge(): Plugin {
                 const home = findMuse2apiHome();
                 const base = safeBase(new URL(req.url || "/", "http://localhost").searchParams.get("base")) || resolveMuse2apiBase(home);
                 if (!base) return reply(res, 400, { error: "只支持本机地址" });
+                const key = readMuse2apiKey(home);
+
+                // 只看 /healthz 会被同端口的别的服务骗过去（MuseCanvas 也占 18610），
+                // 结果面板显示出来、一进账号页就报「API key 无效」。这里多走一步管理接口：
+                // 401/403 是密钥不匹配，404 说明 18610 上根本不是 Muse2API。
+                let available = false;
                 try {
-                    const response = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(1500) });
-                    const key = readMuse2apiKey(home);
-                    // 只告诉前端「密钥有没有自动拿到」，不把密钥本身吐给页面
-                    return reply(res, 200, { available: response.ok, base, home, hasKey: Boolean(key) });
+                    const health = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(1500) });
+                    available = health.ok;
                 } catch {
-                    return reply(res, 200, { available: false, base, home: home || null, hasKey: Boolean(readMuse2apiKey(home)) });
+                    available = false;
                 }
+
+                let keyOk = false;
+                let reason = available ? "" : "offline";
+                if (available) {
+                    if (!key) {
+                        reason = "no-key";
+                    } else {
+                        try {
+                            const probe = await callAdmin(base, key, "/admin/accounts");
+                            if (probe.ok) keyOk = true;
+                            else if (probe.status === 401 || probe.status === 403) reason = "key-rejected";
+                            else if (probe.status === 404) reason = "not-muse2api";
+                            else reason = `http-${probe.status}`;
+                        } catch {
+                            reason = "unreachable";
+                        }
+                    }
+                }
+
+                // 只告诉前端「密钥有没有自动拿到」，不把密钥本身吐给页面
+                return reply(res, 200, { available, base, home: home || null, hasKey: Boolean(key), keyOk, reason });
             });
 
             // 账号列表：密钥后端自己读，前端不用填
