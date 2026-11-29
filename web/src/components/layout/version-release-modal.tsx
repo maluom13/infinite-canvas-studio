@@ -78,18 +78,30 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
         }
 
         const tick = window.setInterval(() => setUpdateSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
-        // 服务被停掉再重启后，前端会连不上；探到它回来就刷新页面加载新代码
+        // 只有「磁盘上的 VERSION 已经是目标版本」才算更新完成。
+        // 以前只探「服务能连上」就刷新，更新还在下载时页面就刷回去了，
+        // 用户看到版本没变，只能再点一次——这正是「点了跟没点一样」的来源。
         const probe = window.setInterval(() => {
             void (async () => {
                 try {
-                    const response = await fetch("/muse/version", { cache: "no-store" });
+                    const response = await fetch("/update/status", { cache: "no-store" });
                     if (!response.ok) return;
+                    const data = (await response.json()) as { version?: string };
                     // 至少等 15 秒，避免旧服务还没停就误判成「已更新完成」
                     if (Date.now() - startedAt < 15000) return;
+                    if (latestVersion && data.version !== latestVersion) {
+                        // 10 分钟还没换完，基本是下载或覆盖失败了，别让按钮一直转
+                        if (Date.now() - startedAt > 600000) {
+                            timersRef.current.forEach((id) => window.clearInterval(id));
+                            setUpdating(false);
+                            setUpdateFailed(true);
+                        }
+                        return;
+                    }
                     timersRef.current.forEach((id) => window.clearInterval(id));
                     window.location.reload();
                 } catch {
-                    // 服务还没回来，继续等
+                    // 服务正在停/正在起，继续等
                 }
             })();
         }, 3000);

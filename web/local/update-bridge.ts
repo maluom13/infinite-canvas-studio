@@ -17,7 +17,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
@@ -116,10 +116,10 @@ export function updateBridge(): Plugin {
                     return reply(res, 409, { error: "更新已经在进行中，等它完成就好，不用重复点。" });
                 }
                 applying = true;
-                // 兜底：万一进程没起来，5 分钟后允许重试，避免按钮永久失效
+                // 兜底：更新脚本最坏情况要试 5 个下载源，别在它还在跑的时候放第二次进来
                 setTimeout(() => {
                     applying = false;
-                }, 5 * 60 * 1000).unref?.();
+                }, 15 * 60 * 1000).unref?.();
 
                 const requested = new URL(req.url || "/", "http://localhost").searchParams.get("version") || "";
                 const localVersion = (() => {
@@ -145,20 +145,37 @@ export function updateBridge(): Plugin {
                     note(`powershell: ${exe}（存在: ${existsSync(exe === "powershell.exe" ? psExe : exe)}）`);
                     note(`update.ps1: ${script}（存在: ${existsSync(script)}）`);
 
-                    // 脚本自己会用 Start-Transcript 把过程写进 logs/update.log，
-                    // 这里不需要接任何管道——stdio 全 ignore 最稳（见文件头第 2 条）。
+                    // 直接 spawn powershell 时，Node 组出来的参数在 cmd 里容易被引号转义搞坏，
+                    // 结果就是「进程起来了但什么也没干」。改成写一个 .cmd 包装脚本再调用：
+                    // 命令行只有一个路径，不存在转义问题；输出也顺手落到 logs/update-run.log。
+                    //
+                    // 关键：用 start /b 起 powershell，并让 cmd 立刻退出。
+                    // cmd 一退，powershell 的父进程就没了，它不再是本服务的子进程——
+                    // 更新脚本停服务时会 taskkill /T 整棵树，只有这样才能活下来把文件换完。
+                    const wrapper = resolve(projectRoot, "logs", "run-update.cmd");
+                    const runLog = resolve(projectRoot, "logs", "update-run.log");
+                    const cmdExe = resolve(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
                     try {
-                        const child = spawn(
-                            exe,
-                            ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Destination", projectRoot, "-Force", "-Version", target],
-                            {
-                                cwd: projectRoot,
-                                detached: true,
-                                stdio: "ignore",
-                                windowsHide: true,
-                            },
+                        mkdirSync(dirname(wrapper), { recursive: true });
+                        writeFileSync(
+                            wrapper,
+                            [
+                                "@echo off",
+                                "chcp 65001 >nul",
+                                `echo ===== start ${target} ===== >> "%~dp0update-run.log"`,
+                                `start "" /b "${exe}" -NoProfile -ExecutionPolicy Bypass -File "${script}" -Destination "${projectRoot}" -Force -Version ${target} >> "%~dp0update-run.log" 2>&1`,
+                                "exit /b 0",
+                            ].join("\r\n"),
+                            "utf8",
                         );
-                        note(`已启动更新进程 PID ${child.pid ?? "未知"}`);
+                        note(`包装脚本：${wrapper}`);
+                        const child = spawn(cmdExe, ["/c", wrapper], {
+                            cwd: projectRoot,
+                            detached: true,
+                            stdio: "ignore",
+                            windowsHide: true,
+                        });
+                        note(`已启动更新进程 PID ${child.pid ?? "未知"}，输出重定向到 ${runLog}`);
                         child.once("error", (error) => note(`子进程错误: ${String(error)}`));
                         // 脱离父进程：本服务马上会被它停掉，不能让它成为子进程陪葬
                         child.unref();
