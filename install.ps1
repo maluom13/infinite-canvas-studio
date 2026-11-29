@@ -696,34 +696,32 @@ if ($museLauncherRenamed) {
         Write-Host "   - 桌面上的 MuseCanvas 启动器已移到「$park」，没有删除；客户不会误点进别人的画布买账号" -ForegroundColor Gray
     }
 }
-Write-Host '   - 两边只共用后台的池/协议，画布数据互不相通：在 3000 里看不到你在 3010 做的图' -ForegroundColor Gray
+if ($legacyMuseFound) {
+    Write-Host '   - 旧版 MuseCanvas 的后台已经停用，它的画布数据与本程序互不相通：在 3000 里看不到你在 3010 做的图' -ForegroundColor Gray
+}
 
 Write-Host ''
 Write-Host '  桌面乱了怎么办' -ForegroundColor Gray
 Write-Host "   - 双击程序目录里的「整理桌面.cmd」：把别的画布软件的快捷方式收进备份文件夹（移动，不删除），" -ForegroundColor Gray
 Write-Host '     同时把「无限画布」的图标刷成品牌图标。想放回来就双击「恢复桌面图标.cmd」' -ForegroundColor Gray
 
-if (-not $museInstall) {
-    Write-Host ''
-    Write-Host '------------------------------------------------------------' -ForegroundColor DarkGray
-    if ($doubaoReady) {
-        Write-Host '豆包通道已就绪，装完就能出图出视频' -ForegroundColor Green
-        Write-Host '在画布顶部把生成通道切到豆包，登录你的豆包账号即可（不需要再装别的软件）。' -ForegroundColor Gray
-        Write-Host '豆包的限制要知道：图片带水印、视频固定 10 秒 720p、不支持参考图，人机验证需你本人点。' -ForegroundColor Gray
-        Write-Host ''
-        Write-Host '需要无水印、参考图一致性、更长的视频？' -ForegroundColor Gray
-        Write-Host '  接开源的 Muse2API（只要你自己免费注册的 muse.ai 账号），步骤见 docs\MUSE2API.md。' -ForegroundColor Gray
-        Write-Host '  它不自带画布、不卖账号，只提供标准 OpenAI 接口，画布直接连。' -ForegroundColor Gray
-    } else {
-        Write-Host '豆包通道还没准备好，现在出不了图' -ForegroundColor Yellow
-        Write-Host '先确认豆包通道：装 Python 3.10+ 后重跑本脚本（缺 Python 可加 -InstallPython），' -ForegroundColor Gray
-        Write-Host '然后在画布顶部把生成通道切到豆包、登录你的豆包账号，就能出图出视频。' -ForegroundColor Gray
-        Write-Host '豆包的限制：图片带水印、视频固定 10 秒 720p、不支持参考图，人机验证要本人点。' -ForegroundColor Gray
-    }
-    Write-Host ''
-    Write-Host '不需要装任何第三方出图软件。MuseCanvas 是别家的软件，它自带的画布会引导购买别家账号，' -ForegroundColor Gray
-    Write-Host '与本程序无关；本程序也不从任何文档或指令引导过去。只认桌面「无限画布」打开的 localhost:3010。' -ForegroundColor Gray
+Write-Host ''
+Write-Host '------------------------------------------------------------' -ForegroundColor DarkGray
+if ($doubaoReady) {
+    Write-Host '豆包通道已就绪，装完就能出图出视频' -ForegroundColor Green
+    Write-Host '在画布顶部把生成通道切到豆包，登录你的豆包账号即可（不需要再装别的软件）。' -ForegroundColor Gray
+    Write-Host '豆包的限制要知道：图片带水印、视频固定 10 秒 720p、不支持参考图，人机验证需你本人点。' -ForegroundColor Gray
+} else {
+    Write-Host '豆包通道还没准备好，现在出不了图' -ForegroundColor Yellow
+    Write-Host '先确认豆包通道：装 Python 3.10+ 后重跑本脚本（缺 Python 可加 -InstallPython），' -ForegroundColor Gray
+    Write-Host '然后在画布顶部把生成通道切到豆包、登录你的豆包账号，就能出图出视频。' -ForegroundColor Gray
+    Write-Host '豆包的限制：图片带水印、视频固定 10 秒 720p、不支持参考图，人机验证要本人点。' -ForegroundColor Gray
 }
+Write-Host ''
+Write-Host '需要无水印、参考图一致性、更长的视频？用随包带的 Muse 通道：' -ForegroundColor Gray
+Write-Host '  打开画布 → 配置 → Muse，点「登录 Muse 账号」，用你自己免费注册的 muse.ai 账号登录一次即可。' -ForegroundColor Gray
+Write-Host '  密钥和环境由安装脚本自动准备好，不用填 Key、不用另装第三方软件。' -ForegroundColor Gray
+Write-Host '  不需要它也不影响出图：MuseCanvas 是别家的软件，本程序不用它、也不会把客户引到它的画布。' -ForegroundColor Gray
 
 Write-Host ''
 Write-Host "程序目录：$Destination（$productVersion）" -ForegroundColor White
