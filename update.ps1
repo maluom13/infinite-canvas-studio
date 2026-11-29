@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.20',
+    [string]$Version = 'v0.21.21',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -311,7 +311,11 @@ if ($stopped -eq 0) {
         $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $conn) { continue }
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
-        if (-not $proc -or -not $proc.CommandLine -or -not $proc.CommandLine.Contains($Destination)) { continue }
+        if (-not $proc -or -not $proc.CommandLine) { continue }
+        # 命令行可能只有相对路径（例如从 web 目录里 node node_modules/vite/...），
+        # 所以除了程序目录，还认 vite / canvas-agent 这两个特征，否则永远匹配不到。
+        $belongs = $proc.CommandLine.Contains($Destination) -or ($port -eq $webPort -and $proc.CommandLine -match 'vite') -or ($port -eq $agentPort -and $proc.CommandLine -match 'canvas-agent')
+        if (-not $belongs) { continue }
         if ($port -eq $webPort) { & taskkill.exe /PID $conn.OwningProcess /F | Out-Null }
         else { & taskkill.exe /PID $conn.OwningProcess /T /F | Out-Null }
         $stopped++
