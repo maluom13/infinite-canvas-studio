@@ -28,6 +28,8 @@ export function ConfigMuse2api() {
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState("");
     const [label, setLabel] = useState("");
+    // 登录窗口开着的时候别去抢浏览器读额度，两件事会打架
+    const [polling, setPolling] = useState(false);
     const pollTimer = useRef<number | null>(null);
     // 额度要真的开一次 muse.ai 面板，慢；只在进面板时补一次，之后交给「查额度」
     const autoQuota = useRef(false);
@@ -88,12 +90,20 @@ export function ConfigMuse2api() {
             const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
             setMessage(data.ok ? data.message || "已打开登录窗口" : data.error || "启动失败");
             if (!data.ok) return;
-            // 登录要人操作，轮询把新账号接出来；账号出现了就停，最多等 5 分钟
+            // 登录要人操作，轮询把新账号接出来；账号数变多就停，最多等 5 分钟
+            // （不能只看「有没有账号」——已经有一个账号的机器会立刻停）
+            const before = accounts.length;
             let attempts = 0;
+            setPolling(true);
             const poll = async () => {
                 attempts += 1;
                 const list = await loadAccounts(true);
-                if (!list.length && attempts < 60) pollTimer.current = window.setTimeout(() => void poll(), 5000);
+                if (list.length > before) {
+                    setPolling(false);
+                    return;
+                }
+                if (attempts < 60) pollTimer.current = window.setTimeout(() => void poll(), 5000);
+                else setPolling(false);
             };
             pollTimer.current = window.setTimeout(() => void poll(), 8000);
         } catch (error) {
@@ -126,14 +136,14 @@ export function ConfigMuse2api() {
 
     // 进面板时如果所有账号都没读过额度，自动补一次，省得用户不知道要点按钮
     useEffect(() => {
-        if (autoQuota.current || busy) return;
+        if (autoQuota.current || busy || polling) return;
         const target = accounts.find((account) => account.ready && !account.quota);
         if (!target) return;
         autoQuota.current = true;
         void readQuota(target);
         // readQuota 每次渲染都是新函数，这里只按账号变化触发
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [accounts, busy]);
+    }, [accounts, busy, polling]);
 
     if (!available) return null;
 

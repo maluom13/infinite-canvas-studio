@@ -63,7 +63,7 @@ function readHeader(req: IncomingMessage, name: string): string {
 /** 只有本机画布能用这些端点：密钥不出本机。 */
 function isLocalRequest(req: IncomingMessage) {
     const host = req.headers.host || "";
-    if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) return false;
+    if (!/^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(host)) return false;
     const origin = req.headers.origin;
     if (origin && origin !== `http://${host}`) return false;
     if (req.headers["sec-fetch-site"] === "cross-site") return false;
