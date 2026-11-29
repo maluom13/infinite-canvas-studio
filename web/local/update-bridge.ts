@@ -43,6 +43,11 @@ function note(text: string) {
     }
 }
 
+// 防止重复触发：连点两下会同时跑两个更新进程，互相抢文件、日志也会串。
+// 服务重启后这个模块会重新加载，标记自然清零；再留一个 5 分钟兜底，
+// 万一起进程失败也不至于把按钮永久锁死。
+let applying = false;
+
 export function updateBridge(): Plugin {
     return {
         name: "lingjing-update-bridge",
@@ -80,6 +85,14 @@ export function updateBridge(): Plugin {
                 if (!existsSync(script)) {
                     return reply(res, 400, { error: "这台机器上没有 update.ps1，无法一键更新。请手动下载覆盖。" });
                 }
+                if (applying) {
+                    return reply(res, 409, { error: "更新已经在进行中，等它完成就好，不用重复点。" });
+                }
+                applying = true;
+                // 兜底：万一进程没起来，5 分钟后允许重试，避免按钮永久失效
+                setTimeout(() => {
+                    applying = false;
+                }, 5 * 60 * 1000).unref?.();
 
                 // 先把响应发出去：一旦 update.ps1 开始跑，它会停掉本服务，
                 // 那时再想返回就来不及了。
@@ -95,27 +108,19 @@ export function updateBridge(): Plugin {
                     note(`powershell: ${exe}（存在: ${existsSync(exe === "powershell.exe" ? psExe : exe)}）`);
                     note(`update.ps1: ${script}（存在: ${existsSync(script)}）`);
 
-                    // 输出交给 cmd 重定向到日志；stdio 全 ignore（见文件头第 2 条）
-                    const command = [
-                        `"${exe}"`,
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                        `"${script}"`,
-                        "-Destination",
-                        `"${projectRoot}"`,
-                        "-Force",
-                        `> "${logPath}" 2>&1`,
-                    ].join(" ");
-
+                    // 脚本自己会用 Start-Transcript 把过程写进 logs/update.log，
+                    // 这里不需要接任何管道——stdio 全 ignore 最稳（见文件头第 2 条）。
                     try {
-                        const child = spawn(process.env.ComSpec || "cmd.exe", ["/c", command], {
-                            cwd: projectRoot,
-                            detached: true,
-                            stdio: "ignore",
-                            windowsHide: true,
-                        });
+                        const child = spawn(
+                            exe,
+                            ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Destination", projectRoot, "-Force"],
+                            {
+                                cwd: projectRoot,
+                                detached: true,
+                                stdio: "ignore",
+                                windowsHide: true,
+                            },
+                        );
                         note(`已启动更新进程 PID ${child.pid ?? "未知"}`);
                         child.once("error", (error) => note(`子进程错误: ${String(error)}`));
                         // 脱离父进程：本服务马上会被它停掉，不能让它成为子进程陪葬

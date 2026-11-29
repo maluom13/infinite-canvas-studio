@@ -1,12 +1,25 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.10',
+    [string]$Version = 'v0.21.11',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+# 一键更新时是画布在后台调用本脚本，没有控制台可看。把过程记下来，
+# 出问题能查是卡在下载、解压还是覆盖。写入失败也不影响更新本身。
+$transcriptOn = $false
+try {
+    $logDir = Join-Path $PSScriptRoot 'logs'
+    if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+    Start-Transcript -Path (Join-Path $logDir 'update.log') -Append -Force | Out-Null
+    $transcriptOn = $true
+} catch {
+    # 有些受限环境不允许转录，忽略即可
+}
 $ProgressPreference = 'SilentlyContinue'
 
 function Write-Step($text) { Write-Host ""; Write-Host "==> $text" -ForegroundColor Cyan }
@@ -337,3 +350,5 @@ Write-Host '  验证：浏览器打开 http://127.0.0.1:3010/muse/version' -Fore
 Write-Host "  看 version 是不是 $Version" -ForegroundColor Gray
 Write-Host '  你的配置和作品都没有动过。' -ForegroundColor Gray
 Write-Host ''
+
+if ($transcriptOn) { try { Stop-Transcript | Out-Null } catch { } }
