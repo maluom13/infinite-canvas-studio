@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.21',
+    [string]$Version = 'v0.21.22',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -410,6 +410,26 @@ if (-not $NoStart) {
         }
     } else {
         Write-Warn2 '没找到启动脚本，请点桌面「无限画布」'
+    }
+
+    # 启动后确认跑起来的确实是新版本。
+    # 只换了文件、旧进程还在时，页面看起来还是旧的——这是「更新了但没生效」最常见的原因，
+    # 必须在这里说清楚，而不是让用户自己去猜。
+    $probePort = if ($webPort) { $webPort } else { 3010 }
+    $running = ''
+    for ($i = 0; $i -lt 25; $i++) {
+        Start-Sleep -Seconds 1
+        try {
+            $status = Invoke-RestMethod -Uri "http://127.0.0.1:$probePort/update/status" -TimeoutSec 3
+            if ($status.bootVersion) { $running = [string]$status.bootVersion; break }
+        } catch { }
+    }
+    if ($running -eq $Version) {
+        Write-Ok "服务已重启，当前运行 $running"
+    } elseif ($running) {
+        Write-Warn2 "文件已是 $Version，但运行中的进程还是 $running。请再点一次更新，或手动重启程序。"
+    } else {
+        Write-Warn2 "更新完成，但服务没有响应，请点桌面「无限画布」启动。"
     }
 }
 

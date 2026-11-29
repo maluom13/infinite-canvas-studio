@@ -86,10 +86,13 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                 try {
                     const response = await fetch("/update/status", { cache: "no-store" });
                     if (!response.ok) return;
-                    const data = (await response.json()) as { version?: string };
+                    const data = (await response.json()) as { version?: string; bootVersion?: string };
                     // 至少等 15 秒，避免旧服务还没停就误判成「已更新完成」
                     if (Date.now() - startedAt < 15000) return;
-                    if (latestVersion && data.version !== latestVersion) {
+                    // bootVersion 是当前进程启动时的版本。文件换了但进程没重启时它仍是旧值，
+                    // 这时刷新页面只会看到旧代码——所以以它为准，不看磁盘上的 version。
+                    const running = data.bootVersion || data.version || "";
+                    if (latestVersion && running !== latestVersion) {
                         // 10 分钟还没换完，基本是下载或覆盖失败了，别让按钮一直转
                         if (Date.now() - startedAt > 600000) {
                             timersRef.current.forEach((id) => window.clearInterval(id));

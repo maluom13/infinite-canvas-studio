@@ -27,6 +27,20 @@ const here = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(here, "..", "..");
 const logPath = resolve(projectRoot, "logs", "update.log");
 
+/**
+ * 本进程启动时读到的版本。
+ *
+ * VERSION 文件会被更新脚本随时覆盖，光看文件分不清「文件换了」和「进程也换了」。
+ * 这个值在进程启动时就固定了：只有真正重启过，它才会变成新版本。
+ */
+const BOOT_VERSION = (() => {
+    try {
+        return readFileSync(resolve(projectRoot, "VERSION"), "utf8").trim();
+    } catch {
+        return "";
+    }
+})();
+
 function reply(res: import("node:http").ServerResponse, status: number, payload: unknown) {
     res.statusCode = status;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -91,7 +105,8 @@ export function updateBridge(): Plugin {
                 })();
                 // 只有「程序目录里有 update.ps1」才支持一键更新。
                 // 从 GitHub Pages 或别的静态托管打开时没有这个文件，前端就退回下载链接。
-                reply(res, 200, { supported: existsSync(script), version, projectRoot, logPath });
+                // bootVersion 是本进程启动时的版本：文件换了但没重启时，它会和 version 不一致。
+                reply(res, 200, { supported: existsSync(script), version, bootVersion: BOOT_VERSION, projectRoot, logPath });
             });
 
             // 更新时服务会断，前端连不上，所以把输出留在磁盘上，回来能查。
