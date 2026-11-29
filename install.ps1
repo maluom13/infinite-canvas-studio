@@ -144,7 +144,8 @@ foreach ($p in @(
 )) {
     if (Test-Path -LiteralPath $p) { $museInstall = $p; break }
 }
-# 装在别的盘时靠端口判断（不做全盘搜索，避免在别人机器上扫几分钟）
+# 靠端口判断有没有 Muse 类服务在跑（不做全盘搜索，避免在别人机器上扫几分钟）。
+# Muse2API 和 MuseCanvas 都监听 18610，只要 /healthz 通就说明通道可用。
 $museRunning = $false
 if (-not $museInstall) {
     try {
@@ -154,11 +155,12 @@ if (-not $museInstall) {
 }
 
 if ($museInstall) {
-    Add-Result 'pass' 'MuseCanvas' $museInstall
+    Add-Result 'pass' 'Muse 通道在线' $museInstall
 } elseif ($museRunning) {
-    Add-Result 'warn' 'MuseCanvas 在运行但找不到配置' "服务有响应，但读不到 install.json。请在 canvas.config.json 里把 museInstall 指向 MuseCanvasData\install.json"
+    # 多半是开源的 Muse2API（它的接口就是标准 OpenAI 格式）
+    Add-Result 'pass' 'Muse 通道在线' '18610 有服务在跑。若是 Muse2API，在画布加一个 OpenAI 渠道，地址填 http://127.0.0.1:18610/v1'
 } else {
-    Add-Result 'pass' 'Muse 通道未使用' '不影响出图：本程序用自带的豆包通道，装完登录豆包即可'
+    Add-Result 'pass' 'Muse 通道未使用' '不影响出图：本程序用自带的豆包通道，装完登录豆包即可。需要无水印/参考图再接 Muse2API'
 }
 
 # ---------------------------------------------------------------------------
@@ -573,6 +575,10 @@ if (-not $museInstall) {
         Write-Host '豆包通道已就绪，装完就能出图出视频' -ForegroundColor Green
         Write-Host '在画布顶部把生成通道切到豆包，登录你的豆包账号即可（不需要再装别的软件）。' -ForegroundColor Gray
         Write-Host '豆包的限制要知道：图片带水印、视频固定 10 秒 720p、不支持参考图，人机验证需你本人点。' -ForegroundColor Gray
+        Write-Host ''
+        Write-Host '需要无水印、参考图一致性、更长的视频？' -ForegroundColor Gray
+        Write-Host '  接开源的 Muse2API（只要你自己免费注册的 muse.ai 账号），步骤见 docs\MUSE2API.md。' -ForegroundColor Gray
+        Write-Host '  它不自带画布、不卖账号，只提供标准 OpenAI 接口，画布直接连。' -ForegroundColor Gray
     } else {
         Write-Host '豆包通道还没准备好，现在出不了图' -ForegroundColor Yellow
         Write-Host '先确认豆包通道：装 Python 3.10+ 后重跑本脚本（缺 Python 可加 -InstallPython），' -ForegroundColor Gray

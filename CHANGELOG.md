@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## v0.21.8 - 2026-11-29
+
++ [新增] 开源的 Muse 通道方案 `docs/MUSE2API.md`：用 [Muse2API](https://github.com/czg86389-hub/muse2api)（MIT，1777★）把 muse.ai 接成标准 OpenAI 接口。它**不自带画布、不卖账号**，只给接口——画布加一个 OpenAI 渠道就能用，出图无水印、支持参考图一致性、视频可长。替代原来闭源的 MuseCanvas。
+
++ [改] `install.ps1` 不再只认 MuseCanvas：18610 有 `/healthz` 就判为「Muse 通道在线」，并在输出里提示 Muse2API 的接法。Muse 通道未使用也不再算警告。
+
++ [改] `Start-InfiniteCanvas.ps1` 修正误判：Muse2API 只监听 18610、没有 18611 协议端口，原来的判断会当成「Muse 服务没启动」再去找 MuseCanvas。现在只要 18610 活着就跳过启动逻辑。
+
++ [改] 文档把「豆包 vs MuseCanvas」的对比换成「豆包 vs Muse2API」；端口表补上 Muse2API（18610 / CDP 19210），并注明它与 MuseCanvas 端口冲突、二选一。「两个画布别搞混」改成「只认 localhost:3010」，说明 Muse2API 不产生第二个画布。
+
 ## v0.21.7 - 2026-11-29
 
 + [新增] 「整理桌面.cmd」：一键把别人画布软件的快捷方式从桌面收进备份文件夹（**移动，不是删除**），同时把自己的图标刷成品牌图标。客户自己后来又装了别人的软件，也能随时清一次，不用等你重新打包。

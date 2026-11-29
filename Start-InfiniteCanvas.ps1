@@ -101,14 +101,20 @@ if (-not $museLauncher) {
     )
     $museLauncher = $museCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
-if (-not ((Test-Endpoint 'http://127.0.0.1:18610/healthz') -and (Test-Endpoint 'http://127.0.0.1:18611/health'))) {
+# Muse 类服务有两种：Muse2API（开源，只有 18610）和 MuseCanvas（18610 池 + 18611 协议）。
+# 只要 18610 活着就算通道在线，不要因为缺少 18611 就误判成「没启动」再去找 MuseCanvas。
+$musePoolUp = Test-Endpoint 'http://127.0.0.1:18610/healthz'
+$museProtocolUp = Test-Endpoint 'http://127.0.0.1:18611/health'
+if (-not $musePoolUp) {
     if ($museLauncher) {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $museLauncher -NoBrowser
         if ($LASTEXITCODE -ne 0) { Write-Warning 'Muse 服务启动失败。画布仍会打开，可在画布顶部 Muse 面板查看状态。' }
     } else {
-        # 没有 MuseCanvas 是正常情况：本程序用自带豆包通道，不需要它
+        # 没有 Muse 服务是正常情况：本程序用自带豆包通道，不需要它
         Write-Host '   Muse 通道未启用（可选）。出图请在画布顶部把通道切到豆包并登录。' -ForegroundColor Gray
     }
+} elseif (-not $museProtocolUp) {
+    Write-Host '   Muse2API 在线（18610）。需要无水印/参考图就在画布加 OpenAI 渠道指向它。' -ForegroundColor Gray
 }
 
 # MuseCanvas 可能装在任意磁盘：把 install.json 位置传给前端进程，避免它去猜
