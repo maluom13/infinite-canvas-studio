@@ -542,7 +542,7 @@ foreach ($group in @(@('pass', '通过'), @('fail', '未通过'), @('warn', '需
 
 Write-Host ''
 Write-Host '  未测试（这类操作会花额度或影响账号，需要你本人确认后使用）' -ForegroundColor Gray
-Write-Host '   - 真实出图 / 出视频：MuseCanvas 已装并登录自己的 Muse 账号，或豆包通道登录后使用' -ForegroundColor Gray
+Write-Host '   - 真实出图 / 出视频：在画布顶部把通道切到豆包，登录自己的豆包账号后使用' -ForegroundColor Gray
 Write-Host '   - 真实发布：需要在「自动发布」页面逐个平台扫码登录' -ForegroundColor Gray
 Write-Host '   - Agent 对话：需要登录 Codex 或 Claude 的账号' -ForegroundColor Gray
 
@@ -560,6 +560,11 @@ if ($museLauncherRenamed) {
     }
 }
 Write-Host '   - 两边只共用后台的池/协议，画布数据互不相通：在 3000 里看不到你在 3010 做的图' -ForegroundColor Gray
+
+Write-Host ''
+Write-Host '  桌面乱了怎么办' -ForegroundColor Gray
+Write-Host "   - 双击程序目录里的「整理桌面.cmd」：把别的画布软件的快捷方式收进备份文件夹（移动，不删除），" -ForegroundColor Gray
+Write-Host '     同时把「无限画布」的图标刷成品牌图标。想放回来就双击「恢复桌面图标.cmd」' -ForegroundColor Gray
 
 if (-not $museInstall) {
     Write-Host ''
