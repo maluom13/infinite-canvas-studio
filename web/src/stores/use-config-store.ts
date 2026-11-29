@@ -44,6 +44,8 @@ export type AiConfig = {
     videoGenerateAudio: string;
     videoWatermark: string;
     videoMode: string;
+    /** 视频镜头：空/auto = 不指定；rotate = 每条换一个；其余为 video-shots.ts 里的 id */
+    videoShot: string;
     systemPrompt: string;
     reasoningEffort: ReasoningEffort;
     models: string[];
@@ -116,6 +118,7 @@ export const defaultConfig: AiConfig = {
     videoGenerateAudio: "true",
     videoWatermark: "false",
     videoMode: "frames",
+    videoShot: "auto",
     systemPrompt: "",
     reasoningEffort: "auto",
     models: ["default::gpt-image-2", "default::grok-imagine-video", "default::gpt-5.5", "default::gpt-4o-mini-tts"],
@@ -256,6 +259,7 @@ export function normalizeConfigState(persisted: unknown): { config: AiConfig; we
             videoGenerateAudio: config.videoGenerateAudio || "true",
             videoWatermark: config.videoWatermark || "false",
             videoMode: config.videoMode === "reference" ? "reference" : "frames",
+            videoShot: config.videoShot || "auto",
             canvasImageCount: config.canvasImageCount || "3",
             proxyEnabled: Boolean(config.proxyEnabled),
             proxyUrl: config.proxyUrl || DEFAULT_LOCAL_PROXY_URL,

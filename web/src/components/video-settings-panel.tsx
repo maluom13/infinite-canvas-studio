@@ -1,11 +1,13 @@
 import { type ReactNode } from "react";
-import { Slider } from "antd";
+import { Select, Slider } from "antd";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
+import { findVideoShot, VIDEO_SHOT_AUTO, VIDEO_SHOT_ROTATE, VIDEO_SHOTS, videoShotLabel } from "@/lib/video-shots";
 import { type AiConfig } from "@/stores/use-config-store";
 
 const resolutionOptions = [
@@ -24,7 +26,7 @@ export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MA
 
 type VideoSettingsPanelProps = {
     config: AiConfig;
-    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode", value: string) => void;
+    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "videoShot", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
@@ -59,6 +61,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         ))}
                         <ResolutionInput value={resolution} theme={theme} onChange={selectResolution} />
                     </div>
+                    <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                        {t("settingsPanels.video.qualityHint")}
+                    </p>
                 </SettingGroup>
                 <SettingGroup title={t("settingsPanels.video.size")} color={theme.node.muted}>
                     <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
@@ -91,6 +96,18 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
                     </div>
                 </SettingGroup>
+                <SettingGroup title={t("settingsPanels.video.shot")} color={theme.node.muted}>
+                    <Select
+                        className="w-full"
+                        value={normalizeVideoShotValue(config.videoShot)}
+                        onChange={(value) => onConfigChange("videoShot", value)}
+                        options={videoShotOptions(t)}
+                        popupMatchSelectWidth
+                    />
+                    <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                        {shotHint(config.videoShot, t)}
+                    </p>
+                </SettingGroup>
                 <SettingGroup title={t("settingsPanels.video.mode")} color={theme.node.muted}>
                     <div className="grid grid-cols-2 gap-2.5">
                         {videoModeOptions.map((item) => (
@@ -112,6 +129,43 @@ export function videoResolutionLabel(value: string) {
 export function videoSizeLabel(value: string) {
     const ratio = inferVideoRatio(value);
     return ratio === "auto" ? i18n.t("settingsPanels.video.adaptive") : ratio;
+}
+
+/** 实际输出尺寸（例如 720p + 16:9 = 1280×720），比只写「16:9」直观。 */
+export function videoOutputLabel(resolutionValue: string, sizeValue: string) {
+    const resolution = parseVideoResolution(resolutionValue);
+    const ratio = inferVideoRatio(sizeValue || "auto");
+    if (ratio === "auto") return i18n.t("settingsPanels.video.adaptive");
+    const dimensions = readVideoDimensions(sizeValue || "auto", resolution, ratio);
+    return dimensions.width && dimensions.height ? `${dimensions.width}×${dimensions.height}` : `${resolution}p`;
+}
+
+export function normalizeVideoShotValue(value: string | undefined) {
+    const id = (value || "").trim();
+    if (!id || id === VIDEO_SHOT_AUTO) return VIDEO_SHOT_AUTO;
+    if (id === VIDEO_SHOT_ROTATE) return VIDEO_SHOT_ROTATE;
+    return findVideoShot(id)?.id || VIDEO_SHOT_AUTO;
+}
+
+export function videoShotOptions(t: TFunction) {
+    const group = (labelKey: string, kind: string) => ({
+        label: t(labelKey),
+        options: VIDEO_SHOTS.filter((shot) => shot.group === kind).map((shot) => ({ value: shot.id, label: videoShotLabel(shot.id, i18n.language) })),
+    });
+    return [
+        { value: VIDEO_SHOT_AUTO, label: t("settingsPanels.video.shots.auto") },
+        group("settingsPanels.video.shotGroups.size", "size"),
+        group("settingsPanels.video.shotGroups.angle", "angle"),
+        group("settingsPanels.video.shotGroups.move", "move"),
+        { value: VIDEO_SHOT_ROTATE, label: t("settingsPanels.video.shots.rotate") },
+    ];
+}
+
+function shotHint(value: string | undefined, t: TFunction) {
+    const id = normalizeVideoShotValue(value);
+    if (id === VIDEO_SHOT_ROTATE) return t("settingsPanels.video.shots.rotateHint");
+    const shot = findVideoShot(id);
+    return shot ? `${videoShotLabel(shot.id, i18n.language)}：${shot.hint}` : t("settingsPanels.video.shots.autoHint");
 }
 
 export function videoSecondsLabel(value: string) {
