@@ -52,12 +52,15 @@ $repo = 'maluom13/infinite-canvas-studio'
 $releaseVersion = 'v0.21.22'
 $asset = "lingjing-canvas-install-$releaseVersion.zip"
 $releaseUrl = "https://github.com/$repo/releases/download/$releaseVersion/$asset"
+# 顺序按实测可用性排：官方优先（下载计入 Release 统计），镜像只做兜底。
+# 每个源单独设超时——镜像挂了不该让人白等三分钟。
+# 2026-11-29 实测：ghfast.top 已不通，垫到最后；gh-proxy.com / ghproxy.net 正常。
 $urls = @(
-    $releaseUrl,
-    "https://ghfast.top/$releaseUrl",
-    "https://gh-proxy.com/$releaseUrl",
-    "https://ghproxy.net/$releaseUrl",
-    "https://github.com/$repo/archive/refs/tags/$releaseVersion.zip"
+    @{ Url = $releaseUrl; Timeout = 180 },
+    @{ Url = "https://gh-proxy.com/$releaseUrl"; Timeout = 60 },
+    @{ Url = "https://ghproxy.net/$releaseUrl"; Timeout = 60 },
+    @{ Url = "https://ghfast.top/$releaseUrl"; Timeout = 45 },
+    @{ Url = "https://github.com/$repo/archive/refs/tags/$releaseVersion.zip"; Timeout = 120 }
 )
 
 $work = Join-Path $env:TEMP ("canvas-setup-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -76,12 +79,14 @@ if ($FromZip) {
     $downloaded = $true
 }
 
-foreach ($url in $urls) {
+$index = 0
+foreach ($item in $urls) {
     if ($downloaded) { break }
-    $hostName = ([Uri]$url).Host
-    Write-Host "  尝试 $hostName ..." -NoNewline -ForegroundColor Gray
+    $index++
+    $hostName = ([Uri]$item.Url).Host
+    Write-Host ("  尝试 {0}/{1}  {2} ..." -f $index, $urls.Count, $hostName) -NoNewline -ForegroundColor Gray
     try {
-        Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 180 -UseBasicParsing
+        Invoke-WebRequest -Uri $item.Url -OutFile $zip -TimeoutSec $item.Timeout -UseBasicParsing
         if ((Test-Path -LiteralPath $zip) -and ((Get-Item -LiteralPath $zip).Length -gt 500000)) {
             Write-Host ' 成功' -ForegroundColor Green
             $downloaded = $true
