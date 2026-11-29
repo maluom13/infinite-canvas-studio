@@ -104,33 +104,58 @@ function resolveMuse2apiBase(home: string | null): string {
     return Number.isInteger(port) && port > 0 ? `http://${host}:${port}` : DEFAULT_BASE;
 }
 
-/** 找 Muse2API 的安装目录：登录助手脚本在它下面。 */
-function findMuse2apiHome(): string | null {
+/**
+ * 所有可能是 Muse2API 安装目录的地方，按可信度排序。
+ *
+ * 注意顺序：安装包装的那份在 `程序目录\muse2api`，必须排在「上一级目录」之前。
+ * 以前只找 `程序目录\..\muse2api`，结果新装的机器永远找不到自己那份，
+ * 反而读到别处旧安装的 .env，密钥对不上，面板就报「密钥不被接受」。
+ */
+function listMuse2apiHomes(): string[] {
     const candidates = [
         process.env.MUSE2API_HOME || "",
+        resolve(projectRoot, "muse2api"),
         resolve(projectRoot, "..", "muse2api"),
         "D:\\muse2api",
         "D:\\CodexOutputs\\muse2api",
         resolve(process.env.USERPROFILE || "", "muse2api"),
     ].filter(Boolean);
 
-    for (const dir of candidates) {
-        if (dir && existsSync(resolve(dir, "tools", "get_muse_cookie.py"))) return dir;
-    }
+    const homes: string[] = [];
+    const seen = new Set<string>();
+    const add = (dir: string) => {
+        if (!dir) return;
+        const lowered = dir.toLowerCase();
+        if (seen.has(lowered)) return;
+        seen.add(lowered);
+        if (existsSync(resolve(dir, "tools", "get_muse_cookie.py"))) homes.push(dir);
+    };
 
-    // 再扫一下常见盘的根目录（只一层，很快）
+    for (const dir of candidates) add(dir);
+
+    // 再扫常见盘：根目录下的 muse2api，以及一层子目录里的 muse2api（只两层，很快）
     for (const drive of ["D:\\", "E:\\", "F:\\", "C:\\"]) {
         try {
             if (!existsSync(drive)) continue;
             for (const name of readdirSync(drive)) {
                 const dir = resolve(drive, name);
-                if (existsSync(resolve(dir, "tools", "get_muse_cookie.py"))) return dir;
+                add(dir);
+                add(resolve(dir, "muse2api"));
             }
         } catch {
             // 盘不可读就跳过
         }
     }
-    return null;
+    return homes;
+}
+
+/** 探测成功后记住真正对上的那份，后续读账号/登录都用它。 */
+let resolvedMuse2apiHome: string | null = null;
+
+/** 找 Muse2API 的安装目录：登录助手脚本在它下面。 */
+function findMuse2apiHome(): string | null {
+    if (resolvedMuse2apiHome) return resolvedMuse2apiHome;
+    return listMuse2apiHomes()[0] || null;
 }
 
 type RawAccount = {
@@ -232,14 +257,13 @@ export function muse2apiBridge(): Plugin {
             server.middlewares.use("/muse2api/probe", async (req, res) => {
                 if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
                 if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
-                const home = findMuse2apiHome();
-                const base = safeBase(new URL(req.url || "/", "http://localhost").searchParams.get("base")) || resolveMuse2apiBase(home);
+                const homes = listMuse2apiHomes();
+                const base = safeBase(new URL(req.url || "/", "http://localhost").searchParams.get("base")) || resolveMuse2apiBase(homes[0] || null);
                 if (!base) return reply(res, 400, { error: "只支持本机地址" });
-                const key = readMuse2apiKey(home);
 
                 // 只看 /healthz 会被同端口的别的服务骗过去（MuseCanvas 也占 18610），
-                // 结果面板显示出来、一进账号页就报「API key 无效」。这里多走一步管理接口：
-                // 401/403 是密钥不匹配，404 说明 18610 上根本不是 Muse2API。
+                // 所以还要走一次管理接口；而且机器上可能装了两份 Muse2API，
+                // 逐个用各自的密钥试，谁能过就用谁，别让客户自己去猜是哪一份。
                 let available = false;
                 try {
                     const health = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(1500) });
@@ -249,25 +273,63 @@ export function muse2apiBridge(): Plugin {
                 }
 
                 let keyOk = false;
+                let home: string | null = homes[0] || null;
                 let reason = available ? "" : "offline";
-                if (available) {
-                    if (!key) {
-                        reason = "no-key";
-                    } else {
+                const tried: Array<{ home: string; keyHead: string; status: string }> = [];
+
+                if (!available) {
+                    reason = "offline";
+                } else if (!homes.length) {
+                    reason = "no-key";
+                } else {
+                    for (const dir of homes) {
+                        const key = readMuse2apiKey(dir);
+                        if (!key) {
+                            tried.push({ home: dir, keyHead: "", status: "no-key" });
+                            continue;
+                        }
+                        const keyHead = key.slice(0, 8);
                         try {
                             const probe = await callAdmin(base, key, "/admin/accounts");
-                            if (probe.ok) keyOk = true;
-                            else if (probe.status === 401 || probe.status === 403) reason = "key-rejected";
+                            if (probe.ok) {
+                                keyOk = true;
+                                home = dir;
+                                resolvedMuse2apiHome = dir;
+                                reason = "";
+                                break;
+                            }
+                            tried.push({ home: dir, keyHead, status: String(probe.status) });
+                            if (probe.status === 401 || probe.status === 403) reason = "key-rejected";
                             else if (probe.status === 404) reason = "not-muse2api";
                             else reason = `http-${probe.status}`;
                         } catch {
+                            tried.push({ home: dir, keyHead, status: "error" });
                             reason = "unreachable";
+                        }
+                    }
+
+                    // 401 也可能是「18610 上根本不是 Muse2API」，用模型列表再确认一次
+                    if (!keyOk && reason === "key-rejected") {
+                        try {
+                            const models = await fetch(`${base}/v1/models`, { signal: AbortSignal.timeout(2000) });
+                            const text = await models.text();
+                            if (!/muse-(image|video|spark)/i.test(text)) reason = "not-muse2api";
+                        } catch {
+                            // 拿不到模型列表就保留原判断
                         }
                     }
                 }
 
                 // 只告诉前端「密钥有没有自动拿到」，不把密钥本身吐给页面
-                return reply(res, 200, { available, base, home: home || null, hasKey: Boolean(key), keyOk, reason });
+                return reply(res, 200, {
+                    available,
+                    base,
+                    home,
+                    hasKey: homes.some((dir) => Boolean(readMuse2apiKey(dir))),
+                    keyOk,
+                    reason,
+                    tried,
+                });
             });
 
             // 账号列表：密钥后端自己读，前端不用填

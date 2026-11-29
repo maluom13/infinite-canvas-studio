@@ -17,7 +17,21 @@ import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 type Quota = { plan?: string; weeklyUsedPct?: number | null; weeklyReset?: string; extraLeft?: string; extraUsedPct?: number | null; extraExpires?: string; checkedAt?: number | null };
 type Account = { id?: string; label?: string; status?: string; ready?: boolean; expiresAt?: number | null; expiresEstimated?: boolean; useCount?: number; quota?: Quota | null };
 type Stats = { total?: number; ready?: number; expired?: number; error?: number };
-type Probe = { available?: boolean; base?: string; home?: string | null; hasKey?: boolean; keyOk?: boolean; reason?: string };
+type Probe = {
+    available?: boolean;
+    base?: string;
+    home?: string | null;
+    hasKey?: boolean;
+    keyOk?: boolean;
+    reason?: string;
+    tried?: Array<{ home: string; keyHead: string; status: string }>;
+};
+
+/** 诊断信息只显示路径末两段，够认出来又不至于把面板撑爆。 */
+function shortPath(value: string) {
+    const parts = value.split(/[\\/]/).filter(Boolean);
+    return parts.slice(-2).join("\\");
+}
 
 export function ConfigMuse2api() {
     const [available, setAvailable] = useState(false);
@@ -25,6 +39,8 @@ export function ConfigMuse2api() {
     const [hasKey, setHasKey] = useState(true);
     // 探测结论：no-key / key-rejected / not-muse2api / offline，用来给出不同的引导
     const [probeReason, setProbeReason] = useState("");
+    // 探测时试过哪些安装目录、各自什么结果——两台机器各装一份时全靠它认
+    const [probeTried, setProbeTried] = useState<Probe["tried"]>([]);
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [stats, setStats] = useState<Stats | null>(null);
     const [message, setMessage] = useState("");
@@ -47,6 +63,7 @@ export function ConfigMuse2api() {
                 if (data?.base) setBase(data.base);
                 setHasKey(Boolean(data?.hasKey));
                 setProbeReason(String(data?.reason || ""));
+                setProbeTried(data?.tried || []);
             } catch {
                 if (alive) setAvailable(false);
             }
@@ -185,7 +202,13 @@ export function ConfigMuse2api() {
                 <Alert
                     showIcon
                     type="error"
-                    title="18610 上的 Muse2API 不认这台机器读到的密钥。多半是它启动之后 .env 又被改过——到 Muse2API 目录把它关掉、重新启动一次，再点「刷新」。"
+                    title={
+                        "18610 上的 Muse2API 不认画布读到的密钥。" +
+                        (probeTried?.length
+                            ? `试过 ${probeTried.length} 个安装位置：${probeTried.map((item) => `${shortPath(item.home)}（${item.status}）`).join("、")}。`
+                            : "") +
+                        "最常见的原因是这台机器上装了两份 Muse2API——正在跑的那份和画布读到的那份不是同一个。关掉正在跑的那份，改用程序目录里的 muse2api（双击「启动 Muse.cmd」），再点「刷新」。"
+                    }
                 />
             ) : probeReason === "not-muse2api" ? (
                 <Alert
@@ -197,7 +220,13 @@ export function ConfigMuse2api() {
                 <Alert
                     showIcon
                     type="warning"
-                    title="读不到 Muse2API 的密钥（它的安装目录里没有 .env）。请先确认 Muse2API 安装完整，或到它的目录里双击「启动.cmd」跑一次。"
+                    title={
+                        "读不到 Muse2API 的密钥（它的安装目录里没有 .env）。" +
+                        (probeTried?.length
+                            ? `检查过 ${probeTried.length} 个位置：${probeTried.map((item) => shortPath(item.home)).join("、")}。`
+                            : "") +
+                        "请确认 Muse2API 安装完整，或到它的目录里双击「启动 Muse.cmd」跑一次。"
+                    }
                 />
             ) : null}
             {message && probeReason !== "key-rejected" ? <Alert showIcon type="info" title={message} /> : null}

@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.24',
+    [string]$Version = 'v0.21.25',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
