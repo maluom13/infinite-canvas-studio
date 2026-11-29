@@ -48,6 +48,33 @@ function note(text: string) {
 // 万一起进程失败也不至于把按钮永久锁死。
 let applying = false;
 
+const REPO = "maluom13/infinite-canvas-studio";
+const VERSION_PATTERN = /^v\d+\.\d+\.\d+$/;
+
+/**
+ * 这次要更新到哪一版。
+ *
+ * 不能靠 update.ps1 自己的默认值：那个值写在脚本里，用户装的是旧版脚本，
+ * 默认值就停在旧版——按钮看着生效，实际只是把同一版又装了一遍。
+ * 所以每次先问 GitHub 最新 Release，再明确把版本号传给脚本。
+ */
+async function resolveTargetVersion(requested: string, fallback: string) {
+    if (VERSION_PATTERN.test(requested.trim())) return requested.trim();
+    try {
+        const response = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+            headers: { Accept: "application/vnd.github+json" },
+            signal: AbortSignal.timeout(6000),
+        });
+        if (response.ok) {
+            const data = (await response.json()) as { tag_name?: string };
+            if (data.tag_name && VERSION_PATTERN.test(data.tag_name)) return data.tag_name;
+        }
+    } catch {
+        // 网络不通就退回本地版本，脚本里还有镜像站兜底
+    }
+    return fallback;
+}
+
 export function updateBridge(): Plugin {
     return {
         name: "lingjing-update-bridge",
@@ -94,12 +121,22 @@ export function updateBridge(): Plugin {
                     applying = false;
                 }, 5 * 60 * 1000).unref?.();
 
+                const requested = new URL(req.url || "/", "http://localhost").searchParams.get("version") || "";
+                const localVersion = (() => {
+                    try {
+                        return readFileSync(resolve(projectRoot, "VERSION"), "utf8").trim();
+                    } catch {
+                        return "";
+                    }
+                })();
+
                 // 先把响应发出去：一旦 update.ps1 开始跑，它会停掉本服务，
                 // 那时再想返回就来不及了。
                 reply(res, 200, { ok: true, message: "已开始更新，页面稍后会自动恢复" });
 
-                setTimeout(() => {
-                    note("===== 收到一键更新请求，准备启动 update.ps1 =====");
+                setTimeout(async () => {
+                    const target = await resolveTargetVersion(requested, localVersion);
+                    note(`===== 收到一键更新请求，目标版本 ${target}（请求：${requested || "未指定"}，本地：${localVersion}）=====`);
 
                     // 用绝对路径：某些环境的 PATH 里没有 powershell.exe，
                     // 直接写名字会 ENOENT，而异常被吞掉后用户只看到「点了没反应」。
@@ -113,7 +150,7 @@ export function updateBridge(): Plugin {
                     try {
                         const child = spawn(
                             exe,
-                            ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Destination", projectRoot, "-Force"],
+                            ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Destination", projectRoot, "-Force", "-Version", target],
                             {
                                 cwd: projectRoot,
                                 detached: true,

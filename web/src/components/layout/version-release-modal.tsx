@@ -68,7 +68,10 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
         const startedAt = Date.now();
 
         try {
-            const response = await fetch("/update/apply", { method: "POST" });
+            // 把目标版本一起带上：更新脚本自己的默认版本是它出厂那一版，
+            // 只传 -Force 会变成「把同一版再装一遍」。
+            const query = latestVersion ? `?version=${encodeURIComponent(latestVersion)}` : "";
+            const response = await fetch(`/update/apply${query}`, { method: "POST" });
             if (!response.ok) setUpdateFailed(true);
         } catch {
             // 更新脚本会停掉本服务，请求中途断开是正常的
