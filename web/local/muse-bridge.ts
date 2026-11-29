@@ -46,7 +46,27 @@ export async function resolveInstallPath(): Promise<string> {
     for (const candidate of candidates) {
         if (await exists(candidate)) return candidate;
     }
-    throw new Error("Muse 通道未启用（可选功能）。出图不需要它——请把画布顶部的生成通道切到「豆包」并登录豆包账号，即可出图出视频。若你机器上本来就装了 MuseCanvas，可在 canvas.config.json 里把 museInstall 指向它的 MuseCanvasData\\install.json 来启用 Muse 通道。");
+    throw new Error(await museMissingAdvice());
+}
+
+/**
+ * 找不到 MuseCanvas 时给的建议。
+ *
+ * 关键要区分两件事：这个面板只认 MuseCanvas 的私有协议（install.json → 池 + 协议）。
+ * 而开源的 Muse2API 是标准 OpenAI 接口，走的是「渠道」，跟这个面板无关。
+ * 不区分的话，用户明明已经跑着 Muse2API，却在这里看到「未启用」，
+ * 会以为整个 Muse 都用不了。
+ */
+async function museMissingAdvice(): Promise<string> {
+    try {
+        const response = await fetch("http://127.0.0.1:18610/healthz", { signal: AbortSignal.timeout(1500) });
+        if (response.ok) {
+            return "检测到 Muse2API 正在运行（127.0.0.1:18610）。它是标准 OpenAI 接口，不归这个面板管——请到「渠道」标签页新建一个 OpenAI 格式渠道：地址填 http://127.0.0.1:18610/v1，Key 填 Muse2API 的 MUSE2API_KEY，模型选 muse-image（图片）或 muse-video（视频）。保存后回画布就能选到。";
+        }
+    } catch {
+        // 18610 没服务，走下面的通用建议
+    }
+    return "Muse 通道未启用（可选功能）。出图不需要它——请把画布顶部的生成通道切到「豆包」并登录豆包账号，即可出图出视频。需要无水印、参考图一致性，接开源的 Muse2API（见 docs/MUSE2API.md）：它是标准 OpenAI 接口，从「渠道」添加，不在这里。";
 }
 
 const readInstallation = async (): Promise<Installation> => JSON.parse(await readFile(await resolveInstallPath(), "utf8"));
@@ -123,11 +143,11 @@ export function createMuseBridge(options: BridgeOptions = {}) {
                         ok: false,
                         bridge: BRIDGE_VERSION,
                         steps: [{ name: "Muse 通道", ok: false, detail: error instanceof Error ? error.message : "读不到 install.json", fix: "用豆包通道出图：画布顶部把生成通道切到「豆包」并登录即可。Muse 通道是可选功能，不装也能正常出图。" }],
-                        summary: "Muse 通道未启用（可选）。这不影响出图——本程序用自带的豆包通道。",
+                        summary: "MuseCanvas 协议通道未启用（可选）。这不影响出图。",
                         notes: [
-                            "出图不需要 Muse：在画布顶部把生成通道切到「豆包」，登录豆包账号即可。",
-                            "Muse 通道只是可选项，需要你自己已有 MuseCanvas 才能用，本程序不提供也不引导购买账号。",
-                            "如果你机器上本来就装了 MuseCanvas 并想用它，在 canvas.config.json 里把 museInstall 指向它的 install.json。",
+                            "出图不需要它：在画布顶部把生成通道切到「豆包」，登录豆包账号即可。",
+                            "如果你跑的是开源的 Muse2API（18610），它走「渠道」不走这个面板：新建 OpenAI 渠道，地址 http://127.0.0.1:18610/v1，模型 muse-image / muse-video。",
+                            "如果你机器上装的是 MuseCanvas，在 canvas.config.json 里把 museInstall 指向它的 install.json。",
                         ],
                     });
                 }
