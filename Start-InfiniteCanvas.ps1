@@ -4,6 +4,27 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
 
+# 某些环境（同时跑着 Git Bash、或代理软件写入过）会在进程环境块里留下
+# HTTPS_PROXY 和 https_proxy 两份。Windows 变量名不区分大小写，但 Start-Process
+# 内部构造字典时按字面比较，会抛「已添加项，字典中的关键字重复」，前端就起不来。
+# 这里收敛成大写唯一一份：代理照旧可用，启动不再失败。
+try {
+    $proxyKeys = [Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { $_ -match '(?i)^(https?_proxy|no_proxy|all_proxy)$' }
+    if ($proxyKeys.Count -gt 0) {
+        $keep = @{}
+        foreach ($key in $proxyKeys) {
+            $upper = $key.ToUpperInvariant()
+            if (-not $keep.ContainsKey($upper)) { $keep[$upper] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+            [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+        }
+        foreach ($key in $keep.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $keep[$key], 'Process')
+        }
+    }
+} catch {
+    # 清理失败就继续，最坏情况是下面 Start-Process 报错，会照常提示
+}
+
 # ---------------------------------------------------------------------------
 # 可选外部配置：与脚本同目录的 canvas.config.json
 # 不写这个文件也能跑，下面每一项都有自动探测。

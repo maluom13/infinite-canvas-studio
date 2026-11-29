@@ -1,17 +1,23 @@
 /**
  * 一键更新：让画布里的「更新」按钮真正把程序更新掉。
  *
- * 原来版本弹窗只有一个下载链接，用户还得手动解压覆盖。
- * 这里提供两个本地端点：
+ * 端点：
  *   GET  /update/status  告诉前端「这台机器支持一键更新吗」
  *   POST /update/apply   启动 update.ps1（独立进程），它自己下载、停服务、覆盖、重启
+ *   GET  /update/log     返回最近一次更新的输出，用来排查失败的环节
  *
- * 关键点：更新过程会把当前这个服务停掉，所以必须用 detached 子进程跑，
- * 并且先把 HTTP 响应发出去，再去启动它。
+ * 踩过的坑（都体现在下面的代码里）：
+ * 1) 必须给 update.ps1 传 -Force。VERSION 文件可能已经是新版，但内存里跑的
+ *    还是旧进程（版本号是启动时注入的常量）。不加 -Force，脚本判定
+ *    「已是新版，无需更新」直接退出，用户点了按钮什么都不会发生。
+ * 2) 不能把文件句柄直接塞进 stdio。Windows 上 detached + 文件 fd 的组合会让
+ *    子进程拿不到有效的标准输出，PowerShell 起来立刻退出（实测 0.44 秒）。
+ *    交给 cmd 做重定向、stdio 全 ignore 最稳。
+ * 3) 更新会停掉本服务，所以必须 detached，并先把 HTTP 响应发出去再启动它。
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
@@ -19,12 +25,22 @@ import type { Plugin } from "vite";
 // 本文件在 web/local/ 下，项目根要往上退两级（web/local → web → 项目根）
 const here = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(here, "..", "..");
+const logPath = resolve(projectRoot, "logs", "update.log");
 
 function reply(res: import("node:http").ServerResponse, status: number, payload: unknown) {
     res.statusCode = status;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
     res.end(JSON.stringify(payload));
+}
+
+function note(text: string) {
+    try {
+        mkdirSync(dirname(logPath), { recursive: true });
+        appendFileSync(logPath, `${new Date().toISOString()} ${text}\r\n`, "utf8");
+    } catch {
+        // 日志都写不了就只能放弃诊断
+    }
 }
 
 export function updateBridge(): Plugin {
@@ -43,7 +59,18 @@ export function updateBridge(): Plugin {
                 })();
                 // 只有「程序目录里有 update.ps1」才支持一键更新。
                 // 从 GitHub Pages 或别的静态托管打开时没有这个文件，前端就退回下载链接。
-                reply(res, 200, { supported: existsSync(script), version, projectRoot });
+                reply(res, 200, { supported: existsSync(script), version, projectRoot, logPath });
+            });
+
+            // 更新时服务会断，前端连不上，所以把输出留在磁盘上，回来能查
+            server.middlewares.use("/update/log", (req, res) => {
+                if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
+                if (!existsSync(logPath)) return reply(res, 200, { exists: false, tail: "", logPath });
+                try {
+                    reply(res, 200, { exists: true, tail: readFileSync(logPath, "utf8").slice(-6000), logPath });
+                } catch (error) {
+                    reply(res, 200, { exists: false, tail: "", logPath, error: String(error) });
+                }
             });
 
             server.middlewares.use("/update/apply", (req, res) => {
@@ -59,21 +86,42 @@ export function updateBridge(): Plugin {
                 reply(res, 200, { ok: true, message: "已开始更新，页面稍后会自动恢复" });
 
                 setTimeout(() => {
+                    note("===== 收到一键更新请求，准备启动 update.ps1 =====");
+
+                    // 用绝对路径：某些环境的 PATH 里没有 powershell.exe，
+                    // 直接写名字会 ENOENT，而异常被吞掉后用户只看到「点了没反应」。
+                    const psExe = resolve(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+                    const exe = existsSync(psExe) ? psExe : "powershell.exe";
+                    note(`powershell: ${exe}（存在: ${existsSync(exe === "powershell.exe" ? psExe : exe)}）`);
+                    note(`update.ps1: ${script}（存在: ${existsSync(script)}）`);
+
+                    // 输出交给 cmd 重定向到日志；stdio 全 ignore（见文件头第 2 条）
+                    const command = [
+                        `"${exe}"`,
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        `"${script}"`,
+                        "-Destination",
+                        `"${projectRoot}"`,
+                        "-Force",
+                        `> "${logPath}" 2>&1`,
+                    ].join(" ");
+
                     try {
-                        const child = spawn(
-                            "powershell.exe",
-                            ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Destination", projectRoot],
-                            {
-                                cwd: projectRoot,
-                                detached: true,
-                                stdio: "ignore",
-                                windowsHide: false,
-                            },
-                        );
+                        const child = spawn(process.env.ComSpec || "cmd.exe", ["/c", command], {
+                            cwd: projectRoot,
+                            detached: true,
+                            stdio: "ignore",
+                            windowsHide: true,
+                        });
+                        note(`已启动更新进程 PID ${child.pid ?? "未知"}`);
+                        child.once("error", (error) => note(`子进程错误: ${String(error)}`));
                         // 脱离父进程：本服务马上会被它停掉，不能让它成为子进程陪葬
                         child.unref();
-                    } catch {
-                        // 起不来就算了，前端会超时并提示手动更新
+                    } catch (error) {
+                        note(`启动失败: ${String(error)}`);
                     }
                 }, 600);
             });
