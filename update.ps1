@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.18',
+    [string]$Version = 'v0.21.19',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -261,14 +261,41 @@ Write-Ok "包内版本核对一致：$newVersion"
 # ---------------------------------------------------------------------------
 Write-Step '停止正在运行的服务'
 
-$stopScript = Join-Path $Destination 'Stop-InfiniteCanvas.ps1'
-if (Test-Path -LiteralPath $stopScript) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $stopScript 2>&1 | Out-Null
-    Start-Sleep -Seconds 2
-    Write-Ok '已停止'
-} else {
-    Write-Warn2 '没找到停止脚本，跳过（覆盖后请手动重启）'
+# 不能直接调 Stop-InfiniteCanvas.ps1：它对 web 进程用 taskkill /T，
+# 会连着把本更新进程一起杀掉（本进程是它的子进程），结果就是「下载完就没下文」。
+# 这里只结束 web 主进程（不带 /T），本进程因此能活下来继续覆盖文件；
+# agent 不是本进程的祖先，照常用 /T 连子进程一起收掉。
+$stateDir = $env:CANVAS_DATA_ROOT
+if (-not $stateDir) {
+    $canvasConfig = Join-Path $Destination 'canvas.config.json'
+    if (Test-Path -LiteralPath $canvasConfig) {
+        try { $stateDir = (Get-Content -LiteralPath $canvasConfig -Raw | ConvertFrom-Json).stateDir } catch { }
+    }
 }
+if (-not $stateDir) {
+    if (Test-Path -LiteralPath 'D:\CodexData\.codex\infinite-canvas') { $stateDir = 'D:\CodexData\.codex\infinite-canvas' }
+    else { $stateDir = Join-Path $env:LOCALAPPDATA 'InfiniteCanvas' }
+}
+
+$stopped = 0
+foreach ($name in @('web', 'agent')) {
+    $pidFile = Join-Path $stateDir "$name.pid"
+    if (-not (Test-Path -LiteralPath $pidFile)) { continue }
+    $servicePid = 0
+    try { $servicePid = [int]((Get-Content -LiteralPath $pidFile -Raw).Trim()) } catch { }
+    if ($servicePid -gt 0) {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$servicePid" -ErrorAction SilentlyContinue
+        # 只结束本程序目录下的进程，避免 PID 复用时误杀别的程序
+        if ($proc -and $proc.CommandLine -and $proc.CommandLine.Contains($Destination)) {
+            if ($name -eq 'web') { & taskkill.exe /PID $servicePid /F | Out-Null }
+            else { & taskkill.exe /PID $servicePid /T /F | Out-Null }
+            $stopped++
+        }
+    }
+    Remove-Item -LiteralPath $pidFile -ErrorAction SilentlyContinue
+}
+Start-Sleep -Seconds 2
+if ($stopped -gt 0) { Write-Ok "已停止 $stopped 个服务进程" } else { Write-Warn2 '没有找到在运行的服务，直接覆盖' }
 
 # ---------------------------------------------------------------------------
 # 5. 覆盖程序文件

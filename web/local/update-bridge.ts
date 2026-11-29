@@ -152,9 +152,9 @@ export function updateBridge(): Plugin {
                     // 结果就是「进程起来了但什么也没干」。改成写一个 .cmd 包装脚本再调用：
                     // 命令行只有一个路径，不存在转义问题；输出也顺手落到 logs/update-run.log。
                     //
-                    // 关键：用 start /b 起 powershell，并让 cmd 立刻退出。
-                    // cmd 一退，powershell 的父进程就没了，它不再是本服务的子进程——
-                    // 更新脚本停服务时会 taskkill /T 整棵树，只有这样才能活下来把文件换完。
+                    // 不用 start /b 做「孤儿进程」：实测那样启动时好时坏（PowerShell 偶尔直接退出）。
+                    // 改为普通子进程，由 update.ps1 自己按 PID 停 web（不带 /T），
+                    // 这样它不会被自己停服务的那一步杀掉。
                     const wrapper = resolve(projectRoot, "logs", "run-update.cmd");
                     const runLog = resolve(projectRoot, "logs", "update-run.log");
                     const cmdExe = resolve(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe");
@@ -166,8 +166,8 @@ export function updateBridge(): Plugin {
                                 "@echo off",
                                 "chcp 65001 >nul",
                                 `echo ===== start ${target} ===== >> "%~dp0update-run.log"`,
-                                `start "" /b "${exe}" -NoProfile -ExecutionPolicy Bypass -File "${script}" -Destination "${projectRoot}" -Force -Version ${target} >> "%~dp0update-run.log" 2>&1`,
-                                "exit /b 0",
+                                `"${exe}" -NoProfile -ExecutionPolicy Bypass -File "${script}" -Destination "${projectRoot}" -Force -Version ${target} >> "%~dp0update-run.log" 2>&1`,
+                                `echo ===== exit %ERRORLEVEL% ===== >> "%~dp0update-run.log"`,
                             ].join("\r\n"),
                             "utf8",
                         );
