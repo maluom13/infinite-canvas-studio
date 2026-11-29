@@ -9,6 +9,7 @@ import { defineConfig, type Plugin } from "vite";
 
 import { parseChangelog } from "./src/lib/release";
 import { museBridge } from "./local/muse-bridge";
+import { muse2apiBridge } from "./local/muse2api-bridge";
 import { localAgentConnection } from "./local/agent-connection";
 import { codexLogin } from "./local/codex-login";
 import { depthBridge } from "./local/depth-bridge";
@@ -52,7 +53,7 @@ function localPluginsManifest(): Plugin {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), localPluginsManifest(), museBridge(), localAgentConnection(), codexLogin(), depthBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), publicationCopyBridge(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge()],
+    plugins: [react(), localPluginsManifest(), museBridge(), muse2apiBridge(), localAgentConnection(), codexLogin(), depthBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), publicationCopyBridge(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge()],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),

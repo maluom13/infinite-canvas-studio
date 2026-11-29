@@ -1,6 +1,7 @@
 import { Alert, Button, Input, Popconfirm, Tag } from "antd";
 import { LogIn, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ConfigMuse2api } from "./config-muse2api";
 import { useMuseStore, MUSE_CHANNEL_ID } from "@/stores/use-muse-store";
 import { useConfigStore } from "@/stores/use-config-store";
 import { checkMuseNetwork, checkMuseProtocol, deleteMuseAccount, keepaliveMuseAccounts, museAccountAction } from "@/services/api/muse";
@@ -42,6 +43,7 @@ export function ConfigMuse() {
     const cn = known && egress?.country?.toUpperCase() === "CN";
     return (
         <section className="space-y-5 py-2">
+            <ConfigMuse2api />
             <div>
                 <div className="flex items-center gap-2 text-base font-semibold">Muse {connected && ready ? <Tag color="success">已接入</Tag> : null}</div>
                 <p className="mt-2 text-sm opacity-65">Muse 负责生成图片和视频；Codex 负责 Agent 对话、规划与画布操作。连接后 Muse 会成为图片和视频的默认生成模型。</p>
