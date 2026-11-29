@@ -105,14 +105,12 @@ function resolveMuse2apiBase(home: string | null): string {
 }
 
 /**
- * 所有可能是 Muse2API 安装目录的地方，按可信度排序。
- *
- * 注意顺序：安装包装的那份在 `程序目录\muse2api`，必须排在「上一级目录」之前。
- * 以前只找 `程序目录\..\muse2api`，结果新装的机器永远找不到自己那份，
- * 反而读到别处旧安装的 .env，密钥对不上，面板就报「密钥不被接受」。
+ * 常见的安装位置，按可信度排序。顺序很重要：安装包装的那份在 `程序目录\muse2api`，
+ * 必须排在「上一级目录」之前。以前只找 `程序目录\..\muse2api`，结果新装的机器
+ * 永远找不到自己那份，反而读到别处旧安装的 .env，密钥对不上。
  */
-function listMuse2apiHomes(): string[] {
-    const candidates = [
+function knownMuse2apiCandidates(): string[] {
+    return [
         process.env.MUSE2API_HOME || "",
         resolve(projectRoot, "muse2api"),
         resolve(projectRoot, "..", "muse2api"),
@@ -120,6 +118,10 @@ function listMuse2apiHomes(): string[] {
         "D:\\CodexOutputs\\muse2api",
         resolve(process.env.USERPROFILE || "", "muse2api"),
     ].filter(Boolean);
+}
+
+function listMuse2apiHomes(): string[] {
+    const candidates = knownMuse2apiCandidates();
 
     const homes: string[] = [];
     const seen = new Set<string>();
@@ -147,6 +149,20 @@ function listMuse2apiHomes(): string[] {
         }
     }
     return homes;
+}
+
+/**
+ * 哪一份能直接启动（有 venv）。
+ *
+ * 客户机器上一般只有程序目录里那份；但开发机、或者以前自己装过的人，Muse2API 可能
+ * 在别处。这时要能认出「已经有一份能跑的」，而不是让用户再装一份、两个抢 18610。
+ */
+function findStartableHome(): string | null {
+    const hasVenv = (dir: string) => existsSync(resolve(dir, "venv", "Scripts", "python.exe"));
+    for (const dir of knownMuse2apiCandidates()) {
+        if (existsSync(resolve(dir, "app.py")) && hasVenv(dir)) return dir;
+    }
+    return listMuse2apiHomes().find(hasVenv) || null;
 }
 
 /** 探测成功后记住真正对上的那份，后续读账号/登录都用它。 */
@@ -260,6 +276,11 @@ function museEnvInfo() {
     const vendorDir = resolve(projectRoot, "vendor", "muse2api");
     const targetHome = resolve(projectRoot, "muse2api");
     const hasSource = existsSync(resolve(vendorDir, "app.py"));
+    // 别处已经有一份能跑的（开发机、以前自己装过）：优先让它启动，不要再装第二份抢端口
+    const startableHome =
+        knownMuse2apiCandidates().find(
+            (dir) => existsSync(resolve(dir, "app.py")) && existsSync(resolve(dir, "venv", "Scripts", "python.exe")),
+        ) || "";
     const knownPython = [
         resolve(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python313", "python.exe"),
         resolve(process.env.LOCALAPPDATA || "", "Programs", "Python", "Python312", "python.exe"),
@@ -277,6 +298,7 @@ function museEnvInfo() {
         hasKey: Boolean(readEnv(targetHome).MUSE2API_KEY),
         python: knownPython.find((item) => existsSync(item)) || "",
         canSetup: hasSource,
+        startableHome,
     };
 }
 
@@ -669,9 +691,12 @@ export function muse2apiBridge(): Plugin {
             server.middlewares.use("/muse2api/start", async (req, res) => {
                 if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
                 if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
-                const home = findMuse2apiHome();
+                const home = findStartableHome() || findMuse2apiHome();
                 if (!home || !existsSync(resolve(home, "app.py"))) {
                     return reply(res, 400, { error: "Muse 通道还没安装，请先点「一键安装 Muse 通道」。" });
+                }
+                if (!existsSync(resolve(home, "venv", "Scripts", "python.exe"))) {
+                    return reply(res, 400, { error: "Muse2API 目录在，但缺少运行环境（venv）。请点「一键安装 Muse 通道」补齐。" });
                 }
                 const started = await startMuseService(home);
                 if (started.ok) resolvedMuse2apiHome = home;

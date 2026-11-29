@@ -26,6 +26,7 @@ type EnvInfo = {
     hasKey?: boolean;
     python?: string;
     canSetup?: boolean;
+    startableHome?: string;
 };
 type SetupState = { running?: boolean; ok?: boolean; phase?: string; log?: string[]; error?: string };
 type Probe = {
@@ -252,7 +253,7 @@ export function ConfigMuse2api() {
     }
 
     if (!available) {
-        const canStart = Boolean(env.venvReady);
+        const canStart = Boolean(env.venvReady || env.startableHome);
         const canSetup = Boolean(env.canSetup);
         const setupLog = (setup.log || []).slice(-6);
         return (
@@ -276,7 +277,7 @@ export function ConfigMuse2api() {
                     <Alert
                         showIcon
                         type="error"
-                        title="Muse 服务在跑，但密钥对不上：这台机器上装了两份 Muse2API，正在跑的和画布读到的不是同一个。点「启动 Muse 服务」会改用程序目录里的那份。"
+                        title="Muse 服务在跑，但密钥对不上：这台机器上装了两份 Muse2API，正在跑的和画布读到的不是同一个。点「启动 Muse 服务」会改用程序目录里的那份；没有的话用已有的那份。"
                     />
                 ) : null}
 
@@ -303,6 +304,12 @@ export function ConfigMuse2api() {
                 ) : null}
 
                 {message ? <Alert showIcon type="info" title={message} /> : null}
+
+                {!env.venvReady && env.startableHome ? (
+                    <p className="text-xs opacity-60">
+                        已检测到另一份 Muse2API：{shortPath(env.startableHome)}。点「启动 Muse 服务」会用它，不会再装一份抢 18610。
+                    </p>
+                ) : null}
 
                 <p className="text-xs opacity-55">
                     {canSetup
@@ -381,7 +388,7 @@ export function ConfigMuse2api() {
                     <Button size="small" icon={<RefreshCw className="size-3.5" />} onClick={() => void refreshProbe()}>
                         重新检测
                     </Button>
-                    {env.venvReady ? (
+                    {env.venvReady || env.startableHome ? (
                         <Button size="small" type="primary" loading={busy === "start"} onClick={() => void startService()}>
                             启动 Muse 服务
                         </Button>
