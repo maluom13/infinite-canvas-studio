@@ -1,4 +1,4 @@
-import { useEffect, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Modal, Tag, Timeline } from "antd";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -34,6 +34,64 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
     const { t } = useTranslation();
     const { open, setOpen, openReleaseModal, latestVersion, releases, checking, hasNewVersion, checkLatestRelease } = useVersionCheck();
     const downloadUrl = "https://github.com/maluom13/infinite-canvas-studio/archive/refs/heads/main.zip";
+
+    // 一键更新：只有从本机程序目录打开时才有 /update/apply（静态托管没有）
+    const [updateSupported, setUpdateSupported] = useState(false);
+    const [updating, setUpdating] = useState(false);
+    const [updateSeconds, setUpdateSeconds] = useState(0);
+    const [updateFailed, setUpdateFailed] = useState(false);
+    const timersRef = useRef<number[]>([]);
+
+    useEffect(() => {
+        let alive = true;
+        fetch("/update/status", { cache: "no-store" })
+            .then((response) => response.json())
+            .then((data: { supported?: boolean }) => {
+                if (alive) setUpdateSupported(Boolean(data?.supported));
+            })
+            .catch(() => {
+                // 没有这个端点就退回下载链接
+            });
+        return () => {
+            alive = false;
+        };
+    }, []);
+
+    // 组件卸载时清掉计时器，避免离开画布后还在轮询
+    useEffect(() => () => timersRef.current.forEach((id) => window.clearInterval(id)), []);
+
+    const startOneClickUpdate = async () => {
+        if (updating) return;
+        setUpdating(true);
+        setUpdateFailed(false);
+        setUpdateSeconds(0);
+        const startedAt = Date.now();
+
+        try {
+            const response = await fetch("/update/apply", { method: "POST" });
+            if (!response.ok) setUpdateFailed(true);
+        } catch {
+            // 更新脚本会停掉本服务，请求中途断开是正常的
+        }
+
+        const tick = window.setInterval(() => setUpdateSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+        // 服务被停掉再重启后，前端会连不上；探到它回来就刷新页面加载新代码
+        const probe = window.setInterval(() => {
+            void (async () => {
+                try {
+                    const response = await fetch("/muse/version", { cache: "no-store" });
+                    if (!response.ok) return;
+                    // 至少等 15 秒，避免旧服务还没停就误判成「已更新完成」
+                    if (Date.now() - startedAt < 15000) return;
+                    timersRef.current.forEach((id) => window.clearInterval(id));
+                    window.location.reload();
+                } catch {
+                    // 服务还没回来，继续等
+                }
+            })();
+        }, 3000);
+        timersRef.current = [tick, probe];
+    };
 
     // 光靠一个小绿点，多数人不会注意到。发现新版时主动弹一次，
     // 但同一版本只弹一次——否则每次打开都打断人，比不提示还糟。
@@ -108,11 +166,28 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                     <div className="mb-4 rounded-lg border border-green-200 bg-green-50 p-3 dark:border-green-900 dark:bg-green-950/30">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="text-xs font-semibold text-green-800 dark:text-green-300">{t("version.howToUpdate")}</div>
-                            <a href={downloadUrl} target="_blank" rel="noreferrer" className="text-[11px] font-medium text-green-700 underline underline-offset-2 dark:text-green-400">
-                                {t("version.updateDownload")}
-                            </a>
+                            {updateSupported ? (
+                                <button
+                                    type="button"
+                                    onClick={() => void startOneClickUpdate()}
+                                    disabled={updating}
+                                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                                        updating
+                                            ? "cursor-default bg-green-600/60 text-white/80"
+                                            : "bg-green-600 text-white hover:bg-green-700"
+                                    }`}
+                                >
+                                    {updating ? t("version.updateRunning", { seconds: updateSeconds }) : t("version.updateOneClick", { version: latestVersion })}
+                                </button>
+                            ) : (
+                                <a href={downloadUrl} target="_blank" rel="noreferrer" className="text-[11px] font-medium text-green-700 underline underline-offset-2 dark:text-green-400">
+                                    {t("version.updateDownload")}
+                                </a>
+                            )}
                         </div>
-                        <div className="mt-1 text-xs leading-5 text-green-800/90 dark:text-green-300/90">{t("version.updateSteps")}</div>
+                        <div className="mt-1 text-xs leading-5 text-green-800/90 dark:text-green-300/90">
+                            {updating ? t("version.updateRunningHint") : updateFailed ? t("version.updateStartFailed") : updateSupported ? t("version.updateRunningHint") : t("version.updateSteps")}
+                        </div>
                     </div>
                 ) : null}
                 <div className="max-h-[56vh] overflow-y-auto pr-2">

@@ -374,6 +374,11 @@ export default {
         updateSourceHint: "检查更新只查这个仓库，不会查上游或其他分叉，避免提示到不兼容的版本",
         updateSteps: "下载最新版 ZIP 解压，覆盖程序目录即可。不要覆盖 canvas.config.json 和数据目录，那里存着你的配置与作品。",
         updateDownload: "下载最新版",
+        updateOneClick: "一键更新到 {{version}}",
+        updateRunning: "正在更新… {{seconds}} 秒",
+        updateRunningHint: "程序会自动下载、覆盖并重启。这期间画布会断开，完成后页面会自动刷新。不要关闭这个窗口。",
+        updateStartFailed: "更新没能启动，请手动下载覆盖，或双击程序目录里的 update.ps1。",
+        updateUnsupported: "这个页面不支持一键更新（不是从本机程序目录打开的）。请手动下载。",
         types: { added: "新增", fixed: "修复", changed: "调整", optimized: "优化", docs: "文档" },
     },
     config: {
