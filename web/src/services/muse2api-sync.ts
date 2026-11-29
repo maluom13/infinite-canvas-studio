@@ -43,10 +43,14 @@ async function run() {
     if (!payload?.accounts?.some((account) => account.ready)) return false;
 
     const config = useConfigStore.getState().config;
-    const port = /:(\d+)$/.exec(probe.base || "")?.[1] || "18610";
-    const legacy = config.channels.find(
-        (channel) => channel.id !== MUSE2API_CHANNEL_ID && new RegExp(`(?:127\\.0\\.0\\.1|localhost):${port}`).test(channel.baseUrl),
-    );
+    // 老版本留下的 Muse 渠道有两种：指向 MuseCanvas 的 18611（协议端口，旧版已不再启动），
+    // 或者指向 18610。它们现在都连不通，但会一直占着模型下拉。这里认出来直接改成走转发。
+    const legacy = config.channels.find((channel) => {
+        if (channel.id === MUSE2API_CHANNEL_ID) return false;
+        const port = /(?:127\.0\.0\.1|localhost):(\d+)/i.exec(channel.baseUrl)?.[1];
+        if (port && /^1861\d$/.test(port)) return true;
+        return /muse/i.test(channel.name) || channel.models.some((model) => /^muse-/i.test(model.name));
+    });
     const targetId = config.channels.some((channel) => channel.id === MUSE2API_CHANNEL_ID) ? MUSE2API_CHANNEL_ID : legacy?.id || MUSE2API_CHANNEL_ID;
     const existing = config.channels.find((channel) => channel.id === targetId);
     const models = mergeModels(existing?.models || []);

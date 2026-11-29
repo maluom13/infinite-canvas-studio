@@ -377,6 +377,8 @@ export default {
         updateOneClick: "Update to {{version}}",
         updateRunning: "Updating… {{seconds}}s",
         updateRunningHint: "The app will download, replace files and restart automatically. The canvas disconnects during this; the page reloads when it is done. Do not close this window.",
+        prefetchReady: "The update package is already downloaded — clicking takes about 10 seconds.",
+        prefetching: "Downloading the update package in the background… {{percent}}%",
         updateStartFailed: "Update did not start. Download manually, or run update.ps1 in the program folder.",
         updateUnsupported: "One-click update is not available here (not opened from the local program folder). Download manually.",
         types: { added: "Added", fixed: "Fixed", changed: "Changed", optimized: "Optimized", docs: "Docs" },

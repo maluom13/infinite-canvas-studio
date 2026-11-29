@@ -40,6 +40,7 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
     const [updating, setUpdating] = useState(false);
     const [updateSeconds, setUpdateSeconds] = useState(0);
     const [updateFailed, setUpdateFailed] = useState(false);
+    const [prefetch, setPrefetch] = useState<{ version?: string; state?: string; bytes?: number; total?: number }>({});
     const timersRef = useRef<number[]>([]);
 
     useEffect(() => {
@@ -59,6 +60,31 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
 
     // 组件卸载时清掉计时器，避免离开画布后还在轮询
     useEffect(() => () => timersRef.current.forEach((id) => window.clearInterval(id)), []);
+
+    // 打开弹窗就在后台把安装包下好：用户读更新的这十几秒正好用上，
+    // 点「立即更新」时直接进解压/覆盖，下载那 10–16 秒就省掉了。
+    useEffect(() => {
+        if (!open || !hasNewVersion || !updateSupported || !latestVersion) return;
+        let alive = true;
+        void fetch(`/update/prefetch?version=${encodeURIComponent(latestVersion)}`, { method: "POST" }).catch(() => undefined);
+        const timer = window.setInterval(() => {
+            void (async () => {
+                try {
+                    const response = await fetch("/update/prefetch/status", { cache: "no-store" });
+                    const data = (await response.json()) as { version?: string; state?: string; bytes?: number; total?: number };
+                    if (!alive) return;
+                    setPrefetch(data);
+                    if (data.state === "ready" || data.state === "failed") window.clearInterval(timer);
+                } catch {
+                    // 服务正在重启，忽略
+                }
+            })();
+        }, 1500);
+        return () => {
+            alive = false;
+            window.clearInterval(timer);
+        };
+    }, [open, hasNewVersion, updateSupported, latestVersion]);
 
     const startOneClickUpdate = async () => {
         if (updating) return;
@@ -87,8 +113,9 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                     const response = await fetch("/update/status", { cache: "no-store" });
                     if (!response.ok) return;
                     const data = (await response.json()) as { version?: string; bootVersion?: string };
-                    // 至少等 15 秒，避免旧服务还没停就误判成「已更新完成」
-                    if (Date.now() - startedAt < 15000) return;
+                    // 至少等 4 秒，避免旧服务还没停就误判成「已更新完成」。
+                    // 不用等更久：下面以 bootVersion 为准，旧进程的 bootVersion 一定是旧值。
+                    if (Date.now() - startedAt < 4000) return;
                     // bootVersion 是当前进程启动时的版本。文件换了但进程没重启时它仍是旧值，
                     // 这时刷新页面只会看到旧代码——所以以它为准，不看磁盘上的 version。
                     const running = data.bootVersion || data.version || "";
@@ -107,7 +134,7 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                     // 服务正在停/正在起，继续等
                 }
             })();
-        }, 3000);
+        }, 1500);
         timersRef.current = [tick, probe];
     };
 
@@ -133,6 +160,9 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
         }, 6000);
         return () => window.clearTimeout(timer);
     }, [hasNewVersion, latestVersion, openReleaseModal]);
+
+    const prefetchPercent = prefetch.total && prefetch.bytes ? Math.min(99, Math.max(1, Math.round((prefetch.bytes / prefetch.total) * 100))) : 0;
+    const prefetchMine = prefetch.version === latestVersion;
 
     return (
         <>
@@ -206,6 +236,12 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                         <div className="mt-1 text-xs leading-5 text-green-800/90 dark:text-green-300/90">
                             {updating ? t("version.updateRunningHint") : updateFailed ? t("version.updateStartFailed") : updateSupported ? t("version.updateRunningHint") : t("version.updateSteps")}
                         </div>
+                        {updateSupported && !updating && prefetchMine && prefetch.state === "ready" ? (
+                            <div className="mt-1 text-xs font-medium text-green-700 dark:text-green-300">{t("version.prefetchReady")}</div>
+                        ) : null}
+                        {updateSupported && !updating && prefetchMine && prefetch.state === "downloading" ? (
+                            <div className="mt-1 text-xs text-green-700/80 dark:text-green-300/80">{t("version.prefetching", { percent: prefetchPercent })}</div>
+                        ) : null}
                     </div>
                 ) : null}
                 <div className="max-h-[56vh] overflow-y-auto pr-2">

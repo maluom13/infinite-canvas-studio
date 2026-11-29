@@ -377,6 +377,8 @@ export default {
         updateOneClick: "一键更新到 {{version}}",
         updateRunning: "正在更新… {{seconds}} 秒",
         updateRunningHint: "程序会自动下载、覆盖并重启。这期间画布会断开，完成后页面会自动刷新。不要关闭这个窗口。",
+        prefetchReady: "安装包已在后台下载好，点击后 10 秒左右就能完成。",
+        prefetching: "正在后台下载安装包… {{percent}}%",
         updateStartFailed: "更新没能启动，请手动下载覆盖，或双击程序目录里的 update.ps1。",
         updateUnsupported: "这个页面不支持一键更新（不是从本机程序目录打开的）。请手动下载。",
         types: { added: "新增", fixed: "修复", changed: "调整", optimized: "优化", docs: "文档" },

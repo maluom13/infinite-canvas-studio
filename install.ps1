@@ -7,7 +7,10 @@
     [switch]$InstallPython,
     # 把 MuseCanvas 自带的启动器从桌面移走，避免对方点进去买别人的账号。默认执行；
     # 想保留桌面图标就用 -KeepMuseLauncher。
-    [switch]$KeepMuseLauncher
+    [switch]$KeepMuseLauncher,
+    # 老版本带的 Muse Canvas 会和新版 Muse 通道抢 18610。默认停掉它的后台进程和开机自启
+    # （不卸载、不删数据）；想保留旧版就加这个开关。
+    [switch]$KeepLegacyMuse
 )
 
 $ErrorActionPreference = 'Stop'
@@ -132,87 +135,116 @@ if ($browser) { Add-Result 'pass' '浏览器' (Split-Path $browser -Leaf) }
 else { Add-Result 'fail' '浏览器' '未找到 Chrome 或 Edge。画布需要其中一个，请先安装' }
 
 # ---------------------------------------------------------------------------
-# 4. MuseCanvas（第三方，只检测不安装）
+# 4. 旧版 Muse Canvas（老安装包带的；新版本已经换成随包的 Muse2API）
 # ---------------------------------------------------------------------------
-Write-Step '检查可选的 Muse 通道（第三方软件，不由本脚本安装，没有也不影响出图）'
+Write-Step '检查旧版 Muse Canvas 残留（老安装包带的，会和新版通道抢 18610）'
 
-$museInstall = $null
+function Test-LegacyMuseProcess([int]$ProcId) {
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcId" -ErrorAction SilentlyContinue
+    if (-not $p) { return $false }
+    return ("$($p.Name) $($p.CommandLine)" -match '(?i)muse[\s_-]*(canvas|covers|pool|protocol|agent)')
+}
+
+$legacyMuseFound = $false
+$legacyMusePath = ''
 foreach ($p in @(
-    'D:\CodexOutputs\MuseCanvasData\install.json',
-    (Join-Path $env:LOCALAPPDATA 'MuseCanvasData\install.json'),
-    (Join-Path $env:ProgramData 'MuseCanvasData\install.json')
+    (Join-Path $Destination 'MuseCanvas'),
+    (Join-Path (Split-Path -Parent $Destination) 'MuseCanvas'),
+    'D:\CodexOutputs\MuseCanvas',
+    'D:\CodexOutputs\MuseCanvasData',
+    'D:\CodexOutputs\MuseCanvas-Launcher.ps1',
+    (Join-Path $env:LOCALAPPDATA 'MuseCanvasData'),
+    (Join-Path $env:LOCALAPPDATA 'MuseCanvas'),
+    (Join-Path $env:ProgramData 'MuseCanvasData')
 )) {
-    if (Test-Path -LiteralPath $p) { $museInstall = $p; break }
-}
-# 靠端口判断有没有 Muse 类服务在跑（不做全盘搜索，避免在别人机器上扫几分钟）。
-# Muse2API 和 MuseCanvas 都监听 18610，只要 /healthz 通就说明通道可用。
-$museRunning = $false
-if (-not $museInstall) {
-    try {
-        $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:18610/healthz' -TimeoutSec 2
-        if ($r.StatusCode -eq 200) { $museRunning = $true }
-    } catch { }
+    if ($p -and (Test-Path -LiteralPath $p)) { $legacyMuseFound = $true; $legacyMusePath = $p; break }
 }
 
-if ($museInstall) {
-    Add-Result 'pass' 'Muse 通道在线' $museInstall
-} elseif ($museRunning) {
-    # 多半是开源的 Muse2API（它的接口就是标准 OpenAI 格式）
-    Add-Result 'pass' 'Muse 通道在线' '18610 有服务在跑。若是 Muse2API，在画布加一个 OpenAI 渠道，地址填 http://127.0.0.1:18610/v1'
+if (-not $legacyMuseFound) {
+    Add-Result 'pass' '旧版 Muse Canvas' '没有残留。Muse 通道用随包的 Muse2API，不需要它'
+} elseif ($KeepLegacyMuse) {
+    Add-Result 'warn' '旧版 Muse Canvas' "检测到 $legacyMusePath。按参数保留了它；它和新版 Muse 通道都抢 18610，两个不能同时开"
 } else {
-    Add-Result 'pass' 'Muse 通道未使用' '不影响出图：本程序用自带的豆包通道，装完登录豆包即可。需要无水印/参考图再接 Muse2API'
-}
+    # 只停「确认是它」的进程：端口可能被别的程序占着，不能乱杀
+    $stoppedLegacy = 0
+    foreach ($port in @(18610, 18611)) {
+        try {
+            $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($conn -and (Test-LegacyMuseProcess ([int]$conn.OwningProcess))) {
+                & taskkill.exe /PID $conn.OwningProcess /T /F | Out-Null
+                $stoppedLegacy++
+            }
+        } catch { }
+    }
 
-# ---------------------------------------------------------------------------
-# 4.1 Muse 登录链路：配置 → 账号池 → 生成协议
-# 「登录不了 Muse」多数不是画布的问题，而是这三层里的某一层没通，逐层报出来
-# ---------------------------------------------------------------------------
-function Get-LocalJson($Url, $Token) {
-    # 显式不走系统代理：这几个地址都是 127.0.0.1，走代理反而会失败
-    try {
-        $request = [System.Net.HttpWebRequest]::Create($Url)
-        $request.Proxy = $null
-        $request.Timeout = 5000
-        $request.Headers.Add('Authorization', "Bearer $Token")
-        $response = $request.GetResponse()
-        $reader = New-Object System.IO.StreamReader($response.GetResponseStream())
-        try { $body = $reader.ReadToEnd() } finally { $reader.Dispose(); $response.Close() }
-        return [pscustomobject]@{ Status = [int]$response.StatusCode; Body = $body }
-    } catch [System.Net.WebException] {
-        if ($_.Exception.Response) { return [pscustomobject]@{ Status = [int]$_.Exception.Response.StatusCode; Body = '' } }
-        return $null
-    } catch { return $null }
-}
+    $logDir = Join-Path $Destination 'logs'
+    if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 
-if ($museInstall -and (Test-Path -LiteralPath $museInstall)) {
-    try {
-        $muse = Get-Content -LiteralPath $museInstall -Raw -Encoding UTF8 | ConvertFrom-Json
-        $poolPort = [int]$muse.ports.pool
-        $protocolPort = [int]$muse.ports.protocol
-        if ($muse.poolKey -and $poolPort -and $protocolPort) {
-            $accountsResult = Get-LocalJson "http://127.0.0.1:$poolPort/admin/accounts" $muse.poolKey
-            if (-not $accountsResult) {
-                Add-Result 'untested' 'Muse 登录链路' '账号池没在运行（MuseCanvas 尚未启动）。启动后打开 http://127.0.0.1:3010/muse/diagnose 可自检'
-            } elseif ($accountsResult.Status -ge 400) {
-                Add-Result 'warn' 'Muse 登录链路' "账号池返回 HTTP $($accountsResult.Status)：install.json 的密钥与正在运行的服务不匹配，请用同一套 MuseCanvas 启动"
-            } else {
-                Add-Result 'pass' 'Muse 账号池' "HTTP $($accountsResult.Status)"
-                try {
-                    $accounts = ($accountsResult.Body | ConvertFrom-Json).accounts
-                    $total = @($accounts).Count
-                    $ready = @($accounts | Where-Object { $_.enabled -and $_.essential_ok -and $_.ok -ne $false }).Count
-                    if ($ready -gt 0) { Add-Result 'pass' 'Muse 账号' "共 $total 个，可用 $ready 个" }
-                    elseif ($total -gt 0) { Add-Result 'warn' 'Muse 账号' "共 $total 个但当前都不可用（掉线或过期）。启动后在画布顶部 Muse 面板重新登录" }
-                    else { Add-Result 'warn' 'Muse 账号' '还没有账号。启动后点画布顶部 Muse → 添加账号，用你自己的 Muse 账号登录（没有邀请码的先在 MuseCanvas 页面公告里获取）' }
-                } catch { }
-                $protocolResult = Get-LocalJson "http://127.0.0.1:$protocolPort/v1/models" $muse.poolKey
-                if ($protocolResult -and $protocolResult.Status -lt 400) { Add-Result 'pass' 'Muse 生成协议' "HTTP $($protocolResult.Status)" }
-                elseif ($protocolResult) { Add-Result 'warn' 'Muse 生成协议' "返回 HTTP $($protocolResult.Status)，账号池通了但协议没就绪" }
-                else { Add-Result 'warn' 'Muse 生成协议' '协议服务没响应。在 MuseCanvas 页面确认六个服务都正常，必要时 Stop 再 Start' }
+    # 开机自启：先备份原值，再删。删不掉（权限）就留着，只报告
+    $removedRun = 0
+    $autostartBackup = @()
+    foreach ($runPath in @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run',
+        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
+    )) {
+        if (-not (Test-Path $runPath)) { continue }
+        try {
+            $item = Get-ItemProperty -Path $runPath
+            foreach ($prop in $item.PSObject.Properties) {
+                if ($prop.Name -like 'PS*') { continue }
+                if ([string]$prop.Value -match '(?i)muse[\s_-]*(canvas|covers)') {
+                    $autostartBackup += [pscustomobject]@{ path = $runPath; name = $prop.Name; value = [string]$prop.Value }
+                    Remove-ItemProperty -Path $runPath -Name $prop.Name -Force -ErrorAction SilentlyContinue
+                    $removedRun++
+                }
+            }
+        } catch { }
+    }
+    if ($autostartBackup.Count -gt 0) {
+        try {
+            [System.IO.File]::WriteAllText((Join-Path $logDir 'legacy-muse-autostart.json'), ($autostartBackup | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+        } catch { }
+    }
+
+    # 启动文件夹里的旧版入口：移到备份目录，不删
+    $movedLinks = 0
+    $startupDir = [Environment]::GetFolderPath('Startup')
+    if ($startupDir -and (Test-Path -LiteralPath $startupDir)) {
+        foreach ($file in (Get-ChildItem -LiteralPath $startupDir -Filter *.lnk -ErrorAction SilentlyContinue)) {
+            if ($file.Name -match '(?i)muse') {
+                $backupDir = Join-Path $logDir 'legacy-muse-backup'
+                if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }
+                Move-Item -LiteralPath $file.FullName -Destination (Join-Path $backupDir $file.Name) -Force -ErrorAction SilentlyContinue
+                $movedLinks++
             }
         }
-    } catch {
-        Add-Result 'warn' 'Muse 登录链路' "install.json 读不出来：$museInstall"
+    }
+
+    $detail = "已停用（进程 $stoppedLegacy、开机自启 $removedRun、启动项 $movedLinks）"
+    if ($legacyMuseFound) { $detail += "。检测位置：$legacyMusePath；它的文件和数据都没动，想恢复可以自己打开" }
+    Add-Result 'pass' '旧版 Muse Canvas' $detail
+
+    # 旧版腾出 18610 后，把随包 Muse2API 的端口改回默认（以前被挤到 18612 之类）
+    if ($stoppedLegacy -gt 0) {
+        for ($i = 0; $i -lt 12; $i++) {
+            $busy = $false
+            try { $busy = [bool](Get-NetTCPConnection -LocalPort 18610 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1) } catch { }
+            if (-not $busy) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        $museEnv = Join-Path $Destination 'muse2api\.env'
+        if ((Test-Path -LiteralPath $museEnv) -and -not $busy) {
+            try {
+                $envText = Get-Content -LiteralPath $museEnv -Raw
+                if ($envText -match '(?m)^\s*MUSE2API_PORT\s*=') {
+                    $envText = [regex]::Replace($envText, '(?m)^\s*MUSE2API_PORT\s*=.*$', 'MUSE2API_PORT=18610')
+                } else {
+                    $envText = $envText.TrimEnd() + "`r`nMUSE2API_PORT=18610`r`n"
+                }
+                [System.IO.File]::WriteAllText($museEnv, $envText, (New-Object System.Text.UTF8Encoding($false)))
+            } catch { }
+        }
     }
 }
 
@@ -259,11 +291,6 @@ if (Test-Path -LiteralPath $configPath) {
         $dirty = $false
         if (-not $existing.nodePath -or -not (Test-Path -LiteralPath $existing.nodePath)) { $existing.nodePath = $node; $dirty = $true }
         if ($browser -and (-not $existing.chromePath -or -not (Test-Path -LiteralPath $existing.chromePath))) { $existing.chromePath = $browser; $dirty = $true }
-        $hasMuseField = $existing.PSObject.Properties.Name -contains 'museInstall'
-        if ($museInstall -and ((-not $hasMuseField) -or -not $existing.museInstall -or -not (Test-Path -LiteralPath $existing.museInstall))) {
-            $existing | Add-Member -NotePropertyName museInstall -NotePropertyValue $museInstall -Force
-            $dirty = $true
-        }
         if ($dirty) {
             [System.IO.File]::WriteAllText($configPath, ($existing | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
             Add-Result 'pass' '配置文件' '已存在，修正了失效的程序路径'
@@ -278,9 +305,7 @@ if (Test-Path -LiteralPath $configPath) {
         stateDir      = $DataDirectory
         nodePath      = $node
         chromePath    = if ($browser) { $browser } else { '' }
-        museInstall   = if ($museInstall) { $museInstall } else { '' }
         canvasProfile = ''
-        museLauncher  = ''
         agentPort     = 17381
         webPort       = 3010
     }
@@ -441,14 +466,17 @@ if (Test-Path -LiteralPath $musePython) {
 } elseif ($SkipDeps) {
     Add-Result 'warn' 'Muse 通道' '已按参数跳过依赖安装，稍后去掉 -SkipDeps 重跑即可'
 } else {
+    # 只有在跑的确实是 Muse2API 才沿用：旧版 MuseCanvas 也监听 18610、/healthz 也返回 200，
+    # 但它没有 /v1/models 里的 muse-* 模型。以前按 /healthz 判断，结果老机器直接跳过部署，
+    # 新版通道根本没装，客户以为「更新完 Muse 就没了」。
     $museBusy = $false
     try {
-        $museProbe = Invoke-WebRequest -Uri 'http://127.0.0.1:18610/healthz' -TimeoutSec 2 -UseBasicParsing
-        $museBusy = $museProbe.StatusCode -eq 200
+        $museProbe = Invoke-WebRequest -Uri 'http://127.0.0.1:18610/v1/models' -TimeoutSec 2 -UseBasicParsing
+        $museBusy = $museProbe.StatusCode -eq 200 -and $museProbe.Content -match 'muse-(image|video|spark)'
     } catch { }
 
     if ($museBusy) {
-        Add-Result 'pass' 'Muse 通道' '18610 上已经有 Muse 服务在跑，直接沿用'
+        Add-Result 'pass' 'Muse 通道' '18610 上已经有 Muse2API 在跑，直接沿用'
     } else {
         # 豆包段可能因为「已就绪」提前跳过，这里自己再探一次基础 Python
         $museBasePython = $basePython
@@ -656,8 +684,9 @@ Write-Host '   - Agent 对话：需要登录 Codex 或 Claude 的账号' -Foregr
 
 Write-Host ''
 Write-Host '  两个画布别搞混' -ForegroundColor Gray
-if ($museInstall) {
-    Write-Host '   - MuseCanvas 自带一个画布界面（localhost:3000），那是它自己的界面，不是本程序' -ForegroundColor Gray
+if ($legacyMuseFound) {
+    Write-Host '   - 老版本带的 MuseCanvas 自带一个画布界面（localhost:3000），那是它自己的界面，不是本程序' -ForegroundColor Gray
+    Write-Host '     新版已经不用它了，它的后台进程和开机自启已停用（文件和数据没动）' -ForegroundColor Gray
 }
 Write-Host '   - 本程序的画布是 localhost:3010，桌面「无限画布」快捷方式打开的就是它，会自动接好 Agent' -ForegroundColor Gray
 if ($museLauncherRenamed) {

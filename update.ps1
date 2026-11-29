@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.27',
+    [string]$Version = 'v0.21.28',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -192,14 +192,19 @@ $zip = Join-Path $work 'release.zip'
 $downloaded = $false
 
 if ($FromZip) {
-    # 已经用 U 盘/聊天工具把 ZIP 传过来了，直接用，不联网
+    # 已经用 U 盘/聊天工具把 ZIP 传过来了，或者画布在打开版本弹窗时就提前下载好了，直接用，不联网
     if (-not (Test-Path -LiteralPath $FromZip)) {
         Write-Bad "指定的 ZIP 不存在：$FromZip"
         exit 1
     }
-    Copy-Item -LiteralPath $FromZip -Destination $zip -Force
-    Write-Ok "使用本地 ZIP：$FromZip"
-    $downloaded = $true
+    $fromSize = (Get-Item -LiteralPath $FromZip).Length
+    if ($fromSize -lt 200000) {
+        Write-Warn2 "本地 ZIP 只有 $([math]::Round($fromSize/1KB)) KB，不像完整安装包，改用网络下载"
+    } else {
+        Copy-Item -LiteralPath $FromZip -Destination $zip -Force
+        Write-Ok ("使用已下载的安装包（{0:N1} MB），跳过下载" -f ($fromSize / 1MB))
+        $downloaded = $true
+    }
 }
 
 $index = 0
@@ -243,10 +248,20 @@ Write-Step '解压并核对版本'
 
 $unpack = Join-Path $work 'unpack'
 try {
-    Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
+    # Expand-Archive 在 PowerShell 5.1 里是逐文件走管道，779 个文件要 2 秒以上；
+    # .NET 的 ZipFile 直接解，通常 1 秒内完成。
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path $unpack -Force | Out-Null
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $unpack)
 } catch {
-    Write-Bad "解压失败：$($_.Exception.Message)"
-    exit 1
+    try {
+        # .NET 解压失败（老系统缺程序集、目录已存在等）再退回系统命令
+        if (Test-Path -LiteralPath $unpack) { Remove-Item -LiteralPath $unpack -Recurse -Force -ErrorAction SilentlyContinue }
+        Expand-Archive -LiteralPath $zip -DestinationPath $unpack -Force
+    } catch {
+        Write-Bad "解压失败：$($_.Exception.Message)"
+        exit 1
+    }
 }
 
 $root = Get-ChildItem -LiteralPath $unpack -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'VERSION') } | Select-Object -First 1
@@ -340,7 +355,7 @@ Write-Step '覆盖程序文件'
 # （脚本运行时已经整份读进内存，覆盖它不会影响当前这次更新）。
 $rcArgs = @(
     $root.FullName, $Destination,
-    '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP',
+    '/E', '/MT:8', '/NFL', '/NDL', '/NJH', '/NJS', '/NP',
     '/XF', 'canvas.config.json', 'update.cmd'
 )
 # 不用 Start-Process：机器上同时存在 HTTPS_PROXY 与 https_proxy 时，

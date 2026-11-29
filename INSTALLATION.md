@@ -271,7 +271,7 @@ https://github.com/maluom13/infinite-canvas-studio/archive/refs/tags/v0.20.1.zip
 | `localhost:3000` | MuseCanvas 自带的 | 它的首页会引导购买别家的账号，**不是本程序** |
 | `localhost:3010` | **本程序的** | 只认这个 |
 
-装过 MuseCanvas 的话，安装脚本会把它的桌面启动器移到程序目录的「不常用工具」里（移动不是删除，可移回），减少误点；浏览器书签和手输地址管不了，请自己留意。两边画布数据互不相通（3010 → Agent `17381`，3000 → Agent `17371`），误开了关掉标签页即可。
+装过 MuseCanvas 的话，安装脚本会把它的桌面启动器移到程序目录的「不常用工具」里（移动不是删除，可移回），并从 v0.21.28 起停用它的后台进程与开机自启（同样不删数据）；浏览器书签和手输地址管不了，请自己留意。两边画布数据互不相通（3010 → Agent `17381`，3000 → Agent `17371`），误开了关掉标签页即可。
 
 ## 使用统计怎么看
 
@@ -325,7 +325,7 @@ https://github.com/maluom13/infinite-canvas-studio/releases
 
 画布与这些服务端口不冲突，可同时运行。端口被占用时改 `canvas.config.json`（Muse2API 改它的 `.env`）。
 
-> 注意：Muse2API 和 MuseCanvas 都默认用 18610，**两个不能同时开**。选一个就好，推荐 Muse2API。
+> 注意：Muse2API 和 MuseCanvas 都默认用 18610，**两个不能同时开**。新版只保留 Muse2API；从老版本升级上来的机器，安装/启动脚本会自动停用旧版并关掉它的开机自启（不卸载、不删数据）。
 
 ## 账号登录（必须本人操作）
 
@@ -369,6 +369,13 @@ https://github.com/maluom13/infinite-canvas-studio/releases
 
 密钥由画布本地服务从 `muse2api\.env` 读取，**不需要手填**。要手动重启服务：到 `程序目录\muse2api` 双击「启动 Muse.cmd」。更新程序不会覆盖已有的 `muse2api` 目录，账号会话与数据都保留。
 
+**从老版本升级上来（v0.21.27 及更早）**：老安装包带的是闭源 MuseCanvas，升级后它可能还在跑、还占着 18610，新版通道就起不来。v0.21.28 起，升级后第一次启动会自动处理：
+
+1. 停掉**确认是 MuseCanvas** 的后台进程（`MusePool.exe`、`MuseCanvas\...` 这类），关掉它的开机自启；启动文件夹里的入口移到 `logs\legacy-muse-backup`。不卸载、不删它的目录和账号数据。
+2. 一键更新不带 Python 虚拟环境，所以会在后台用随包的 `vendor\muse2api` 补齐 `muse2api\`（源码、密钥、venv、依赖，约 1–2 分钟），装好自动启动。
+
+Muse 面板会显示「正在后台准备」，每 4 秒自己刷新，装好直接回到账号区。如果仍显示「旧版 Muse Canvas 在抢端口」，点一次「停掉旧版，启用新通道」即可；端口被别的程序占着时它不会乱杀，只如实报出来。
+
 > 想装到别的机器/端口、或想了解底层细节，看 [docs/MUSE2API.md](docs/MUSE2API.md)。
 
 ### 排查
@@ -400,4 +407,4 @@ http://127.0.0.1:3010/muse/diagnose
 2. 删除程序目录（如 `D:\InfiniteCanvas`）
 3. 数据目录按需保留或删除（见上方「数据放在哪里」）
 
-MuseCanvas 是独立安装的软件，需要单独卸载。
+MuseCanvas 是独立安装的软件，本程序不会卸载它（只停用它的后台进程与开机自启）。要彻底清掉请用它自己的卸载方式。

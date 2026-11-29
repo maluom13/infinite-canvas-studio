@@ -27,8 +27,19 @@ type EnvInfo = {
     python?: string;
     canSetup?: boolean;
     startableHome?: string;
+    /** 启动脚本正在后台补齐 Muse2API（一键更新不带 venv，升级后靠它自动恢复） */
+    setupRunning?: boolean;
 };
 type SetupState = { running?: boolean; ok?: boolean; phase?: string; log?: string[]; error?: string };
+type LegacyProcess = { port?: number; pid?: number; name?: string; command?: string; legacy?: boolean };
+type LegacyInfo = {
+    found?: boolean;
+    running?: boolean;
+    home?: string;
+    ports?: number[];
+    processes?: LegacyProcess[];
+    autostart?: Array<{ path?: string; name?: string; value?: string }>;
+};
 type Probe = {
     available?: boolean;
     base?: string;
@@ -37,6 +48,7 @@ type Probe = {
     keyOk?: boolean;
     reason?: string;
     tried?: Array<{ home: string; keyHead: string; status: string }>;
+    legacy?: LegacyInfo;
     env?: EnvInfo;
     setup?: SetupState;
 };
@@ -58,6 +70,8 @@ export function ConfigMuse2api() {
     const [probeTried, setProbeTried] = useState<Probe["tried"]>([]);
     // 随包源码 / venv 还在不在：决定给「安装」还是只给「启动」
     const [env, setEnv] = useState<EnvInfo>({});
+    // 老版本安装包自带的 Muse Canvas：还在占 18610 就会和新通道打架
+    const [legacy, setLegacy] = useState<LegacyInfo>({});
     const [setup, setSetup] = useState<SetupState>({});
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [stats, setStats] = useState<Stats | null>(null);
@@ -80,6 +94,7 @@ export function ConfigMuse2api() {
             setProbeReason(String(data?.reason || ""));
             setProbeTried(data?.tried || []);
             setEnv(data?.env || {});
+            setLegacy(data?.legacy || {});
             if (data?.setup) setSetup(data.setup);
             return data;
         } catch {
@@ -122,6 +137,13 @@ export function ConfigMuse2api() {
     useEffect(() => {
         if (available) void loadAccounts();
     }, [available, loadAccounts]);
+
+    // 后台正在装（升级后第一次启动就是这种状态）：每 4 秒看一眼，装完自动显示账号区
+    useEffect(() => {
+        if (!env.setupRunning) return;
+        const timer = window.setInterval(() => void refreshProbe(), 4000);
+        return () => window.clearInterval(timer);
+    }, [env.setupRunning, refreshProbe]);
 
     const startLogin = async () => {
         setBusy("login");
@@ -204,6 +226,23 @@ export function ConfigMuse2api() {
         }
     };
 
+    // 老版本安装包带的 Muse Canvas 还占着 18610：停进程 + 关自启，把端口让给新通道
+    const takeoverLegacy = async () => {
+        setBusy("legacy");
+        setMessage("");
+        try {
+            const response = await fetch("/muse2api/legacy/stop", { method: "POST" });
+            const data = (await response.json()) as { ok?: boolean; message?: string; error?: string; start?: { ok?: boolean; message?: string } };
+            setMessage(data.message || data.start?.message || data.error || "已处理旧版 Muse Canvas。");
+            const next = await refreshProbe();
+            if (next?.available && next?.keyOk) void loadAccounts(true);
+        } catch (error) {
+            setMessage(`处理失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setBusy("");
+        }
+    };
+
     // 目录被删了 / 从来没装过：用随包源码就地补齐，不需要重装整个画布
     const installChannel = async () => {
         setBusy("setup");
@@ -266,11 +305,29 @@ export function ConfigMuse2api() {
                     Muse 通道现在没在运行。用下面的按钮把它拉起来，装好后登录一次账号，就能出图、出视频。
                 </p>
 
-                {probeReason === "not-muse2api" ? (
+                {env.setupRunning ? (
+                    <Alert
+                        showIcon
+                        type="info"
+                        title="正在后台准备 Muse 通道（首次约 1–2 分钟，升级后会自动补齐）。装好会自动启动，这个面板会自己刷新，不用关窗口。"
+                    />
+                ) : null}
+
+                {probeReason === "not-muse2api" && legacy.found && legacy.running ? (
+                    <LegacyMuseCard
+                        legacy={legacy}
+                        busy={busy}
+                        canStart={canStart}
+                        message={message}
+                        onTakeover={takeoverLegacy}
+                        onStart={startService}
+                        onRefresh={refreshProbe}
+                    />
+                ) : probeReason === "not-muse2api" ? (
                     <Alert
                         showIcon
                         type="error"
-                        title="18610 端口上跑的不是 Muse2API（很可能是旧的 MuseCanvas）。请先关掉它——两者默认都占 18610，不能同时开，关掉后再点「启动 Muse 服务」。"
+                        title="18610 端口上跑的不是 Muse2API（那个程序没认出是旧版 Muse Canvas）。点下面的按钮，画布会自己换一个空闲端口启动 Muse，不影响使用。"
                     />
                 ) : null}
                 {probeReason === "key-rejected" ? (
@@ -282,12 +339,12 @@ export function ConfigMuse2api() {
                 ) : null}
 
                 <div className="flex flex-wrap gap-2">
-                    {canStart ? (
+                    {canStart && !env.setupRunning ? (
                         <Button type="primary" loading={busy === "start"} onClick={() => void startService()}>
                             启动 Muse 服务
                         </Button>
                     ) : null}
-                    {canSetup ? (
+                    {canSetup && !env.setupRunning ? (
                         <Button type={canStart ? "default" : "primary"} loading={busy === "setup"} onClick={() => void installChannel()}>
                             {env.hasHome ? "修复 Muse 通道" : "一键安装 Muse 通道"}
                         </Button>
@@ -364,11 +421,23 @@ export function ConfigMuse2api() {
                     }
                 />
             ) : probeReason === "not-muse2api" ? (
-                <Alert
-                    showIcon
-                    type="error"
-                    title="18610 端口上跑的不是 Muse2API（很可能是旧的 MuseCanvas）。请关掉它，改用 Muse2API；两者默认都占 18610，不能同时开。"
-                />
+                legacy.found && legacy.running ? (
+                    <LegacyMuseCard
+                        legacy={legacy}
+                        busy={busy}
+                        canStart={Boolean(env.venvReady || env.startableHome)}
+                        message={message}
+                        onTakeover={takeoverLegacy}
+                        onStart={startService}
+                        onRefresh={refreshProbe}
+                    />
+                ) : (
+                    <Alert
+                        showIcon
+                        type="error"
+                        title="18610 端口上跑的不是 Muse2API。点下面的「启动 Muse 服务」，画布会自动换一个空闲端口。"
+                    />
+                )
             ) : probeReason === "no-key" || !hasKey ? (
                 <Alert
                     showIcon
@@ -382,8 +451,8 @@ export function ConfigMuse2api() {
                     }
                 />
             ) : null}
-            {/* 端口被占 / 密钥不对时也要给条出路，不能只报错 */}
-            {probeReason === "not-muse2api" || probeReason === "key-rejected" ? (
+            {/* 端口被占 / 密钥不对时也要给条出路，不能只报错（旧版卡片自带按钮，别重复） */}
+            {probeReason === "key-rejected" || (probeReason === "not-muse2api" && !(legacy.found && legacy.running)) ? (
                 <div className="flex flex-wrap gap-2">
                     <Button size="small" icon={<RefreshCw className="size-3.5" />} onClick={() => void refreshProbe()}>
                         重新检测
@@ -399,7 +468,7 @@ export function ConfigMuse2api() {
                     )}
                 </div>
             ) : null}
-            {message && probeReason !== "key-rejected" ? <Alert showIcon type="info" title={message} /> : null}
+            {message && probeReason !== "key-rejected" && probeReason !== "not-muse2api" ? <Alert showIcon type="info" title={message} /> : null}
 
             {accounts.length ? (
                 <div className="space-y-2">
@@ -445,6 +514,56 @@ export function ConfigMuse2api() {
                     ? "已接入画布：出图/出视频时在模型下拉里选 Muse 的 muse-image 或 muse-video 即可。"
                     : "登录成功后会自动接入画布，模型下拉里会出现 muse-image / muse-video。密钥由本机自动读取，不用填。"}
             </p>
+        </div>
+    );
+}
+
+function LegacyMuseCard({
+    legacy,
+    busy,
+    canStart,
+    message,
+    onTakeover,
+    onStart,
+    onRefresh,
+}: {
+    legacy: LegacyInfo;
+    busy: string;
+    canStart: boolean;
+    message: string;
+    onTakeover: () => Promise<void>;
+    onStart: () => Promise<void>;
+    onRefresh: () => Promise<Probe | null>;
+}) {
+    const ports = (legacy.ports?.length ? legacy.ports : [18610, 18611]).slice(0, 2).join(" / ");
+    const autostart = legacy.autostart?.length || 0;
+    return (
+        <div className="space-y-2 rounded-lg border border-red-300/70 bg-red-50/50 p-4 dark:border-red-900/70 dark:bg-red-950/20">
+            <div className="flex flex-wrap items-center gap-2">
+                <span className="text-base font-semibold">旧版 Muse Canvas 在抢端口</span>
+                <Tag color="error">和新版通道冲突</Tag>
+            </div>
+            <p className="text-sm opacity-75">
+                这台机器装过老版本的安装包，里面带的是 Muse Canvas。它占着 {ports}，新版 Muse 通道起不来；画布连过去又被它的旧接口挡住，所以两边都用不了。
+            </p>
+            <p className="text-xs opacity-60">
+                点下面的按钮：停掉它的后台进程、关掉开机自启，再把新版通道接回 18610。不卸载、不删它的目录和账号数据；想用回旧版随时可以自己打开。
+            </p>
+            <div className="flex flex-wrap gap-2">
+                <Button danger type="primary" loading={busy === "legacy"} onClick={() => void onTakeover()}>
+                    停掉旧版，启用新通道
+                </Button>
+                {canStart ? (
+                    <Button loading={busy === "start"} onClick={() => void onStart()}>
+                        只换端口启动
+                    </Button>
+                ) : null}
+                <Button icon={<RefreshCw className="size-3.5" />} onClick={() => void onRefresh()}>
+                    重新检测
+                </Button>
+            </div>
+            {autostart ? <p className="text-xs opacity-60">检测到 {autostart} 个旧版开机自启，会一并关掉（原值已备份，可恢复）。</p> : null}
+            {message ? <Alert showIcon type="info" title={message} /> : null}
         </div>
     );
 }

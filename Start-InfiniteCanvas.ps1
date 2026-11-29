@@ -1,4 +1,4 @@
-﻿param([switch]$NoBrowser)
+﻿param([switch]$NoBrowser, [switch]$KeepLegacyMuse)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -112,36 +112,116 @@ function Test-Endpoint($url) {
 }
 
 # ---------------------------------------------------------------------------
-# Muse 通道是可选增强（别人的软件，路径可能在任意磁盘）。找不到就跳过——本程序用自带豆包通道出图，不需要它
+# 旧版 Muse Canvas：老安装包带的是它，新版带的是 Muse2API，两者都抢 18610。
+# 升级上来的机器上，旧版还在开机自启，结果新版起不来、画布连过去又是旧接口，
+# 客户看到的就是「两个东西打架」。这里只处理一次：停掉占端口的旧版进程、
+# 关掉它的开机自启，不卸载、不删它的目录和账号数据。想保留旧版：加 -KeepLegacyMuse
 # ---------------------------------------------------------------------------
-$museLauncher = Get-Cfg 'museLauncher' ''
-if (-not $museLauncher) {
-    $museCandidates = @(
-        'D:\CodexOutputs\MuseCanvas-Launcher.ps1',
-        (Join-Path $env:LOCALAPPDATA 'MuseCanvas\scripts\Manage.ps1')
-    )
-    $museLauncher = $museCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-}
-# Muse 类服务有两种：Muse2API（开源，只有 18610）和 MuseCanvas（18610 池 + 18611 协议）。
-# 只要 18610 活着就算通道在线，不要因为缺少 18611 就误判成「没启动」再去找 MuseCanvas。
-$musePoolUp = Test-Endpoint 'http://127.0.0.1:18610/healthz'
-$museProtocolUp = Test-Endpoint 'http://127.0.0.1:18611/health'
-if (-not $musePoolUp) {
-    if ($museLauncher) {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $museLauncher -NoBrowser
-        if ($LASTEXITCODE -ne 0) { Write-Warning 'Muse 服务启动失败。画布仍会打开，可在画布顶部 Muse 面板查看状态。' }
-    } else {
-        # 没有 Muse 服务是正常情况：本程序用自带豆包通道，不需要它
-        Write-Host '   Muse 通道未启用（可选）。出图请在画布顶部把通道切到豆包并登录。' -ForegroundColor Gray
-    }
-} elseif (-not $museProtocolUp) {
-    Write-Host '   Muse2API 在线（18610）。需要无水印/参考图就在画布加 OpenAI 渠道指向它。' -ForegroundColor Gray
+$museHome = Join-Path $root 'muse2api'
+$museEnvFile = Join-Path $museHome '.env'
+$legacyMarker = Join-Path $state 'logs\legacy-muse-isolated.txt'
+
+function Test-LegacyMuseProcess([int]$ProcId) {
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcId" -ErrorAction SilentlyContinue
+    if (-not $p) { return $false }
+    return ("$($p.Name) $($p.CommandLine)" -match '(?i)muse[\s_-]*(canvas|covers|pool|protocol|agent)')
 }
 
-# MuseCanvas 可能装在任意磁盘：把 install.json 位置传给前端进程，避免它去猜
-$museInstall = Get-Cfg 'museInstall' ''
-if (-not $museInstall -and $museLauncher) { $museInstall = Join-Path (Split-Path -Parent $museLauncher) 'MuseCanvasData\install.json' }
-if ($museInstall -and (Test-Path -LiteralPath $museInstall)) { $env:MUSE_INSTALL_CONFIG = $museInstall }
+function Test-LegacyMuseInstalled {
+    foreach ($p in @(
+        (Join-Path $root 'MuseCanvas'),
+        (Join-Path (Split-Path -Parent $root) 'MuseCanvas'),
+        'D:\CodexOutputs\MuseCanvas',
+        'D:\CodexOutputs\MuseCanvasData',
+        'D:\CodexOutputs\MuseCanvas-Launcher.ps1',
+        (Join-Path $env:LOCALAPPDATA 'MuseCanvasData'),
+        (Join-Path $env:LOCALAPPDATA 'MuseCanvas'),
+        (Join-Path $env:ProgramData 'MuseCanvasData')
+    )) {
+        if ($p -and (Test-Path -LiteralPath $p)) { return $true }
+    }
+    return $false
+}
+
+if (-not $KeepLegacyMuse -and -not (Test-Path -LiteralPath $legacyMarker) -and (Test-LegacyMuseInstalled)) {
+    $stoppedLegacy = 0
+    foreach ($port in @(18610, 18611)) {
+        try {
+            $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($conn -and (Test-LegacyMuseProcess ([int]$conn.OwningProcess))) {
+                & taskkill.exe /PID $conn.OwningProcess /T /F | Out-Null
+                $stoppedLegacy++
+            }
+        } catch { }
+    }
+
+    $removedRun = 0
+    foreach ($runPath in @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run',
+        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
+    )) {
+        if (-not (Test-Path $runPath)) { continue }
+        try {
+            $item = Get-ItemProperty -Path $runPath
+            foreach ($prop in $item.PSObject.Properties) {
+                if ($prop.Name -like 'PS*') { continue }
+                if ([string]$prop.Value -match '(?i)muse[\s_-]*(canvas|covers)') {
+                    Remove-ItemProperty -Path $runPath -Name $prop.Name -Force -ErrorAction SilentlyContinue
+                    $removedRun++
+                }
+            }
+        } catch { }
+    }
+
+    $movedLinks = 0
+    $startupDir = [Environment]::GetFolderPath('Startup')
+    if ($startupDir -and (Test-Path -LiteralPath $startupDir)) {
+        $backupDir = Join-Path $state 'logs\legacy-muse-backup'
+        foreach ($file in (Get-ChildItem -LiteralPath $startupDir -Filter *.lnk -ErrorAction SilentlyContinue)) {
+            if ($file.Name -match '(?i)muse') {
+                if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }
+                Move-Item -LiteralPath $file.FullName -Destination (Join-Path $backupDir $file.Name) -Force -ErrorAction SilentlyContinue
+                $movedLinks++
+            }
+        }
+    }
+
+    # 旧版腾出 18610 后，把新版通道接回默认端口（以前被挤到 18612 之类）
+    if ($stoppedLegacy -gt 0) {
+        for ($i = 0; $i -lt 12; $i++) {
+            $busy = $false
+            try {
+                $busy = [bool](Get-NetTCPConnection -LocalPort 18610 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1)
+            } catch { }
+            if (-not $busy) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ((Test-Path -LiteralPath $museEnvFile) -and -not $busy) {
+            try {
+                $envText = Get-Content -LiteralPath $museEnvFile -Raw
+                if ($envText -match '(?m)^\s*MUSE2API_PORT\s*=') {
+                    $envText = [regex]::Replace($envText, '(?m)^\s*MUSE2API_PORT\s*=.*$', 'MUSE2API_PORT=18610')
+                } else {
+                    $envText = $envText.TrimEnd() + "`r`nMUSE2API_PORT=18610`r`n"
+                }
+                [System.IO.File]::WriteAllText($museEnvFile, $envText, (New-Object System.Text.UTF8Encoding($false)))
+            } catch { }
+        }
+    }
+
+    $lines = @(
+        "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') 旧版 Muse Canvas 隔离",
+        "  停掉进程：$stoppedLegacy",
+        "  关闭开机自启：$removedRun",
+        "  移走启动项：$movedLinks"
+    )
+    try { [System.IO.File]::WriteAllLines((Join-Path $state 'logs\legacy-muse.txt'), $lines, (New-Object System.Text.UTF8Encoding($false))) } catch { }
+    try { New-Item -ItemType File -Path $legacyMarker -Force | Out-Null } catch { }
+    if ($stoppedLegacy -gt 0 -or $removedRun -gt 0) {
+        Write-Host "   已停用旧版 Muse Canvas（进程 $stoppedLegacy、自启 $removedRun），新版通道接回 18610；它的文件和数据都没动。" -ForegroundColor Gray
+    }
+}
 
 # 豆包通道：安装脚本准备的 Python 在配置里，传给前端进程用
 $doubaoPython = Get-Cfg 'doubaoPython' ''
@@ -157,17 +237,59 @@ if (-not (Test-Endpoint "http://127.0.0.1:$webPort")) {
     $web.Id | Set-Content (Join-Path $state 'web.pid')
 }
 # 随包带的 Muse2API：装了就在后台一起拉起来，客户不用记着单独启动
-$museHome = Join-Path $root 'muse2api'
 $musePy = Join-Path $museHome 'venv\Scripts\python.exe'
-if ((Test-Path -LiteralPath $musePy) -and -not (Test-Endpoint 'http://127.0.0.1:18610/healthz')) {
-    try {
-        $museProc = Start-Process -FilePath $musePy -ArgumentList @('-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', '18610') -WorkingDirectory $museHome -WindowStyle Hidden -PassThru
-        $museProc.Id | Set-Content (Join-Path $state 'muse.pid')
-    } catch { }
+
+# 一键更新只覆盖程序文件，不带 venv：从老版本升上来的机器上，muse2api 往往只有源码，
+# 旧版 MuseCanvas 又被停用了，Muse 就整个用不了。这里缺运行环境就后台补齐，
+# 不堵画布启动，也不用客户自己去点「一键安装」。
+$museSetupScript = Join-Path $root 'tools\setup-muse.ps1'
+$museVendorApp = Join-Path $root 'vendor\muse2api\app.py'
+if (-not (Test-Path -LiteralPath $musePy) -and (Test-Path -LiteralPath $museVendorApp) -and (Test-Path -LiteralPath $museSetupScript)) {
+    $setupLock = Join-Path $state 'logs\muse-setup.lock'
+    $setupRunning = $false
+    if (Test-Path -LiteralPath $setupLock) {
+        try {
+            $lockPid = [int]((Get-Content -LiteralPath $setupLock -Raw).Trim())
+            if ($lockPid -gt 0 -and (Get-Process -Id $lockPid -ErrorAction SilentlyContinue)) { $setupRunning = $true }
+        } catch { }
+    }
+    if (-not $setupRunning) {
+        try {
+            $setupProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$museSetupScript`"", '-Destination', "`"$root`"", '-Quiet'
+            ) -WindowStyle Hidden -PassThru
+            $setupProc.Id | Set-Content (Join-Path $state 'logs\muse-setup.lock')
+            Write-Host '   正在后台准备 Muse 通道（首次约 1–2 分钟）。画布能先用豆包出图；准备好后到 Muse 面板点「重新检测」。' -ForegroundColor Gray
+        } catch { }
+    } else {
+        Write-Host '   Muse 通道正在后台准备，稍等一会到 Muse 面板点「重新检测」。' -ForegroundColor Gray
+    }
 }
-for ($i = 0; $i -lt 60; $i++) {
+
+# 端口以 .env 为准：18610 被别的程序占着时，画布会自动换到 18612 之类，
+# 这里再写死 18610 就会启动到别人的端口上（起不来，或者干脆连到别人的服务）。
+$musePort = 18610
+if (Test-Path -LiteralPath $museEnvFile) {
+    $musePortLine = Select-String -LiteralPath $museEnvFile -Pattern '^\s*MUSE2API_PORT\s*=\s*(\d+)' | Select-Object -First 1
+    if ($musePortLine) { $musePort = [int]$musePortLine.Matches[0].Groups[1].Value }
+}
+$musePortBusy = $false
+try { $musePortBusy = [bool](Get-NetTCPConnection -LocalPort $musePort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1) } catch { }
+if ((Test-Path -LiteralPath $musePy) -and -not (Test-Endpoint "http://127.0.0.1:$musePort/healthz")) {
+    if ($musePortBusy) {
+        # 别偷偷连到别人的服务上：端口有人但不响应 Muse2API 的健康检查
+        Write-Host "   $musePort 被别的程序占着，Muse 通道这次没启动。到画布顶部 Muse 面板点「停掉旧版，启用新通道」即可。" -ForegroundColor Yellow
+    } else {
+        try {
+            $museProc = Start-Process -FilePath $musePy -ArgumentList @('-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', "$musePort") -WorkingDirectory $museHome -WindowStyle Hidden -PassThru
+            $museProc.Id | Set-Content (Join-Path $state 'muse.pid')
+        } catch { }
+    }
+}
+for ($i = 0; $i -lt 200; $i++) {
     if ((Test-Endpoint "http://127.0.0.1:$agentPort/health") -and (Test-Endpoint "http://127.0.0.1:$webPort")) { break }
-    Start-Sleep -Seconds 1
+    # 服务一起来就能被探到，没必要每秒才看一次——更新后恢复的快慢主要差在这里
+    Start-Sleep -Milliseconds 300
 }
 if (-not (Test-Endpoint "http://127.0.0.1:$webPort")) { throw "前端启动失败，请查看 $(Join-Path $state 'logs')" }
 if (-not (Test-Endpoint "http://127.0.0.1:$agentPort/health")) { throw "画布 Agent 启动失败，请查看 $(Join-Path $state 'logs')" }

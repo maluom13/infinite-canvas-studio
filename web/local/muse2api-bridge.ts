@@ -21,12 +21,14 @@
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { connect } from "node:net";
 import { dirname, relative, resolve } from "node:path";
 import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 
 import { parseMultipart, videoRequestFromMultipart } from "./multipart-video";
+import { detectLegacyMuse, isolateLegacyMuse } from "./legacy-muse";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(here, "..", "..");
@@ -299,6 +301,8 @@ function museEnvInfo() {
         python: knownPython.find((item) => existsSync(item)) || "",
         canSetup: hasSource,
         startableHome,
+        // 启动脚本在后台补齐 Muse2API 时，面板据此显示「正在准备」而不是催客户点安装
+        setupRunning: backgroundSetupState().running,
     };
 }
 
@@ -314,6 +318,58 @@ function canvasStateDir() {
     const legacy = "D:\\CodexData\\.codex\\infinite-canvas";
     if (existsSync(legacy)) return legacy;
     return resolve(process.env.LOCALAPPDATA || process.env.USERPROFILE || ".", "InfiniteCanvas");
+}
+
+/**
+ * 启动脚本（或面板）拉起 tools/setup-muse.ps1 后，这里看它还在不在。
+ * 只读锁文件 + 日志尾巴，不重复起进程：装 venv 时起两份会互相踩。
+ */
+function backgroundSetupState() {
+    const lock = resolve(canvasStateDir(), "logs", "muse-setup.lock");
+    let pid = 0;
+    try {
+        pid = Number(readFileSync(lock, "utf8").trim()) || 0;
+    } catch {
+        pid = 0;
+    }
+    let running = false;
+    if (pid > 0) {
+        try {
+            process.kill(pid, 0);
+            running = true;
+        } catch {
+            running = false;
+        }
+    }
+    let log: string[] = [];
+    try {
+        log = readFileSync(resolve(projectRoot, "logs", "muse-setup.txt"), "utf8").trim().split(/\r?\n/).slice(-8);
+    } catch {
+        log = [];
+    }
+    return { running, pid, log };
+}
+
+/** 缺 venv 时用后台脚本补齐（和启动脚本走同一条路，避免两套安装逻辑）。 */
+function startBackgroundSetup() {
+    const current = backgroundSetupState();
+    if (current.running) return current;
+    const script = resolve(projectRoot, "tools", "setup-muse.ps1");
+    if (!existsSync(script)) return current;
+    try {
+        const child = spawn(
+            "powershell.exe",
+            ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Destination", projectRoot, "-Quiet"],
+            { detached: true, stdio: "ignore", windowsHide: true },
+        );
+        child.unref();
+        const dir = resolve(canvasStateDir(), "logs");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(resolve(dir, "muse-setup.lock"), String(child.pid || 0), "utf8");
+        return { running: true, pid: child.pid || 0, log: current.log };
+    } catch {
+        return current;
+    }
 }
 
 function rememberMusePid(pid: number | undefined) {
@@ -411,25 +467,69 @@ function copyMuseSource(vendorDir: string, targetHome: string) {
 }
 
 function ensureMuseKey(home: string) {
-    const existing = readEnv(home).MUSE2API_KEY;
-    if (existing) return existing;
+    const env = readEnv(home);
+    if (env.MUSE2API_KEY) return env.MUSE2API_KEY;
     const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
     let secret = "";
     for (let index = 0; index < 32; index += 1) secret += alphabet[Math.floor(Math.random() * alphabet.length)];
     const key = `m2a_${secret}`;
-    writeFileSync(resolve(home, ".env"), `MUSE2API_KEY=${key}\r\nMUSE2API_HOST=127.0.0.1\r\nMUSE2API_PORT=18610\r\n`, "utf8");
+    const port = env.MUSE2API_PORT || "18610";
+    writeFileSync(resolve(home, ".env"), `MUSE2API_KEY=${key}\r\nMUSE2API_HOST=127.0.0.1\r\nMUSE2API_PORT=${port}\r\n`, "utf8");
     return key;
 }
 
-function ensureMuseLauncher(home: string) {
+/** 改端口时只动这一行，密钥和其它配置保持原样。 */
+function writeMusePort(home: string, port: number) {
+    const file = resolve(home, ".env");
+    let text = "";
+    try {
+        text = readFileSync(file, "utf8");
+    } catch {
+        // 没有就新建
+    }
+    if (/^\s*MUSE2API_PORT\s*=/m.test(text)) {
+        text = text.replace(/^\s*MUSE2API_PORT\s*=.*$/m, `MUSE2API_PORT=${port}`);
+    } else {
+        text = `${text}${text && !text.endsWith("\n") ? "\r\n" : ""}MUSE2API_PORT=${port}\r\n`;
+    }
+    writeFileSync(file, text, "utf8");
+}
+
+/** 端口有没有人在听。用来判断 18610 是不是被旧 MuseCanvas 之类的程序占着。 */
+function isPortListening(port: number) {
+    return new Promise<boolean>((done) => {
+        const socket = connect({ host: "127.0.0.1", port });
+        let settled = false;
+        const finish = (value: boolean) => {
+            if (settled) return;
+            settled = true;
+            socket.destroy();
+            done(value);
+        };
+        socket.setTimeout(500);
+        socket.once("connect", () => finish(true));
+        socket.once("timeout", () => finish(false));
+        socket.once("error", () => finish(false));
+    });
+}
+
+/** 从 preferred 往上找一个没被占用的端口，跳过旧 MuseCanvas 的 18611。 */
+async function findFreePort(preferred: number) {
+    for (let port = preferred; port < preferred + 20; port += 1) {
+        if (port === 18611) continue;
+        if (!(await isPortListening(port))) return port;
+    }
+    return 0;
+}
+
+function ensureMuseLauncher(home: string, port: number) {
     const launcher = resolve(home, "启动 Muse.cmd");
-    if (existsSync(launcher)) return;
     const text = [
         "@echo off",
         "chcp 65001 >nul",
         "cd /d \"%~dp0\"",
-        "echo 启动 Muse 服务（端口 18610），关掉这个窗口就停止。",
-        "\"%~dp0venv\\Scripts\\python.exe\" -m uvicorn app:app --host 127.0.0.1 --port 18610",
+        `echo 启动 Muse 服务（端口 ${port}），关掉这个窗口就停止。`,
+        `"%~dp0venv\\Scripts\\python.exe" -m uvicorn app:app --host 127.0.0.1 --port ${port}`,
         "pause",
     ].join("\r\n");
     writeFileSync(launcher, text, "utf8");
@@ -456,28 +556,41 @@ async function waitHealth(base: string, attempts: number, intervalMs: number) {
  */
 async function startMuseService(home: string): Promise<{ ok: boolean; message: string }> {
     const env = readEnv(home);
-    const port = Number(env.MUSE2API_PORT || 18610);
+    const configured = Number(env.MUSE2API_PORT || 18610);
     const host = env.MUSE2API_HOST && !["0.0.0.0", "::"].includes(env.MUSE2API_HOST) ? env.MUSE2API_HOST : "127.0.0.1";
-    const base = `http://${host}:${port}`;
     const key = env.MUSE2API_KEY || "";
 
-    // 端口已经有人应答：必须先确认它是 Muse2API。旧的 MuseCanvas 也占 18610，
-    // 直接报「已启动」会让用户以为好了，实际还是连不上。
-    if (await waitHealth(base, 1, 0)) {
-        if (!key) return { ok: true, message: `Muse 服务已经在运行（${base}）` };
+    // 这个端口上跑的是不是「我们自己那份」Muse2API。
+    // 旧的 MuseCanvas 也占 18610，光看 /healthz 200 会被骗过去。
+    const ours = async (port: number) => {
+        const base = `http://${host}:${port}`;
+        if (!(await waitHealth(base, 1, 0))) return false;
+        if (!key) return true;
         try {
             const probe = await callAdmin(base, key, "/admin/accounts", undefined, 4000);
-            if (probe.ok || probe.status === 401 || probe.status === 403) {
-                return { ok: true, message: `Muse 服务已经在运行（${base}）` };
-            }
-            if (probe.status === 404) {
-                return { ok: false, message: `${port} 端口被别的程序占着（不是 Muse2API，很可能是旧的 MuseCanvas）。请先关掉它，再点一次「启动 Muse 服务」。` };
-            }
-            return { ok: true, message: `Muse 服务已经在运行（${base}，管理接口返回 ${probe.status}）` };
+            return probe.ok || probe.status === 401 || probe.status === 403;
         } catch {
-            return { ok: true, message: `Muse 服务已经在运行（${base}）` };
+            return true;
         }
+    };
+
+    if (await ours(configured)) return { ok: true, message: `Muse 服务已经在运行（http://${host}:${configured}）` };
+
+    // 端口被别的程序占着（最常见是残留的旧 MuseCanvas）。不要求客户去关它——
+    // 换一个空闲端口起来，画布的所有请求都走本地转发，端口变了客户无感。
+    let port = configured;
+    let moved = false;
+    if (await isPortListening(configured)) {
+        const free = await findFreePort(configured + 2);
+        if (!free) {
+            return { ok: false, message: `${configured} 被别的程序占着，也没找到空闲端口。请关掉占用它的程序后重试。` };
+        }
+        port = free;
+        moved = true;
+        writeMusePort(home, port);
+        ensureMuseLauncher(home, port);
     }
+    const base = `http://${host}:${port}`;
 
     const python = resolve(home, "venv", "Scripts", "python.exe");
     if (!existsSync(python)) return { ok: false, message: "Muse 服务还没安装（缺少运行环境）。请先点「一键安装 Muse 通道」。" };
@@ -507,7 +620,14 @@ async function startMuseService(home: string): Promise<{ ok: boolean; message: s
         return { ok: false, message: `启动失败：${String(error)}` };
     }
 
-    if (await waitHealth(base, 45, 800)) return { ok: true, message: `Muse 服务已启动（${base}）` };
+    if (await waitHealth(base, 45, 800)) {
+        return {
+            ok: true,
+            message: moved
+                ? `Muse 服务已启动（${base}）。${configured} 被别的程序占着，已自动换端口，不影响使用。`
+                : `Muse 服务已启动（${base}）`,
+        };
+    }
     return { ok: false, message: `Muse 服务没起来。日志：${logFile}` };
 }
 
@@ -561,7 +681,7 @@ async function runSetup() {
             writeFileSync(depsMark, new Date().toISOString(), "utf8");
         }
 
-        ensureMuseLauncher(info.targetHome);
+        ensureMuseLauncher(info.targetHome, Number(readEnv(info.targetHome).MUSE2API_PORT || 18610));
 
         setupNote("start", "启动 Muse 服务…");
         const started = await startMuseService(info.targetHome);
@@ -657,6 +777,9 @@ export function muse2apiBridge(): Plugin {
                     keyOk,
                     reason,
                     tried,
+                    // 老版本安装包带的是 MuseCanvas：它还占着 18610 时，画布两边都用不了。
+                    // 面板据此给出「停掉旧版」这一个动作，别让客户自己去任务管理器里找。
+                    legacy: await detectLegacyMuse(),
                     env: museEnvInfo(),
                     setup: setupState,
                 });
@@ -667,7 +790,7 @@ export function muse2apiBridge(): Plugin {
             server.middlewares.use("/muse2api/setup/status", (req, res) => {
                 if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
                 if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
-                return reply(res, 200, { ...setupState, env: museEnvInfo() });
+                return reply(res, 200, { ...setupState, background: backgroundSetupState(), env: museEnvInfo() });
             });
 
             // 一键补齐 Muse 通道：客户把 muse2api 目录删了也能就地装回来
@@ -675,6 +798,10 @@ export function muse2apiBridge(): Plugin {
                 if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
                 if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
                 if (setupState.running) return reply(res, 409, { error: "正在安装中，稍等它跑完。" });
+                const background = backgroundSetupState();
+                if (background.running) {
+                    return reply(res, 409, { error: "后台正在准备 Muse 通道（首次 1–2 分钟），装好会自己启动；稍后点「重新检测」即可。" });
+                }
                 const info = museEnvInfo();
                 if (!info.hasSource) {
                     return reply(res, 400, {
@@ -701,6 +828,41 @@ export function muse2apiBridge(): Plugin {
                 const started = await startMuseService(home);
                 if (started.ok) resolvedMuse2apiHome = home;
                 return reply(res, started.ok ? 200 : 500, started);
+            });
+
+            // 停掉旧版 Muse Canvas，把 18610 让给随包的 Muse2API。
+            // 老安装包带的是 MuseCanvas，客户升级后它还在开机自启、占着同一个端口，
+            // 结果两边都像坏了。这里只停进程 + 关自启，不卸载、不删它的账号数据。
+            server.middlewares.use("/muse2api/legacy/stop", async (req, res) => {
+                if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
+                if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
+                const logDir = canvasStateDir();
+                const cleanup = await isolateLegacyMuse(logDir, { force: true });
+
+                const home = findStartableHome() || (museEnvInfo().venvReady ? museEnvInfo().targetHome : "");
+                let start: { ok: boolean; message: string };
+                if (home && existsSync(resolve(home, "app.py")) && existsSync(resolve(home, "venv", "Scripts", "python.exe"))) {
+                    // 18610 空出来了就接回去：客户以前加的渠道、书签都按这个端口写的
+                    if (cleanup.freed && !(await isPortListening(18610))) writeMusePort(home, 18610);
+                    start = await startMuseService(home);
+                    if (start.ok) resolvedMuse2apiHome = home;
+                } else if (museEnvInfo().canSetup) {
+                    // 旧版停掉了，但新版还没装过（一键更新不带 venv）：
+                    // 直接后台补齐，别让客户自己在「安装 / 启动」之间猜
+                    startBackgroundSetup();
+                    start = { ok: false, message: "旧版已经处理完。新版 Muse 通道正在后台准备（首次 1–2 分钟），装好会自动启动；稍后点「重新检测」即可。" };
+                } else {
+                    start = { ok: false, message: "旧版已经处理完了，但安装包里没有 Muse2API 源码。请重新下载完整安装包覆盖安装（不会动你的作品）。" };
+                }
+
+                const message = [cleanup.message, start.message].filter(Boolean).join(" ");
+                return reply(res, cleanup.ok || start.ok ? 200 : 500, {
+                    ...cleanup,
+                    start,
+                    message,
+                    legacy: await detectLegacyMuse(0),
+                    env: museEnvInfo(),
+                });
             });
 
             // 账号列表：密钥后端自己读，前端不用填
