@@ -88,12 +88,12 @@ export function ConfigMuse2api() {
             const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
             setMessage(data.ok ? data.message || "已打开登录窗口" : data.error || "启动失败");
             if (!data.ok) return;
-            // 登录要人操作，轮询几次把新账号接出来；登录窗口关掉就不再等
+            // 登录要人操作，轮询把新账号接出来；账号出现了就停，最多等 5 分钟
             let attempts = 0;
             const poll = async () => {
                 attempts += 1;
                 const list = await loadAccounts(true);
-                if (list.length && attempts < 24) pollTimer.current = window.setTimeout(() => void poll(), 5000);
+                if (!list.length && attempts < 60) pollTimer.current = window.setTimeout(() => void poll(), 5000);
             };
             pollTimer.current = window.setTimeout(() => void poll(), 8000);
         } catch (error) {
