@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.17',
+    [string]$Version = 'v0.21.18',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -25,10 +25,22 @@ try {
 }
 $ProgressPreference = 'SilentlyContinue'
 
-function Write-Step($text) { Write-Host ""; Write-Host "==> $text" -ForegroundColor Cyan }
-function Write-Ok($text) { Write-Host "  [通过] $text" -ForegroundColor Green }
-function Write-Warn2($text) { Write-Host "  [注意] $text" -ForegroundColor Yellow }
-function Write-Bad($text) { Write-Host "  [失败] $text" -ForegroundColor Red }
+# Start-Transcript 在没有控制台时会把中文写成问号，而且改编码也不一定生效。
+# 这里额外用 .NET 直接按 UTF-8 追加一份纯文本日志：logs/update.txt，
+# 用户把文件发过来，下载失败、版本不符这类信息一眼能看懂。
+$script:PlainLog = Join-Path $PSScriptRoot 'logs\update.txt'
+function Add-PlainLog([string]$level, [string]$text) {
+    try {
+        $dir = Split-Path -Parent $script:PlainLog
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $line = "{0} [{1}] {2}" -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $level, $text
+        [System.IO.File]::AppendAllText($script:PlainLog, $line + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+}
+function Write-Step($text) { Write-Host ""; Write-Host "==> $text" -ForegroundColor Cyan; Add-PlainLog 'STEP' $text }
+function Write-Ok($text) { Write-Host "  [通过] $text" -ForegroundColor Green; Add-PlainLog 'OK' $text }
+function Write-Warn2($text) { Write-Host "  [注意] $text" -ForegroundColor Yellow; Add-PlainLog 'WARN' $text }
+function Write-Bad($text) { Write-Host "  [失败] $text" -ForegroundColor Red; Add-PlainLog 'FAIL' $text }
 
 Write-Host ''
 Write-Host "无限画布 · 一键更新到 $Version" -ForegroundColor White

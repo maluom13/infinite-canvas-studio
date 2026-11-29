@@ -94,14 +94,17 @@ export function updateBridge(): Plugin {
                 reply(res, 200, { supported: existsSync(script), version, projectRoot, logPath });
             });
 
-            // 更新时服务会断，前端连不上，所以把输出留在磁盘上，回来能查
+            // 更新时服务会断，前端连不上，所以把输出留在磁盘上，回来能查。
+            // 优先读 update.txt：Start-Transcript 写的 update.log 在无控制台时中文会变问号。
             server.middlewares.use("/update/log", (req, res) => {
                 if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
-                if (!existsSync(logPath)) return reply(res, 200, { exists: false, tail: "", logPath });
+                const plain = resolve(projectRoot, "logs", "update.txt");
+                const file = existsSync(plain) ? plain : logPath;
+                if (!existsSync(file)) return reply(res, 200, { exists: false, tail: "", logPath: file });
                 try {
-                    reply(res, 200, { exists: true, tail: readFileSync(logPath, "utf8").slice(-6000), logPath });
+                    reply(res, 200, { exists: true, tail: readFileSync(file, "utf8").slice(-6000), logPath: file });
                 } catch (error) {
-                    reply(res, 200, { exists: false, tail: "", logPath, error: String(error) });
+                    reply(res, 200, { exists: false, tail: "", logPath: file, error: String(error) });
                 }
             });
 
