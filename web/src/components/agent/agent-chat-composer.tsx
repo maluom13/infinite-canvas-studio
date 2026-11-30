@@ -11,6 +11,53 @@ import { useAgentStore, type AgentModel, type AgentPermissionMode, type AgentRea
 import type { AgentChatAttachment } from "./agent-chat-message";
 import { AgentChatPromptInput } from "./agent-chat-prompt-input";
 
+/**
+ * 浏览器自带的语音识别（Chrome / Edge）。
+ *
+ * 以前这里走 `/muse/v1/audio/transcriptions`，指望本地 Muse 服务转写；
+ * 但随包的 Muse2API 没有 whisper 接口，点麦克风只会报「请检查本地 Muse 服务」。
+ * 现在优先用浏览器能力：不依赖任何后端，Edge/Chrome 上中文识别都可用。
+ */
+type SpeechRecognitionAlternativeLike = { transcript: string };
+type SpeechRecognitionResultLike = ArrayLike<SpeechRecognitionAlternativeLike> & { isFinal: boolean };
+type SpeechRecognitionEventArgs = { resultIndex: number; results: ArrayLike<SpeechRecognitionResultLike> };
+type SpeechRecognitionLike = {
+    lang: string;
+    continuous: boolean;
+    interimResults: boolean;
+    start: () => void;
+    stop: () => void;
+    abort: () => void;
+    onresult: ((event: SpeechRecognitionEventArgs) => void) | null;
+    onerror: ((event: { error?: string }) => void) | null;
+    onend: (() => void) | null;
+};
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+    if (typeof window === "undefined") return null;
+    const scope = window as unknown as { SpeechRecognition?: SpeechRecognitionCtor; webkitSpeechRecognition?: SpeechRecognitionCtor };
+    return scope.SpeechRecognition || scope.webkitSpeechRecognition || null;
+}
+
+function speechErrorMessage(code?: string) {
+    switch (code) {
+        case "aborted":
+            return "";
+        case "not-allowed":
+        case "service-not-allowed":
+            return "麦克风权限被拒绝，或系统禁用了语音识别。请在地址栏允许麦克风后重试。";
+        case "audio-capture":
+            return "没有找到麦克风，请检查设备。";
+        case "network":
+            return "浏览器的语音识别服务连不上（Chrome 在国内常被拦），换 Edge 试试，或直接用键盘输入。";
+        case "no-speech":
+            return "没有听到声音，请靠近麦克风重试。";
+        default:
+            return "语音识别失败，请重试；也可以换 Edge 试试。";
+    }
+}
+
 export function AgentChatComposer({
     prompt,
     attachments = [],
@@ -58,40 +105,74 @@ export function AgentChatComposer({
 }) {
     const { t } = useTranslation();
     const fileInputRef = useRef<HTMLInputElement>(null);
-    const recorderRef = useRef<MediaRecorder | null>(null);
-    const streamRef = useRef<MediaStream | null>(null);
     const promptRef = useRef(prompt);
     promptRef.current = prompt;
     const [recording, setRecording] = useState(false);
     const [transcribing, setTranscribing] = useState(false);
     const [voiceError, setVoiceError] = useState("");
-    useEffect(() => () => { if (recorderRef.current?.state === "recording") { recorderRef.current.onstop = null; recorderRef.current.stop(); } streamRef.current?.getTracks().forEach((track) => track.stop()); }, []);
-    const toggleVoice = async () => {
-        if (recorderRef.current?.state === "recording") { recorderRef.current.stop(); return; }
-        setVoiceError("");
+    const speechRef = useRef<SpeechRecognitionLike | null>(null);
+    const speechFailedRef = useRef(false);
+    useEffect(() => () => {
+        try { speechRef.current?.abort(); } catch { }
+        speechRef.current = null;
+    }, []);
+
+    const appendTranscript = (text: string) => {
+        const clean = text.trim();
+        if (!clean) return false;
+        onPromptChange(`${promptRef.current}${promptRef.current.trim() ? "\n" : ""}${clean}`);
+        return true;
+    };
+
+    const startBrowserSpeech = (Ctor: SpeechRecognitionCtor) => {
+        const recognition = new Ctor();
+        speechRef.current = recognition;
+        speechFailedRef.current = false;
+        recognition.lang = "zh-CN";
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        let finalText = "";
+        recognition.onresult = (event) => {
+            for (let index = event.resultIndex; index < event.results.length; index += 1) {
+                const result = event.results[index];
+                if (result?.isFinal) finalText += result[0]?.transcript || "";
+            }
+        };
+        recognition.onerror = (event) => {
+            speechFailedRef.current = true;
+            const message = speechErrorMessage(event?.error);
+            if (message) setVoiceError(message);
+        };
+        recognition.onend = () => {
+            speechRef.current = null;
+            setRecording(false);
+            setTranscribing(false);
+            if (appendTranscript(finalText)) return;
+            if (!speechFailedRef.current) setVoiceError("没有识别到文字，请重试。");
+        };
         try {
-            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            streamRef.current = stream;
-            const recorder = new MediaRecorder(stream);
-            recorderRef.current = recorder;
-            const chunks: Blob[] = [];
-            recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
-            recorder.onstop = async () => {
-                stream.getTracks().forEach((track) => track.stop()); streamRef.current = null; recorderRef.current = null; setRecording(false);
-                if (!chunks.length) { setVoiceError("没有录到声音，请重试。"); return; }
-                setTranscribing(true);
-                try {
-                    const data = new FormData(); data.append("file", new Blob(chunks, { type: recorder.mimeType || "audio/webm" }), "voice.webm"); data.append("model", "whisper-1"); data.append("language", "zh");
-                    const response = await fetch("/muse/v1/audio/transcriptions", { method: "POST", body: data });
-                    const result = await response.json().catch(() => ({}));
-                    if (!response.ok) throw new Error(result.error?.message || result.detail || "语音识别失败，请检查本地 Muse 服务。");
-                    const text = String(result.text || "").trim();
-                    if (!text) throw new Error("没有识别到文字，请重试。");
-                    onPromptChange(`${promptRef.current}${promptRef.current.trim() ? "\n" : ""}${text}`);
-                } catch (error) { setVoiceError(error instanceof Error ? error.message : "语音识别失败。"); } finally { setTranscribing(false); }
-            };
-            recorder.start(); setRecording(true);
-        } catch { streamRef.current?.getTracks().forEach((track) => track.stop()); streamRef.current = null; setVoiceError("无法使用麦克风，请检查浏览器麦克风权限。"); }
+            recognition.start();
+            setRecording(true);
+            setTranscribing(false);
+            setVoiceError("");
+        } catch {
+            speechRef.current = null;
+            setVoiceError("语音识别启动失败，请重试。");
+        }
+    };
+
+    const toggleVoice = async () => {
+        if (speechRef.current) {
+            try { speechRef.current.stop(); } catch { }
+            return;
+        }
+        setVoiceError("");
+        const Ctor = getSpeechRecognitionCtor();
+        if (!Ctor) {
+            setVoiceError("这个浏览器不支持语音识别，请用 Edge 或 Chrome 打开画布。");
+            return;
+        }
+        startBrowserSpeech(Ctor);
     };
     const canvasReferences = useAgentStore((state) => state.canvasReferences);
     const selectionKey = useAgentStore((state) => (state.canvasContext?.snapshot.selectedNodeIds || []).join("|"));
