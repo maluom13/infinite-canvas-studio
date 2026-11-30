@@ -73,12 +73,13 @@ export async function runJob(dir: string, deps: WorkerDependencies) {
                 segment.taskId = await deps.submit(job, index, dir);
                 segment.state = "polling"; await saveJob(dir, job);
             }
-            // Retain the existing 120-query limit. A manual resume polls the saved ID.
-            for (let attempt = 0; attempt < 120; attempt++) {
+            // Muse 视频单条最长等 10 分钟（MUSE2API_VIDEO_TIMEOUT 默认 600s）。
+            // 以前只轮询 5 分钟，生成稍慢就「查询等待已结束」，要人工点继续。
+            for (let attempt = 0; attempt < 260; attempt++) {
                 const result = await deps.poll(segment.taskId, dir, index);
                 if (result.state === "failed") { segment.state = "failed"; throw new Error(`第 ${index + 1} 段生成失败。Muse 已返回失败状态，已暂停后续提交。`); }
                 if (result.state === "completed") { Object.assign(segment, { state: "completed", width: result.width, height: result.height }); await saveJob(dir, job); break; }
-                if (attempt === 119) throw new Error("查询等待已结束，任务编号已保存；点击继续仅查询原任务，不会重复提交。");
+                if (attempt === 259) throw new Error("查询等待已结束（约 10 分钟），任务编号已保存；点击继续只查询原任务，不会重复提交。");
                 await deps.delay();
             }
         }
@@ -94,7 +95,7 @@ export async function runJob(dir: string, deps: WorkerDependencies) {
  * 拆段复刻走画布自己的 Muse 通道（随包 Muse2API），不再读 MuseCanvas 的 install.json。
  * 旧协议的 18611 已经不再启动，继续读它只会「提交失败」。
  */
-function readMuseChannel(): { base: string; key: string } {
+function readMuseChannel(): { base: string; origin: string; key: string } {
     const files = [
         dataPath("muse2api", ".env"),
         path.join(PROJECT_ROOT, "muse2api", ".env"),
@@ -110,7 +111,8 @@ function readMuseChannel(): { base: string; key: string } {
                 if (match) map[match[1]] = match[2].trim().replace(/^["']|["']$/g, "");
             }
             if (map.MUSE2API_KEY) {
-                return { base: `http://127.0.0.1:${Number(map.MUSE2API_PORT) || 18610}/v1`, key: map.MUSE2API_KEY };
+                const origin = `http://127.0.0.1:${Number(map.MUSE2API_PORT) || 18610}`;
+                return { origin, base: `${origin}/v1`, key: map.MUSE2API_KEY };
             }
         } catch {
             // 换下一个位置
@@ -147,9 +149,12 @@ export const productionDependencies: WorkerDependencies = {
     async poll(id, dir, index) {
         const result = await payload(await museRequest(`/videos/${encodeURIComponent(id)}`));
         if (["failed", "cancelled"].includes(result.status)) return { state: "failed" };
-        if (result.status !== "completed" && !result.url && !result.video_url && !result.result_url && !result.content?.video_url) return { state: "pending" };
-        // Download through Muse's authenticated content endpoint; do not expose tokens or trust arbitrary result URLs.
-        const response = await museRequest(`/videos/${encodeURIComponent(id)}/content`);
+        const rawUrl = String(result.url || result.video_url || result.result_url || result.content?.video_url || result.video?.url || "");
+        if (result.status !== "completed" && !rawUrl) return { state: "pending" };
+        if (!rawUrl) throw new Error("任务显示完成，但没有返回视频地址。任务编号已保存。");
+        // 媒体地址可能是相对路径；Muse2API 的 /v1/media 不需要鉴权，直接下载。
+        const downloadUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `${readMuseChannel().origin}${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`;
+        const response = await fetch(downloadUrl);
         if (!response.ok || !response.body) throw new Error("结果下载失败，已保留任务编号，继续时重新获取原结果。");
         const temp = path.join(dir, `result-${index}.part`), output = path.join(dir, `result-${index}.mp4`);
         await pipeline(Readable.fromWeb(response.body as never), createWriteStream(temp));

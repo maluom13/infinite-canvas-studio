@@ -3711,7 +3711,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     if (!remakeVideoPrompt.trim()) { message.warning("请填写复刻提示词"); return; }
                     const model = remakeVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
                     const config = resolveModelRequestConfig(buildGenerationConfig(effectiveConfig, undefined, "video"), model);
-                    if (config.baseUrl.replace(/\/+$/, "") !== "/muse/v1" || !/^muse-video/.test(config.model) || resolveModelScript(config, model)) { message.warning("后台复刻请使用本机 Muse 视频模型，暂不支持其他渠道或自定义脚本。"); return; }
+                    const museBase = config.baseUrl.replace(/\/+$/, "").toLowerCase();
+                    // 本机 Muse 有两条通道：新版随包的 /muse2api/v1，和旧版 MuseCanvas 的 /muse/v1。
+                    // 以前只认后者，客户在 Muse 面板选的好好的，点开始却弹「请使用本机 Muse 视频模型」。
+                    if (!["/muse2api/v1", "/muse/v1"].includes(museBase) || !/^muse-video/.test(config.model) || resolveModelScript(config, model)) { message.warning("后台复刻只支持本机 Muse 视频模型（muse-video）。请到「配置 → Muse」选择 Muse 通道后再试。"); return; }
                     setRemakeVideoBusy(true); setRemakeVideoProgress("正在上传原视频；上传完成前请保持页面打开");
                     const id = remakeUploadId.current || nanoid();
                     remakeUploadId.current = id;
@@ -3748,7 +3751,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     <Select className="w-full" disabled={remakeVideoBusy} value={remakeVideoRatio} onChange={setRemakeVideoRatio} options={["16:9", "9:16", "1:1", "4:3", "3:4"].map((value) => ({ value, label: value }))} />
                     {remakeVideoProgress ? <p className="mt-3 text-sm">{remakeVideoProgress}</p> : null}
                     
-                    <p className="mt-3 text-xs opacity-60">模型需支持参考视频。Muse 接口对此尚未验证；不足 4 秒的尾段会受现有模型最小时长限制，输出可能比原片长。</p>
+                    <p className="mt-3 text-xs opacity-60">参考视频按 10 秒切片提交（Muse 单条参考视频上限 120 秒）；Muse 对参考视频的复刻效果尚未充分验证，建议先跑 1 段确认。不足 4 秒的尾段会受模型最小时长限制，输出可能比原片长。</p>
                 </Modal>
                 <Modal title="尾帧续接" open={Boolean(continueVideoNode)} confirmLoading={continueVideoBusy} okButtonProps={{ disabled: continueVideoAnalysisBusy }} okText="开始续接" cancelText={continueVideoBusy ? "当前段完成后停止" : "取消"} closable={!continueVideoBusy && !continueVideoAnalysisBusy} mask={{ closable: !continueVideoBusy && !continueVideoAnalysisBusy }} onCancel={() => { if (continueVideoAnalysisBusy) return; if (continueVideoBusy) { continueVideoStopRef.current = true; setContinueVideoProgress("将在当前段完成后停止"); } else setContinueVideoNode(null); }} onOk={async () => {
                     const node = continueVideoNode;
