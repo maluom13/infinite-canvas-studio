@@ -311,6 +311,31 @@ if (-not (Test-Path -LiteralPath $musePy) -and (Test-Path -LiteralPath $museVend
     }
 }
 
+# 视频工具（镜头拆分 / 深度 / 超分 / 拆段复刻）要 Python + OpenCV + PySceneDetect + FFmpeg。
+# 客户机器上这些通常没有，按钮点了就报错。第一次启动在后台装一次，装好写 video-tools.json，
+# 之后画布直接读它，不再依赖系统 PATH 里的 python。
+$videoToolsFile = Join-Path $state 'video-tools.json'
+$videoSetupScript = Join-Path $root 'tools\setup-video.ps1'
+if (-not (Test-Path -LiteralPath $videoToolsFile) -and (Test-Path -LiteralPath $videoSetupScript)) {
+    $videoLock = Join-Path $state 'logs\video-setup.lock'
+    $videoRunning = $false
+    if (Test-Path -LiteralPath $videoLock) {
+        try {
+            $videoPid = [int]((Get-Content -LiteralPath $videoLock -Raw).Trim())
+            if ($videoPid -gt 0 -and (Get-Process -Id $videoPid -ErrorAction SilentlyContinue)) { $videoRunning = $true }
+        } catch { }
+    }
+    if (-not $videoRunning) {
+        try {
+            $videoProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$videoSetupScript`"", '-Destination', "`"$root`"", '-Quiet'
+            ) -WindowStyle Hidden -PassThru
+            $videoProc.Id | Set-Content (Join-Path $state 'logs\video-setup.lock')
+            Write-Host '   正在后台准备视频处理组件（镜头拆分用到，首次约 1–3 分钟）。' -ForegroundColor Gray
+        } catch { }
+    }
+}
+
 # 端口以 .env 为准：18610 被别的程序占着时，画布会自动换到 18612 之类，
 # 这里再写死 18610 就会启动到别人的端口上（起不来，或者干脆连到别人的服务）。
 $musePort = 18610

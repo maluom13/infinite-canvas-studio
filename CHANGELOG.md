@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## v0.21.34 - 2026-11-30
+
++ [修复] **镜头拆分 / 深度解析 / 视频超分点了就失败**。这三个功能 spawn 的是 `python`，
+      而 Windows 上的 `python.exe` 多半是应用商店转发器（退出码 9009），在客户机器上等于必失败；
+      同时安装包从不准备 scenedetect / OpenCV / FFmpeg。
+      现在 `runtime-paths` 按顺序解析真实 Python（环境变量 → `video-tools.json` → 专用 venv → 常见安装路径），
+      FFmpeg 也按同样方式找；启动时第一次会在后台装独立环境 `<数据目录>\venvs\video`
+      （scenedetect + opencv-python-headless + imageio-ffmpeg，有深度模型时加 onnxruntime），
+      写 `video-tools.json`，不动系统 Python、不改 PATH。
++ [修复] **拆段复刻提交永远失败**。worker 读的是 MuseCanvas 的 `install.json` 和 18611 协议端口，
+      那两个已经不再启动；改为读画布 Muse 通道的 `.env`（数据目录优先），走 `muse-video` 的
+      `/v1/videos`，参考视频按 10 秒切片提交。通道没配置时直接提示去「配置 → Muse」。
++ [改] 镜头拆分：最多 24 个镜头（超过就明确报错，不再生成上百个节点把页面拖死）、
+      过滤短于 0.35 秒的闪帧、读不到时长时直接说明。
++ [改] 错误信息按真实原因给：缺 scenedetect / cv2 / onnxruntime、找不到 FFmpeg、模型缺失，
+      分别给出可照做的处理；不再一律「请检查视频文件」。
++ [验证] 实测：`tools/setup-video.ps1` 78 秒装好环境；`split_scenes.py` 2.5 秒拆出 2 个镜头；
+      `depth_video.py` 1.9 秒输出深度视频；`/local-depth/scenes`、`/local-depth/video` 接口均 200。
+      类型检查、50 项单测、构建通过。
+
 ## v0.21.33 - 2026-11-30
 
 + [修复] **语音输入永远报「语音识别失败，请检查本地 Muse 服务」**。这段原来 POST 到

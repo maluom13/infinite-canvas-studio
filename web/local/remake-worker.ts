@@ -9,7 +9,7 @@ import { clampVideoSeconds } from "../src/lib/media-size";
 import { REMAKE_POLL_MS, type RemakeJob } from "./remake-types";
 import { analyzeRemakeFaces } from "./remake-face-analysis";
 import { buildRemakePrompt, type FaceAnalysis } from "./remake-face-prompt";
-import { dataPath, FFPROBE, MUSE_INSTALL_CONFIG, PYTHON } from "./runtime-paths";
+import { dataPath, FFPROBE, PROJECT_ROOT, PYTHON } from "./runtime-paths";
 
 export const jobRoot = dataPath("remake-jobs");
 export const validId = (id: string) => /^[a-zA-Z0-9_-]+$/.test(id);
@@ -90,9 +90,38 @@ export async function runJob(dir: string, deps: WorkerDependencies) {
     }
 }
 
+/**
+ * 拆段复刻走画布自己的 Muse 通道（随包 Muse2API），不再读 MuseCanvas 的 install.json。
+ * 旧协议的 18611 已经不再启动，继续读它只会「提交失败」。
+ */
+function readMuseChannel(): { base: string; key: string } {
+    const files = [
+        dataPath("muse2api", ".env"),
+        path.join(PROJECT_ROOT, "muse2api", ".env"),
+        "D:\\CodexOutputs\\muse2api\\.env",
+        "D:\\muse2api\\.env",
+    ];
+    for (const file of files) {
+        try {
+            const text = readFileSync(file, "utf8");
+            const map: Record<string, string> = {};
+            for (const line of text.split(/\r?\n/)) {
+                const match = /^\s*([A-Z0-9_]+)\s*=\s*(.*)$/.exec(line);
+                if (match) map[match[1]] = match[2].trim().replace(/^["']|["']$/g, "");
+            }
+            if (map.MUSE2API_KEY) {
+                return { base: `http://127.0.0.1:${Number(map.MUSE2API_PORT) || 18610}/v1`, key: map.MUSE2API_KEY };
+            }
+        } catch {
+            // 换下一个位置
+        }
+    }
+    throw new Error("Muse 通道还没配置好：先到画布「配置 → Muse」登录或启动服务，再重试拆段复刻。");
+}
+
 async function museRequest(endpoint: string, init?: RequestInit) {
-    const config = JSON.parse(await readFile(MUSE_INSTALL_CONFIG, "utf8"));
-    return fetch(`http://127.0.0.1:${config.ports.protocol}/v1${endpoint}`, { ...init, headers: { Authorization: `Bearer ${config.poolKey}` } });
+    const { base, key } = readMuseChannel();
+    return fetch(`${base}${endpoint}`, { ...init, headers: { Authorization: `Bearer ${key}` } });
 }
 async function payload(response: Response) {
     if (!response.ok) throw new Error(`Muse 请求失败（HTTP ${response.status}），请检查账号及原任务状态。`);

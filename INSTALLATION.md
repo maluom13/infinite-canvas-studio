@@ -322,6 +322,16 @@ https://github.com/maluom13/infinite-canvas-studio/releases
 
 内容：节拍拆法、镜头表模板（含 30 秒完整示例）、16 个镜头词表、Muse 适配说明、自检与故障排查。MIT 许可，来源见目录内 `NOTICE`。
 
+## 视频工具（镜头拆分 / 深度解析 / 超分 / 拆段复刻）
+
+这几个按钮需要 Python + OpenCV + PySceneDetect + FFmpeg。安装包不带这些（加起来上百 MB），所以**第一次启动时会在后台装到画布数据目录**：`<数据目录>\venvs\video`，约 1–3 分钟，装好写 `<数据目录>\video-tools.json`。
+
+- 不会动系统 Python，也不会改 PATH。
+- FFmpeg 用 `imageio-ffmpeg` 自带的二进制，客户机器不用另装。
+- 想手动重装：运行 `tools\setup-video.ps1`；日志在 `logs\video-setup.txt`。
+- **深度解析**额外需要 `depth\model.onnx`（约 95 MB，安装包未附带）；缺了会直接提示，不会假装在算。
+- **拆段复刻**走画布自己的 Muse 通道（`muse-video`，参考视频 ≤120 秒），不再依赖 MuseCanvas。
+
 ## 端口
 
 | 用途 | 默认端口 |

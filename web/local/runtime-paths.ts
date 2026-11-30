@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -27,9 +28,53 @@ export const tempPath = (...segments: string[]) => join(TEMP_ROOT, ...segments);
 export const projectPath = (...segments: string[]) => join(PROJECT_ROOT, ...segments);
 
 /**
- * 外部工具默认按命令名交给系统 PATH 解析，不写死安装路径。
- * 装在不同位置时用 CANVAS_FFMPEG / CANVAS_FFPROBE / CANVAS_PYTHON 指定。
+ * 视频工具（镜头拆分 / 深度 / 超分）要用的 Python 与 FFmpeg。
+ *
+ * 不能直接写 "python"：Windows 上的 python.exe 常是应用商店的转发器（WindowsApps），
+ * 调用它只会退出码 9009，三个功能全部报「处理失败」——客户机器上这就是默认状态。
+ * 顺序：环境变量 → tools/setup-video.ps1 写下的 video-tools.json → 专用 venv → 常见安装位置。
  */
-export const FFMPEG = process.env.CANVAS_FFMPEG || "ffmpeg";
-export const FFPROBE = process.env.CANVAS_FFPROBE || "ffprobe";
-export const PYTHON = process.env.CANVAS_PYTHON || "python";
+type VideoTools = { python?: string; ffmpeg?: string; ffprobe?: string };
+function readVideoTools(): VideoTools {
+    try {
+        return JSON.parse(readFileSync(dataPath("video-tools.json"), "utf8")) as VideoTools;
+    } catch {
+        return {};
+    }
+}
+const videoTools = readVideoTools();
+const firstExisting = (...candidates: Array<string | undefined>) =>
+    candidates.find((item) => Boolean(item) && existsSync(item as string)) || "";
+const localAppData = process.env.LOCALAPPDATA || "";
+const programFiles = process.env.ProgramFiles || "C:\\Program Files";
+const pythonCandidates = [
+    process.env.CANVAS_PYTHON,
+    videoTools.python,
+    dataPath("venvs", "video", "Scripts", "python.exe"),
+    join(localAppData, "Programs", "Python", "Python313", "python.exe"),
+    join(localAppData, "Programs", "Python", "Python312", "python.exe"),
+    join(localAppData, "Programs", "Python", "Python311", "python.exe"),
+    join(localAppData, "Programs", "Python", "Python310", "python.exe"),
+    join(programFiles, "Python313", "python.exe"),
+    join(programFiles, "Python312", "python.exe"),
+    join(programFiles, "Python311", "python.exe"),
+];
+const ffmpegCandidates = [
+    process.env.CANVAS_FFMPEG,
+    videoTools.ffmpeg,
+    join(localAppData, "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+    "C:\\ffmpeg\\bin\\ffmpeg.exe",
+    projectPath("tools", "ffmpeg", "ffmpeg.exe"),
+];
+const ffprobeCandidates = [
+    process.env.CANVAS_FFPROBE,
+    videoTools.ffprobe,
+    join(localAppData, "Microsoft", "WinGet", "Links", "ffprobe.exe"),
+    "C:\\ffmpeg\\bin\\ffprobe.exe",
+    projectPath("tools", "ffmpeg", "ffprobe.exe"),
+];
+
+export const PYTHON = firstExisting(...pythonCandidates) || process.env.CANVAS_PYTHON || "python";
+export const FFMPEG = firstExisting(...ffmpegCandidates) || process.env.CANVAS_FFMPEG || "ffmpeg";
+export const FFPROBE = firstExisting(...ffprobeCandidates) || process.env.CANVAS_FFPROBE || "ffprobe";
+export const VIDEO_TOOL_PATHS = { python: PYTHON, ffmpeg: FFMPEG, ffprobe: FFPROBE };
