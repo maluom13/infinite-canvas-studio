@@ -565,6 +565,28 @@ if (Test-Path -LiteralPath $musePython) {
     }
 }
 
+# 不管这次有没有重新部署，都把手动启动入口刷新一遍。
+# 从老版本升上来的机器 venv 已存在、不会进上面的部署分支，但旧的「启动 Muse.cmd」
+# 还指着程序目录——手动点一次就会生成一份空账号，看起来又是「要重新登录」。
+$museVenvFinal = Join-Path $museHome 'venv\Scripts\python.exe'
+if (Test-Path -LiteralPath $museVenvFinal) {
+    $dataHomeFinal = Join-Path $effectiveData 'muse2api'
+    if (-not (Test-Path -LiteralPath (Join-Path $dataHomeFinal 'data'))) {
+        New-Item -ItemType Directory -Path (Join-Path $dataHomeFinal 'data') -Force | Out-Null
+    }
+    $launcherText = @(
+        '@echo off',
+        'chcp 65001 >nul',
+        'cd /d "%~dp0"',
+        "set `"MUSE2API_HOME=$dataHomeFinal`"",
+        'echo 启动 Muse 服务（端口 18610），关掉这个窗口就停止。',
+        '"%~dp0venv\Scripts\python.exe" -m uvicorn app:app --host 127.0.0.1 --port 18610',
+        'pause'
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText((Join-Path $museHome '启动 Muse.cmd'), $launcherText, (New-Object System.Text.UTF8Encoding($false)))
+    try { [System.IO.File]::WriteAllText((Join-Path $museHome 'data-home.txt'), $dataHomeFinal, (New-Object System.Text.UTF8Encoding($false))) } catch { }
+}
+
 # ---------------------------------------------------------------------------
 # 8. 快捷方式
 # ---------------------------------------------------------------------------
