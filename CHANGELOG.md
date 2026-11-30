@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## v0.21.29 - 2026-11-30
+
++ [新增] **随包分镜 Skill `muse-storyboard`**（`.agents/skills/muse-storyboard/`）。给一句创意、文案或脚本，
+      Agent 按它输出镜头表 + 每镜首帧/视频提示词：镜号、时长、景别·机位、运镜、**画布镜头 id**、画面起止、
+      台词、衔接、参考图。镜头 id 与视频面板的 16 个镜头一一对应，生成时可以直接选。
++ [适配] 专门写了 **Muse 通道**这一层：`muse-image` 出首帧 / `muse-video` 图生视频，单段 5–8 秒（画布默认 6 秒）、
+      `duration` / `size` / `ratio` / `resolution` 的对应关系、支持多图参考但不支持视频参考、
+      跨镜人脸会漂所以要逐字复用外形描述——都按随包 Muse2API 的实际接口与限制写，不是泛泛的提示词教程。
++ [来源] 结构与部分方法改编自两个 MIT 开源 Skill：`svenkatreddy/universal-video-skills`（story-and-shots、
+      model-adapters）与 `zenstory-ai/drama-skills`（short-drama-storyboard）；版权与许可见目录内 `NOTICE`、`LICENSE`。
++ [说明] 文档补了「分镜 Skill」一节；Agent 的工作目录设为程序目录时，技能列表会自动出现。
+
 ## v0.21.28 - 2026-11-29
 
 + [修复] **从老版本升级上来，Muse 整个用不了**。两个原因叠在一起：

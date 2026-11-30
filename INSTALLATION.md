@@ -314,6 +314,14 @@ https://github.com/maluom13/infinite-canvas-studio/releases
 
 该目录保存：账号登录态、任务记录、发布历史与日志、浏览器配置。**不要公开分享这个目录的内容。**
 
+## 分镜 Skill（随包，给 Agent 用）
+
+仓库里带了 `.agents/skills/muse-storyboard/`：给一句创意、文案或脚本，Agent 按它输出**镜头表 + 每镜首帧/视频提示词**，镜头 id 与画布视频面板的 16 个镜头一一对应，并针对 Muse 通道写了参数与限制。
+
+用法：Agent 对话里说「用 muse-storyboard 给这个文案做 30 秒竖屏分镜」。技能列表按 Agent 的工作目录读取，工作目录设为程序目录时会自动出现。
+
+内容：节拍拆法、镜头表模板（含 30 秒完整示例）、16 个镜头词表、Muse 适配说明、自检与故障排查。MIT 许可，来源见目录内 `NOTICE`。
+
 ## 端口
 
 | 用途 | 默认端口 |

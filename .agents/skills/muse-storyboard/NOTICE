@@ -1,0 +1,15 @@
+# NOTICE
+
+`muse-storyboard` 的结构与部分方法改编自以下两个 MIT 许可的开源 Agent Skill：
+
+1. **universal-video-skills** — https://github.com/svenkatreddy/universal-video-skills
+   - 使用了 `story-and-shots` 的节拍/镜头表/质量门思路，以及 `model-adapters` 中 Muse 适配表的限制清单。
+   - Copyright (c) 2026 Smarty，MIT License。
+
+2. **drama-skills** — https://github.com/zenstory-ai/drama-skills
+   - 使用了 `short-drama-storyboard` 的镜头表字段（镜号、景别/机位、运镜、画面起止、声音）、首尾帧写法与轻量模式思路。
+   - Copyright (c) 2026 drama-skills contributors，MIT License。
+
+本目录中的提示词词表（景别/角度/运镜 16 项）来自本项目 `web/src/lib/video-shots.ts`，与画布视频面板一一对应。
+
+以上原始项目均以 MIT 许可发布；本改编同样以 MIT 许可发布，保留原始版权声明。若上游更新，本目录不自动跟随，按需人工比对。
