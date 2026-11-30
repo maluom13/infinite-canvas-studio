@@ -16,7 +16,7 @@ import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestC
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
-import { getDataUrlByteSize, readFileAsDataUrl, readImageMeta } from "@/lib/image-utils";
+import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -110,6 +110,32 @@ const CONTINUE_VIDEO_PROMPT = `以上一段视频的最后一帧作为本段首�
 【镜头】延续上一段的机位、景别和运镜节奏，可以自然推进，但不做突兀转场。
 【内容】情节合理往下发展，不添加新的人物、物品、文字、字幕或水印。
 【对白】如有台词、对白或旁白，统一用标准普通话：发音自然清楚，不带任何地方口音或方言腔调，也不要播音腔。`;
+
+/**
+ * 尾帧续接分析只看得清构图和人物，不需要原始分辨率。
+ * 而且两张图分开传会让模型反复「看图→规划」直到超时（实测 >110 秒）；
+ * 拼成一张（左首帧、右尾帧、640px 边）后稳定在 40 秒左右。
+ */
+async function composeStoryFrame(first: Blob, last: Blob, edge = 640) {
+    const [head, tail] = await Promise.all([createImageBitmap(first), createImageBitmap(last)]);
+    const fit = (bitmap: ImageBitmap) => {
+        const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
+        return { width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)) };
+    };
+    const a = fit(head), b = fit(tail);
+    const canvas = document.createElement("canvas");
+    canvas.width = a.width + 16 + b.width;
+    canvas.height = Math.max(a.height, b.height);
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("浏览器不支持画布，无法拼合首尾帧");
+    context.fillStyle = "#111";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(head, 0, 0, a.width, a.height);
+    context.drawImage(tail, a.width + 16, 0, b.width, b.height);
+    head.close?.();
+    tail.close?.();
+    return canvas.toDataURL("image/jpeg", 0.85);
+}
 
 const REMAKE_VIDEO_PROMPT = `逐镜头精准复刻参考视频的这一段，输出与原片同构的实拍级画面。
 【主体】保持人物实际可见的外观、发型、服装、配饰和道具一致，不更换人物、不改服装。原片人脸打码、模糊、戴头套或面罩时，保留相同遮挡，不要求展示或还原被遮挡的五官。
@@ -311,6 +337,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [continueVideoProgress, setContinueVideoProgress] = useState("");
     const [continueVideoAnalysisBusy, setContinueVideoAnalysisBusy] = useState(false);
     const [continueVideoAnalysis, setContinueVideoAnalysis] = useState("");
+    const [continueVideoAnalysisSeconds, setContinueVideoAnalysisSeconds] = useState(0);
     const [continueVideoScripts, setContinueVideoScripts] = useState<string[]>([]);
     const continueVideoStopRef = useRef(false);
     const [remakeVideoNode, setRemakeVideoNode] = useState<CanvasNodeData | null>(null);
@@ -3753,7 +3780,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     
                     <p className="mt-3 text-xs opacity-60">参考视频按 10 秒切片提交（Muse 单条参考视频上限 120 秒）；Muse 对参考视频的复刻效果尚未充分验证，建议先跑 1 段确认。不足 4 秒的尾段会受模型最小时长限制，输出可能比原片长。</p>
                 </Modal>
-                <Modal title="尾帧续接" open={Boolean(continueVideoNode)} confirmLoading={continueVideoBusy} okButtonProps={{ disabled: continueVideoAnalysisBusy }} okText="开始续接" cancelText={continueVideoBusy ? "当前段完成后停止" : "取消"} closable={!continueVideoBusy && !continueVideoAnalysisBusy} mask={{ closable: !continueVideoBusy && !continueVideoAnalysisBusy }} onCancel={() => { if (continueVideoAnalysisBusy) return; if (continueVideoBusy) { continueVideoStopRef.current = true; setContinueVideoProgress("将在当前段完成后停止"); } else setContinueVideoNode(null); }} onOk={async () => {
+                <Modal title="尾帧续接" open={Boolean(continueVideoNode)} confirmLoading={continueVideoBusy} okText="开始续接" cancelText={continueVideoBusy ? "当前段完成后停止" : "取消"} closable={!continueVideoBusy && !continueVideoAnalysisBusy} mask={{ closable: !continueVideoBusy && !continueVideoAnalysisBusy }} onCancel={() => { if (continueVideoAnalysisBusy) return; if (continueVideoBusy) { continueVideoStopRef.current = true; setContinueVideoProgress("将在当前段完成后停止"); } else setContinueVideoNode(null); }} onOk={async () => {
                     const node = continueVideoNode;
                     if (!node?.metadata?.content || continueVideoBusy) return;
                     const count = Number(continueVideoCount);
@@ -3806,18 +3833,21 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         const source = continueVideoNode?.metadata?.content, count = Number(continueVideoCount);
                         if (!source || !Number.isSafeInteger(count) || count < 1) { message.warning("请先输入有效的续接段数"); return; }
                         setContinueVideoAnalysisBusy(true);
+                        setContinueVideoAnalysisSeconds(0);
+                        const startedAt = Date.now();
+                        const ticker = window.setInterval(() => setContinueVideoAnalysisSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
                         try {
                             const [first, last] = await Promise.all([captureVideoFrame(source, "first", 0), captureVideoFrame(source, "last", 0)]);
-                            const [firstData, lastData] = await Promise.all([readFileAsDataUrl(new File([first], "first.png", { type: "image/png" })), readFileAsDataUrl(new File([last], "last.png", { type: "image/png" }))]);
-                            const response = await fetch("/local-video-story", { method: "POST", headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" }, body: JSON.stringify({ first: firstData, last: lastData, count, story: continueVideoStory, model: useAgentStore.getState().model }) });
+                            const image = await composeStoryFrame(first, last);
+                            const response = await fetch("/local-video-story", { method: "POST", headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" }, body: JSON.stringify({ image, count, story: continueVideoStory, model: useAgentStore.getState().model }) });
                             const result = await response.json();
                             if (!response.ok) throw new Error(result.error || "分析失败");
                             setContinueVideoAnalysis(result.analysis); setContinueVideoScripts(result.segments); message.success("已生成分段剧本，可检查修改后开始续接。");
-                        } catch (error) { message.error(error instanceof Error ? error.message : "视频分析失败"); } finally { setContinueVideoAnalysisBusy(false); }
-                    }}>用 Codex 分析并编写分段剧本</Button>
-                    <p className="mt-2 text-xs opacity-60">分析使用原视频首帧和尾帧，不能识别中间全部动作或对白。图片会发送给已登录的 Codex 模型。</p>
+                        } catch (error) { message.error(error instanceof Error ? error.message : "视频分析失败"); } finally { window.clearInterval(ticker); setContinueVideoAnalysisSeconds(0); setContinueVideoAnalysisBusy(false); }
+                    }}>{continueVideoAnalysisBusy ? `分析中… ${continueVideoAnalysisSeconds} 秒` : "AI 分析并写剧本（约 1 分钟，可跳过）"}</Button>
+                    <p className="mt-2 text-xs opacity-60">分析只读首帧和尾帧，看不到中间动作或对白，通常 10–30 秒。可以直接跳过：下面的分段剧本能自己写，不写就让模型按尾帧自由续接。</p>
                     {continueVideoAnalysis ? <div className="mt-3"><div className="mb-2">原视频分析</div><Input.TextArea rows={3} readOnly value={continueVideoAnalysis} /></div> : null}
-                    {continueVideoScripts.map((script, index) => <div key={index} className="mt-3"><div className="mb-2">第 {index + 1} 段剧本</div><Input.TextArea rows={3} disabled={continueVideoBusy || continueVideoAnalysisBusy} value={script} onChange={(event) => setContinueVideoScripts((prev) => prev.map((item, i) => i === index ? event.target.value : item))} /></div>)}
+                    {Array.from({ length: Math.max(1, Number(continueVideoCount) || 1) }).map((_, index) => <div key={index} className="mt-3"><div className="mb-2">第 {index + 1} 段剧本（可留空）</div><Input.TextArea rows={3} disabled={continueVideoBusy || continueVideoAnalysisBusy} value={continueVideoScripts[index] || ""} placeholder="留空则按尾帧自由续接" onChange={(event) => { const length = Math.max(1, Number(continueVideoCount) || 1); const next = Array.from({ length }, (_, i) => continueVideoScripts[i] || ""); next[index] = event.target.value; setContinueVideoScripts(next); }} /></div>)}
                     <div className="mb-2 mt-4">衔接要求</div>
                     <Input.TextArea rows={9} disabled={continueVideoBusy} value={continueVideoPrompt} onChange={(event) => setContinueVideoPrompt(event.target.value)} />
                     <Button type="link" disabled={continueVideoBusy} className="px-0" onClick={() => setContinueVideoPrompt(CONTINUE_VIDEO_PROMPT)}>恢复默认提示词</Button>
