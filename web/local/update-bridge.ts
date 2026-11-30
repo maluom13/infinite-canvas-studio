@@ -61,6 +61,7 @@ function note(text: string) {
 // 服务重启后这个模块会重新加载，标记自然清零；再留一个 5 分钟兜底，
 // 万一起进程失败也不至于把按钮永久锁死。
 let applying = false;
+let applyStartedAt = 0;
 
 const REPO = "maluom13/infinite-canvas-studio";
 const VERSION_PATTERN = /^v\d+\.\d+\.\d+$/;
@@ -290,6 +291,38 @@ export function updateBridge(): Plugin {
                 reply(res, 200, { ok: true, started: true, version, state: prefetch.state });
             });
 
+            // 更新跑到哪一步了：前端拿它显示「正在覆盖文件」这类真实进度，
+            // 而不是只让秒数一直跳。日志由 update.ps1 的包装脚本写到 logs/update-run.log。
+            server.middlewares.use("/update/progress", (req, res) => {
+                if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
+                const file = resolve(projectRoot, "logs", "update-run.log");
+                let tail: string[] = [];
+                let idleSeconds = 0;
+                try {
+                    tail = readFileSync(file, "utf8").trim().split(/\r?\n/).slice(-20);
+                    idleSeconds = Math.max(0, Math.round((Date.now() - statSync(file).mtimeMs) / 1000));
+                } catch {
+                    tail = [];
+                }
+                const meaningful = tail
+                    .map((line) => line.replace(/\^C/g, "").replace(/^[\s=*>]+|[\s=*>]+$/g, "").trim())
+                    .filter((line) => line && !/^(reset|start v|exit \d)/.test(line))
+                    .filter((line) => !/^powershell:|^update\.ps1:|^包装脚本|^已启动更新进程/.test(line));
+                const phase = meaningful.length ? meaningful[meaningful.length - 1] : "";
+                const failed = tail.some((line) => /所有下载源都失败|覆盖时有文件失败|更新没能启动|exit [1-9]\d*/.test(line));
+                const done = tail.some((line) => /更新完成：/.test(line));
+                reply(res, 200, {
+                    running: applying,
+                    phase,
+                    failed,
+                    done,
+                    idleSeconds,
+                    seconds: applyStartedAt ? Math.round((Date.now() - applyStartedAt) / 1000) : 0,
+                    logPath: file,
+                    tail,
+                });
+            });
+
             server.middlewares.use("/update/apply", (req, res) => {
                 if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
 
@@ -301,9 +334,11 @@ export function updateBridge(): Plugin {
                     return reply(res, 409, { error: "更新已经在进行中，等它完成就好，不用重复点。" });
                 }
                 applying = true;
+                applyStartedAt = Date.now();
                 // 兜底：更新脚本最坏情况要试 5 个下载源，别在它还在跑的时候放第二次进来
                 setTimeout(() => {
                     applying = false;
+                    applyStartedAt = 0;
                 }, 15 * 60 * 1000).unref?.();
 
                 const requested = new URL(req.url || "/", "http://localhost").searchParams.get("version") || "";
@@ -323,11 +358,11 @@ export function updateBridge(): Plugin {
                     const target = await resolveTargetVersion(requested, localVersion);
                     note(`===== 收到一键更新请求，目标版本 ${target}（请求：${requested || "未指定"}，本地：${localVersion}）=====`);
 
-                    // 预下载还在跑就等它（最多 90 秒）：同一份文件没必要再下一遍。
-                    // 等不到也没关系，脚本自己会走下载流程。
+                    // 预下载还在跑就等它（最多 30 秒）：同一份文件没必要再下一遍。
+                    // 等太久反而让用户以为卡住；等不到就让脚本自己下载，脚本有镜像兜底。
                     if (prefetchTask && prefetch.version === target && prefetch.state === "downloading") {
-                        note("等待预下载完成（最多 90 秒）…");
-                        await Promise.race([prefetchTask, new Promise<void>((wait) => setTimeout(() => wait(), 90000))]);
+                        note("等待预下载完成（最多 30 秒）…");
+                        await Promise.race([prefetchTask, new Promise<void>((wait) => setTimeout(() => wait(), 30000))]);
                     }
                     const cached = prefetch.version === target && prefetch.state === "ready" && existsSync(prefetch.path) ? prefetch.path : "";
                     if (cached) note(`使用已下载的安装包：${cached}`);

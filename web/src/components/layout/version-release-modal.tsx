@@ -39,6 +39,9 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
     const [updateSupported, setUpdateSupported] = useState(false);
     const [updating, setUpdating] = useState(false);
     const [updateSeconds, setUpdateSeconds] = useState(0);
+    const [updatePhase, setUpdatePhase] = useState("");
+    const [updateError, setUpdateError] = useState("");
+    const [updateStalled, setUpdateStalled] = useState(false);
     const [updateFailed, setUpdateFailed] = useState(false);
     const [prefetch, setPrefetch] = useState<{ version?: string; state?: string; bytes?: number; total?: number }>({});
     const timersRef = useRef<number[]>([]);
@@ -91,6 +94,9 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
         setUpdating(true);
         setUpdateFailed(false);
         setUpdateSeconds(0);
+        setUpdatePhase("");
+        setUpdateError("");
+        setUpdateStalled(false);
         const startedAt = Date.now();
 
         try {
@@ -104,11 +110,42 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
         }
 
         const tick = window.setInterval(() => setUpdateSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+        let lastPhase = "";
         // 只有「磁盘上的 VERSION 已经是目标版本」才算更新完成。
         // 以前只探「服务能连上」就刷新，更新还在下载时页面就刷回去了，
         // 用户看到版本没变，只能再点一次——这正是「点了跟没点一样」的来源。
         const probe = window.setInterval(() => {
             void (async () => {
+                // 先看脚本跑到哪一步：让用户看到「正在下载 / 正在覆盖文件」，
+                // 而不是只有一个一直涨的秒数。
+                try {
+                    const progressResponse = await fetch("/update/progress", { cache: "no-store" });
+                    if (progressResponse.ok) {
+                        const progress = (await progressResponse.json()) as {
+                            phase?: string;
+                            failed?: boolean;
+                            idleSeconds?: number;
+                        };
+                        if (progress.phase) {
+                            lastPhase = progress.phase;
+                            setUpdatePhase(progress.phase);
+                        }
+                        // 脚本已经明确报错，不用再等十分钟
+                        if (progress.failed) {
+                            timersRef.current.forEach((id) => window.clearInterval(id));
+                            setUpdating(false);
+                            setUpdateFailed(true);
+                            setUpdateError(progress.phase || "");
+                            return;
+                        }
+                        // 两分钟以上没有任何新日志，基本是卡在下载或等锁
+                        if ((progress.idleSeconds || 0) > 90 && Date.now() - startedAt > 120000) {
+                            setUpdateStalled(true);
+                        }
+                    }
+                } catch {
+                    // 服务正在停/正在起，继续走下面的版本探测
+                }
                 try {
                     const response = await fetch("/update/status", { cache: "no-store" });
                     if (!response.ok) return;
@@ -120,11 +157,12 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                     // 这时刷新页面只会看到旧代码——所以以它为准，不看磁盘上的 version。
                     const running = data.bootVersion || data.version || "";
                     if (latestVersion && running !== latestVersion) {
-                        // 10 分钟还没换完，基本是下载或覆盖失败了，别让按钮一直转
-                        if (Date.now() - startedAt > 600000) {
+                        // 7 分钟还没换完，基本是下载或覆盖失败了，别让按钮一直转
+                        if (Date.now() - startedAt > 420000) {
                             timersRef.current.forEach((id) => window.clearInterval(id));
                             setUpdating(false);
                             setUpdateFailed(true);
+                            setUpdateError(lastPhase || "timeout");
                         }
                         return;
                     }
@@ -225,7 +263,11 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                                             : "bg-green-600 text-white hover:bg-green-700"
                                     }`}
                                 >
-                                    {updating ? t("version.updateRunning", { seconds: updateSeconds }) : t("version.updateOneClick", { version: latestVersion })}
+                                    {updating
+                                        ? updatePhase
+                                            ? t("version.updateRunningPhase", { phase: updatePhase, seconds: updateSeconds })
+                                            : t("version.updateRunning", { seconds: updateSeconds })
+                                        : t("version.updateOneClick", { version: latestVersion })}
                                 </button>
                             ) : (
                                 <a href={downloadUrl} target="_blank" rel="noreferrer" className="text-[11px] font-medium text-green-700 underline underline-offset-2 dark:text-green-400">
@@ -234,7 +276,17 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                             )}
                         </div>
                         <div className="mt-1 text-xs leading-5 text-green-800/90 dark:text-green-300/90">
-                            {updating ? t("version.updateRunningHint") : updateFailed ? t("version.updateStartFailed") : updateSupported ? t("version.updateRunningHint") : t("version.updateSteps")}
+                            {updating
+                                ? updateStalled && updatePhase
+                                    ? t("version.updateStalled", { phase: updatePhase })
+                                    : t("version.updateRunningHint")
+                                : updateFailed
+                                  ? updateError && updateError !== "timeout"
+                                      ? t("version.updateFailedDetail", { error: updateError })
+                                      : t("version.updateStartFailed")
+                                  : updateSupported
+                                    ? t("version.updateRunningHint")
+                                    : t("version.updateSteps")}
                         </div>
                         {updateSupported && !updating && prefetchMine && prefetch.state === "ready" ? (
                             <div className="mt-1 text-xs font-medium text-green-700 dark:text-green-300">{t("version.prefetchReady")}</div>

@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.31',
+    [string]$Version = 'v0.21.32',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -176,14 +176,14 @@ $repo = 'maluom13/infinite-canvas-studio'
 $asset = "lingjing-canvas-update-$Version.zip"
 $releaseUrl = "https://github.com/$repo/releases/download/$Version/$asset"
 # 顺序按实测可用性排：官方优先（计入 Release 统计），镜像兜底。
-# 每个源单独设超时——镜像挂了不该让人白等两分钟。
-# 2026-11-29 实测：ghfast.top 已不通，垫到最后；gh-proxy.com / ghproxy.net 正常。
+# 超时压短：文件只有 5 MB，能通的线路几十秒足够；以前官方 150 秒 + 四个镜像，
+# 最坏要等 7 分钟才报失败，用户看到的就是「一直转圈」。
 $urls = @(
-    @{ Url = $releaseUrl; Timeout = 150 },
-    @{ Url = "https://gh-proxy.com/$releaseUrl"; Timeout = 60 },
-    @{ Url = "https://ghproxy.net/$releaseUrl"; Timeout = 60 },
-    @{ Url = "https://ghfast.top/$releaseUrl"; Timeout = 45 },
-    @{ Url = "https://github.com/$repo/archive/refs/tags/$Version.zip"; Timeout = 120 }
+    @{ Url = $releaseUrl; Timeout = 60 },
+    @{ Url = "https://gh-proxy.com/$releaseUrl"; Timeout = 30 },
+    @{ Url = "https://ghproxy.net/$releaseUrl"; Timeout = 30 },
+    @{ Url = "https://ghfast.top/$releaseUrl"; Timeout = 20 },
+    @{ Url = "https://github.com/$repo/archive/refs/tags/$Version.zip"; Timeout = 90 }
 )
 
 $work = Join-Path $env:TEMP ("canvas-update-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
