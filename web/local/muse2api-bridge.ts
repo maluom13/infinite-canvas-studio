@@ -19,7 +19,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect } from "node:net";
 import { dirname, relative, resolve } from "node:path";
@@ -95,12 +95,13 @@ function readEnv(home: string | null): Record<string, string> {
  * 更不该让他在画布里手填一遍。既然画布能定位到它的安装目录，就直接读。
  */
 function readMuse2apiKey(home: string | null): string {
-    return readEnv(home).MUSE2API_KEY || "";
+    // 先看稳定数据目录：客户重装/覆盖程序目录后，账号和密钥都还在那里
+    return readEnv(museDataHome()).MUSE2API_KEY || readEnv(home).MUSE2API_KEY || "";
 }
 
-/** 端口也按它自己的配置来：改了端口不至于整套失效。 */
+/** 端口也按它自己的配置来：改了端口不至于整套失效。数据目录优先。 */
 function resolveMuse2apiBase(home: string | null): string {
-    const env = readEnv(home);
+    const env = { ...readEnv(home), ...readEnv(museDataHome()) };
     const port = Number(env.MUSE2API_PORT || 18610);
     const host = env.MUSE2API_HOST && !["0.0.0.0", "::"].includes(env.MUSE2API_HOST) ? env.MUSE2API_HOST : "127.0.0.1";
     return Number.isInteger(port) && port > 0 ? `http://${host}:${port}` : DEFAULT_BASE;
@@ -297,7 +298,8 @@ function museEnvInfo() {
         hasSource,
         hasHome: existsSync(resolve(targetHome, "app.py")),
         venvReady: existsSync(resolve(targetHome, "venv", "Scripts", "python.exe")),
-        hasKey: Boolean(readEnv(targetHome).MUSE2API_KEY),
+        hasKey: Boolean(readMuse2apiKey(targetHome)),
+        dataHome: museDataHome(),
         python: knownPython.find((item) => existsSync(item)) || "",
         canSetup: hasSource,
         startableHome,
@@ -318,6 +320,77 @@ function canvasStateDir() {
     const legacy = "D:\\CodexData\\.codex\\infinite-canvas";
     if (existsSync(legacy)) return legacy;
     return resolve(process.env.LOCALAPPDATA || process.env.USERPROFILE || ".", "InfiniteCanvas");
+}
+
+/**
+ * Muse2API 的账号数据（accounts.json / .env / media）放在画布数据目录，
+ * 不再放程序目录。原因：一键更新只覆盖程序文件、客户也可能整目录重装，
+ * 数据放里面就会「每次更新都要重新登录」。
+ */
+function museDataHome() {
+    return resolve(canvasStateDir(), "muse2api");
+}
+
+function fileMtime(file: string) {
+    try {
+        return statSync(file).mtimeMs;
+    } catch {
+        return 0;
+    }
+}
+
+function accountCount(file: string) {
+    try {
+        const data = JSON.parse(readFileSync(file, "utf8")) as unknown;
+        if (Array.isArray(data)) return data.length;
+        const list = (data as { accounts?: unknown[] } | null)?.accounts;
+        return Array.isArray(list) ? list.length : 0;
+    } catch {
+        return 0;
+    }
+}
+
+/**
+ * 把旧位置（程序目录 / 别处安装）的 .env 和 data 搬到稳定目录。
+ * 只在稳定目录缺东西时搬；已有账号数据绝不覆盖。优先搬「真的有账号」的那份。
+ */
+function ensureMuseDataHome(): string {
+    const target = museDataHome();
+    try {
+        mkdirSync(resolve(target, "data"), { recursive: true });
+        const targetEnv = resolve(target, ".env");
+        const targetAccounts = resolve(target, "data", "accounts.json");
+
+        if (!existsSync(targetEnv) || !existsSync(targetAccounts)) {
+            const sources = knownMuse2apiCandidates()
+                .filter((dir) => dir && resolve(dir).toLowerCase() !== resolve(target).toLowerCase())
+                .map((dir) => ({ dir, env: resolve(dir, ".env"), accounts: resolve(dir, "data", "accounts.json") }))
+                .filter((item) => existsSync(item.env) || existsSync(item.accounts))
+                .sort((a, b) => accountCount(b.accounts) - accountCount(a.accounts) || fileMtime(b.accounts) - fileMtime(a.accounts));
+            const source = sources[0];
+            if (source) {
+                if (!existsSync(targetEnv) && existsSync(source.env)) copyFileSync(source.env, targetEnv);
+                if (!existsSync(targetAccounts) && existsSync(source.accounts)) {
+                    cpSync(resolve(source.dir, "data"), resolve(target, "data"), { recursive: true, force: false });
+                }
+            }
+        }
+
+        if (!existsSync(targetEnv)) {
+            const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+            let secret = "";
+            for (let index = 0; index < 32; index += 1) secret += alphabet[Math.floor(Math.random() * alphabet.length)];
+            writeFileSync(targetEnv, `MUSE2API_KEY=m2a_${secret}\r\nMUSE2API_HOST=127.0.0.1\r\nMUSE2API_PORT=18610\r\n`, "utf8");
+        }
+    } catch {
+        // 迁移失败不阻断：退回到读程序目录那份
+    }
+    return target;
+}
+
+/** 读配置时以稳定目录为准，程序目录那份只作兜底。 */
+function readMuseEnv(home: string | null): Record<string, string> {
+    return { ...readEnv(home), ...readEnv(museDataHome()) };
 }
 
 /**
@@ -467,32 +540,37 @@ function copyMuseSource(vendorDir: string, targetHome: string) {
 }
 
 function ensureMuseKey(home: string) {
-    const env = readEnv(home);
-    if (env.MUSE2API_KEY) return env.MUSE2API_KEY;
+    // 密钥跟账号一起放稳定目录：换程序文件、重装都不变
+    const dataHome = ensureMuseDataHome();
+    const existing = readEnv(dataHome).MUSE2API_KEY || readEnv(home).MUSE2API_KEY;
+    if (existing) return existing;
     const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
     let secret = "";
     for (let index = 0; index < 32; index += 1) secret += alphabet[Math.floor(Math.random() * alphabet.length)];
     const key = `m2a_${secret}`;
-    const port = env.MUSE2API_PORT || "18610";
-    writeFileSync(resolve(home, ".env"), `MUSE2API_KEY=${key}\r\nMUSE2API_HOST=127.0.0.1\r\nMUSE2API_PORT=${port}\r\n`, "utf8");
+    writeFileSync(resolve(dataHome, ".env"), `MUSE2API_KEY=${key}\r\nMUSE2API_HOST=127.0.0.1\r\nMUSE2API_PORT=18610\r\n`, "utf8");
     return key;
 }
 
-/** 改端口时只动这一行，密钥和其它配置保持原样。 */
+/** 改端口时只动这一行，密钥和其它配置保持原样。数据目录必写，程序目录有就同步。 */
 function writeMusePort(home: string, port: number) {
-    const file = resolve(home, ".env");
-    let text = "";
-    try {
-        text = readFileSync(file, "utf8");
-    } catch {
-        // 没有就新建
+    const files = [resolve(museDataHome(), ".env")];
+    const legacy = resolve(home, ".env");
+    if (legacy !== files[0] && existsSync(legacy)) files.push(legacy);
+    for (const file of files) {
+        let text = "";
+        try {
+            text = readFileSync(file, "utf8");
+        } catch {
+            // 没有就新建
+        }
+        if (/^\s*MUSE2API_PORT\s*=/m.test(text)) {
+            text = text.replace(/^\s*MUSE2API_PORT\s*=.*$/m, `MUSE2API_PORT=${port}`);
+        } else {
+            text = `${text}${text && !text.endsWith("\n") ? "\r\n" : ""}MUSE2API_PORT=${port}\r\n`;
+        }
+        writeFileSync(file, text, "utf8");
     }
-    if (/^\s*MUSE2API_PORT\s*=/m.test(text)) {
-        text = text.replace(/^\s*MUSE2API_PORT\s*=.*$/m, `MUSE2API_PORT=${port}`);
-    } else {
-        text = `${text}${text && !text.endsWith("\n") ? "\r\n" : ""}MUSE2API_PORT=${port}\r\n`;
-    }
-    writeFileSync(file, text, "utf8");
 }
 
 /** 端口有没有人在听。用来判断 18610 是不是被旧 MuseCanvas 之类的程序占着。 */
@@ -524,15 +602,23 @@ async function findFreePort(preferred: number) {
 
 function ensureMuseLauncher(home: string, port: number) {
     const launcher = resolve(home, "启动 Muse.cmd");
+    const dataHome = ensureMuseDataHome();
     const text = [
         "@echo off",
         "chcp 65001 >nul",
         "cd /d \"%~dp0\"",
+        // 手动启动也读稳定数据目录，别在这里又生出一份空账号
+        `set "MUSE2API_HOME=${dataHome}"`,
         `echo 启动 Muse 服务（端口 ${port}），关掉这个窗口就停止。`,
         `"%~dp0venv\\Scripts\\python.exe" -m uvicorn app:app --host 127.0.0.1 --port ${port}`,
         "pause",
     ].join("\r\n");
     writeFileSync(launcher, text, "utf8");
+    try {
+        writeFileSync(resolve(home, "data-home.txt"), dataHome, "utf8");
+    } catch {
+        // 写不了就只靠环境变量
+    }
 }
 
 async function waitHealth(base: string, attempts: number, intervalMs: number) {
@@ -555,7 +641,8 @@ async function waitHealth(base: string, attempts: number, intervalMs: number) {
  * `muse2api\logs\service.log` 发过来；同时 pid 记成 cmd 的，停止脚本 /T 能连 python 一起收。
  */
 async function startMuseService(home: string): Promise<{ ok: boolean; message: string }> {
-    const env = readEnv(home);
+    const dataHome = ensureMuseDataHome();
+    const env = readMuseEnv(home);
     const configured = Number(env.MUSE2API_PORT || 18610);
     const host = env.MUSE2API_HOST && !["0.0.0.0", "::"].includes(env.MUSE2API_HOST) ? env.MUSE2API_HOST : "127.0.0.1";
     const key = env.MUSE2API_KEY || "";
@@ -605,6 +692,8 @@ async function startMuseService(home: string): Promise<{ ok: boolean; message: s
             "@echo off",
             "chcp 65001 >nul",
             `cd /d "${home}"`,
+            // 账号数据固定指向画布数据目录，覆盖程序文件不会丢登录态
+            `set "MUSE2API_HOME=${dataHome}"`,
             `"${python}" -m uvicorn app:app --host ${host} --port ${port} >> "${logFile}" 2>&1`,
         ].join("\r\n"),
         "utf8",

@@ -118,7 +118,52 @@ function Test-Endpoint($url) {
 # 关掉它的开机自启，不卸载、不删它的目录和账号数据。想保留旧版：加 -KeepLegacyMuse
 # ---------------------------------------------------------------------------
 $museHome = Join-Path $root 'muse2api'
-$museEnvFile = Join-Path $museHome '.env'
+# 账号数据（accounts.json / .env / media）放画布数据目录，不放程序目录：
+# 一键更新只覆盖程序文件，客户整目录重装也不该把 Muse 登录态冲掉。
+$museDataHome = Join-Path $state 'muse2api'
+$museDataEnv = Join-Path $museDataHome '.env'
+$museDataAccounts = Join-Path $museDataHome 'data\accounts.json'
+if (-not (Test-Path -LiteralPath $museDataHome)) { New-Item -ItemType Directory -Path $museDataHome -Force | Out-Null }
+
+function Test-MuseAccounts([string]$file) {
+    try {
+        if (-not (Test-Path -LiteralPath $file)) { return $false }
+        $data = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($data -is [array]) { return $data.Count -gt 0 }
+        return @($data.accounts).Count -gt 0
+    } catch { return $false }
+}
+
+if (-not (Test-Path -LiteralPath $museDataEnv) -or -not (Test-Path -LiteralPath $museDataAccounts)) {
+    $sources = @(
+        $museHome,
+        (Join-Path (Split-Path -Parent $root) 'muse2api'),
+        'D:\CodexOutputs\muse2api',
+        'D:\muse2api'
+    ) | Where-Object { $_ } | Select-Object -Unique
+    # 优先搬「真的有账号」的那份，其次任何有 .env / data 的
+    $chosen = $sources | Where-Object { Test-MuseAccounts (Join-Path $_ 'data\accounts.json') } | Select-Object -First 1
+    if (-not $chosen) {
+        $chosen = $sources | Where-Object { (Test-Path (Join-Path $_ '.env')) -or (Test-Path (Join-Path $_ 'data\accounts.json')) } | Select-Object -First 1
+    }
+    if ($chosen) {
+        if (-not (Test-Path -LiteralPath $museDataEnv) -and (Test-Path (Join-Path $chosen '.env'))) {
+            Copy-Item -LiteralPath (Join-Path $chosen '.env') -Destination $museDataEnv -Force
+        }
+        if (-not (Test-Path -LiteralPath $museDataAccounts) -and (Test-Path (Join-Path $chosen 'data'))) {
+            Copy-Item -LiteralPath (Join-Path $chosen 'data') -Destination (Join-Path $museDataHome 'data') -Recurse -Force
+        }
+    }
+}
+if (-not (Test-Path -LiteralPath $museDataEnv)) {
+    $alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+    $secret = -join (1..32 | ForEach-Object { $alphabet[(Get-Random -Maximum $alphabet.Length)] })
+    [System.IO.File]::WriteAllLines($museDataEnv, @("MUSE2API_KEY=m2a_$secret", 'MUSE2API_HOST=127.0.0.1', 'MUSE2API_PORT=18610'), (New-Object System.Text.UTF8Encoding($false)))
+}
+$env:MUSE2API_HOME = $museDataHome
+$museEnvFile = $museDataEnv
+# 「启动 Muse.cmd」等手动入口读这个文件，确保它们也用同一份账号数据
+try { [System.IO.File]::WriteAllText((Join-Path $museHome 'data-home.txt'), $museDataHome, (New-Object System.Text.UTF8Encoding($false))) } catch { }
 $legacyMarker = Join-Path $state 'logs\legacy-muse-isolated.txt'
 
 function Test-LegacyMuseProcess([int]$ProcId) {
@@ -256,7 +301,7 @@ if (-not (Test-Path -LiteralPath $musePy) -and (Test-Path -LiteralPath $museVend
     if (-not $setupRunning) {
         try {
             $setupProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
-                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$museSetupScript`"", '-Destination', "`"$root`"", '-Quiet'
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$museSetupScript`"", '-Destination', "`"$root`"", '-DataHome', "`"$museDataHome`"", '-Quiet'
             ) -WindowStyle Hidden -PassThru
             $setupProc.Id | Set-Content (Join-Path $state 'logs\muse-setup.lock')
             Write-Host '   正在后台准备 Muse 通道（首次约 1–2 分钟）。画布能先用豆包出图；准备好后到 Muse 面板点「重新检测」。' -ForegroundColor Gray

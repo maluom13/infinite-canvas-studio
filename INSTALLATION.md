@@ -375,7 +375,9 @@ https://github.com/maluom13/infinite-canvas-studio/releases
 2. 登录后账号出现在面板里，状态、有效期、额度都能看到
 3. 画布自动建好渠道，模型下拉里直接有 `muse-image` / `muse-video`
 
-密钥由画布本地服务从 `muse2api\.env` 读取，**不需要手填**。要手动重启服务：到 `程序目录\muse2api` 双击「启动 Muse.cmd」。更新程序不会覆盖已有的 `muse2api` 目录，账号会话与数据都保留。
+密钥由画布本地服务从 `muse2api\.env` 读取，**不需要手填**。要手动重启服务：到 `程序目录\muse2api` 双击「启动 Muse.cmd」。
+
+**账号数据放在数据目录，不在程序目录**：`<数据目录>\muse2api`（本机是 `D:\CodexData\.codex\infinite-canvas\muse2api`，新机器在 `%LOCALAPPDATA%\InfiniteCanvas\muse2api`）。所以覆盖程序文件、整目录重装、换安装盘都不会把 Muse 登录态弄丢。旧位置（`程序目录\muse2api` 或别处安装）里的 `.env` 和 `data` 会在第一次启动时自动复制过来，已有数据不会被覆盖。
 
 **从老版本升级上来（v0.21.27 及更早）**：老安装包带的是闭源 MuseCanvas，升级后它可能还在跑、还占着 18610，新版通道就起不来。v0.21.28 起，升级后第一次启动会自动处理：
 

@@ -506,7 +506,12 @@ if (Test-Path -LiteralPath $musePython) {
             # 不带 /MIR：更新时不能删掉客户的 data 目录
             & robocopy.exe $museVendor $museHome /E /NFL /NDL /NJH /NJS /NP /XF .env | Out-Null
 
-            $museEnvFile = Join-Path $museHome '.env'
+            # 账号数据放画布数据目录：以后覆盖程序文件、整目录重装都不会把登录态冲掉
+            $museDataHome = Join-Path $effectiveData 'muse2api'
+            if (-not (Test-Path -LiteralPath (Join-Path $museDataHome 'data'))) {
+                New-Item -ItemType Directory -Path (Join-Path $museDataHome 'data') -Force | Out-Null
+            }
+            $museEnvFile = Join-Path $museDataHome '.env'
             if (-not (Test-Path -LiteralPath $museEnvFile)) {
                 $alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
                 $secret = -join (1..32 | ForEach-Object { $alphabet[(Get-Random -Maximum $alphabet.Length)] })
@@ -540,18 +545,21 @@ if (Test-Path -LiteralPath $musePython) {
                 }
             }
 
-            # 给客户一个能自己重启的入口：画布起不来时也能单独把服务拉起来
+            # 给客户一个能自己重启的入口：画布起不来时也能单独把服务拉起来。
+            # 必须指向稳定数据目录，否则手动启动会生成一份空账号，看起来就是「又要重新登录」。
             $museLauncher = Join-Path $museHome '启动 Muse.cmd'
-            if ((Test-Path -LiteralPath $musePython) -and (-not (Test-Path -LiteralPath $museLauncher))) {
+            if (Test-Path -LiteralPath $musePython) {
                 $launcherText = @(
                     '@echo off',
                     'chcp 65001 >nul',
                     'cd /d "%~dp0"',
+                    "set `"MUSE2API_HOME=$museDataHome`"",
                     'echo 启动 Muse 服务（端口 18610），关掉这个窗口就停止。',
                     '"%~dp0venv\Scripts\python.exe" -m uvicorn app:app --host 127.0.0.1 --port 18610',
                     'pause'
                 ) -join "`r`n"
                 [System.IO.File]::WriteAllText($museLauncher, $launcherText, (New-Object System.Text.UTF8Encoding($false)))
+                try { [System.IO.File]::WriteAllText((Join-Path $museHome 'data-home.txt'), $museDataHome, (New-Object System.Text.UTF8Encoding($false))) } catch { }
             }
         }
     }
