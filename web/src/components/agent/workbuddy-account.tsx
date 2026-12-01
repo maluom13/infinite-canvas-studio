@@ -49,9 +49,17 @@ export function WorkbuddyAccount({ url, token }: { url: string; token: string })
         void refresh();
     }, [refresh]);
 
+    const [loggingIn, setLoggingIn] = useState(false);
     const openLoginPage = async () => {
+        // 连点会重复启动登录流程，几个流程互相抢 state，最后一个反而拿不到地址。
+        if (loggingIn) return;
+        setLoggingIn(true);
         try {
-            const body = (await request("/agent/workbuddy/login", { method: "POST", body: "{}" })) as unknown as { url?: string };
+            const body = (await request("/agent/workbuddy/login", { method: "POST", body: "{}" })) as unknown as { url?: string; openedLocally?: boolean; hint?: string };
+            if (!body?.url && body?.openedLocally) {
+                message.info({ content: body.hint || "已打开 WorkBuddy 本地登录页，完成登录后回来点「验证登录」。", duration: 15 });
+                return;
+            }
             // 没有地址时不能说「已打开」，否则用户对着一个没开的页面等扫码
             if (!body?.url) {
                 message.warning("这次没拿到登录地址。请打开 WorkBuddy 客户端本体登录一次，回来点「验证登录」。");
@@ -64,6 +72,8 @@ export function WorkbuddyAccount({ url, token }: { url: string; token: string })
                 content: error instanceof Error ? error.message : "无法打开 WorkBuddy 登录页",
                 duration: 12,
             });
+        } finally {
+            setLoggingIn(false);
         }
     };
 
@@ -93,7 +103,7 @@ export function WorkbuddyAccount({ url, token }: { url: string; token: string })
             {status?.error ? <div className="mt-2 text-xs text-red-500">{status.error}</div> : null}
             <div className="mt-3 flex flex-wrap gap-2">
                 {status?.installed ? (
-                    <Button type={status.loggedIn ? "default" : "primary"} size="small" onClick={() => void login()}>
+                    <Button type={status.loggedIn ? "default" : "primary"} size="small" loading={loggingIn} onClick={() => void login()}>
                         {status.loggedIn ? "切换账号" : "登录 WorkBuddy"}
                     </Button>
                 ) : null}

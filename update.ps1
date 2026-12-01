@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.44',
+    [string]$Version = 'v0.21.45',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -374,6 +374,39 @@ if ($after -eq $Version) {
     Write-Ok "程序目录的 VERSION 已是 $after"
 } else {
     Write-Warn2 "程序目录的 VERSION 是 $after，与目标 $Version 不一致"
+}
+
+# ---------------------------------------------------------------------------
+# 5.1 重建 canvas-agent
+# 更新包只带源码，不带 dist（构建产物不入库）。以前更新完只覆盖源码、不重建，
+# 于是 canvas-agent 的修复永远到不了客户机器上——只有前端（web/local 插件）会生效。
+# 这里用客户机自己的 Node 跑 tsc，不依赖 npm 是否在 PATH 里。
+# ---------------------------------------------------------------------------
+Write-Step '重建本地 Agent'
+
+$agentRoot = Join-Path $Destination 'canvas-agent'
+$agentDist = Join-Path $agentRoot 'dist\index.js'
+$agentTsc = Join-Path $agentRoot 'node_modules\typescript\bin\tsc'
+$nodeExe = ''
+$configFile = Join-Path $Destination 'canvas.config.json'
+if (Test-Path -LiteralPath $configFile) {
+    try { $nodeExe = [string](Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json).nodePath } catch { $nodeExe = '' }
+}
+if (-not $nodeExe -or -not (Test-Path -LiteralPath $nodeExe)) {
+    $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($nodeCmd) { $nodeExe = $nodeCmd.Source }
+}
+if (-not (Test-Path -LiteralPath $agentTsc)) {
+    Write-Warn2 '缺少 canvas-agent 的编译依赖（node_modules），跳过重建；Agent 异常时请在该目录执行 npm install 后重试'
+} elseif (-not $nodeExe) {
+    Write-Warn2 '没有找到 Node，跳过 Agent 重建；Agent 可能仍是旧逻辑'
+} else {
+    Push-Location $agentRoot
+    try {
+        & $nodeExe $agentTsc -p tsconfig.json 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $agentDist)) { Write-Ok 'Agent 已按新源码重建' }
+        else { Write-Warn2 "Agent 重建失败（tsc 退出码 $LASTEXITCODE），启动后可能仍是旧逻辑" }
+    } finally { Pop-Location }
 }
 
 # ---------------------------------------------------------------------------

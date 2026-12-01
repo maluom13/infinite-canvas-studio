@@ -478,8 +478,8 @@ export function startHttpServer() {
     }));
     app.post("/agent/workbuddy/login", route(async (_req, res) => {
         try {
-            const url = await openCodebuddyLogin();
-            res.json({ ok: true, url });
+            const result = await openCodebuddyLogin();
+            res.json({ ok: true, ...result });
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             logger.warn("Failed to open WorkBuddy login page", { error: message });

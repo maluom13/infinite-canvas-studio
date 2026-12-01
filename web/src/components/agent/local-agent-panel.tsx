@@ -645,7 +645,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const openWorkbuddyLogin = useCallback(async () => {
         setWorkbuddyLoginBusy(true);
         try {
-            const data = await fetchAgentJson<{ url?: string }>(endpoint, token, "/agent/workbuddy/login", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+            const data = await fetchAgentJson<{ url?: string; openedLocally?: boolean; hint?: string }>(endpoint, token, "/agent/workbuddy/login", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+            // 服务端兜底时已经自己拉起本地登录页，这里不能再报「拿不到地址」
+            if (!data.url && data.openedLocally) {
+                message.info({ content: data.hint || "已打开 WorkBuddy 本地登录页，完成登录后回来点「验证登录」。", duration: 15 });
+                void loadWorkbuddyStatus();
+                return;
+            }
             if (!data.url) throw new Error(String(i18n.t("agent.panel.workbuddyLoginFailed")));
             // 服务端只返回地址、不再自行拉起浏览器，这里保证全程只打开一个登录标签页
             window.open(data.url, "_blank", "noopener,noreferrer");

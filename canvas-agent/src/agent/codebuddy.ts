@@ -216,8 +216,45 @@ export function interruptCodebuddyTurn() {
     return true;
 }
 
-/** 打开 WorkBuddy 官方登录页（浏览器扫码），返回登录地址。 */
-export async function openCodebuddyLogin() {
+/** 用系统默认浏览器打开链接；失败返回 false，不抛错。 */
+function openExternalBrowser(url: string) {
+    try {
+        const child = process.platform === "win32"
+            ? spawn("cmd.exe", ["/c", "start", "", url], { windowsHide: true, detached: true, stdio: "ignore" })
+            : spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { detached: true, stdio: "ignore" });
+        child.on("error", () => undefined);
+        child.unref();
+        return true;
+    } catch (error) {
+        logger.warn("Failed to open WorkBuddy login page", { error: errorMessage(error) });
+        return false;
+    }
+}
+
+export type WorkbuddyLoginResult = { url?: string; openedLocally?: boolean; hint?: string };
+
+/** 账号登录接口从 2.176 起才有；更旧的 CLI 只能退到它自带的本地页面登录。 */
+const ACCOUNT_LOGIN_MIN_VERSION = "2.176.0";
+
+function compareVersion(left: string, right: string) {
+    const parse = (value: string) => value.split(/[.\-+]/).map((part) => Number.parseInt(part, 10)).filter((part) => Number.isFinite(part));
+    const a = parse(left), b = parse(right);
+    for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+        const diff = (a[index] || 0) - (b[index] || 0);
+        if (diff) return diff > 0 ? 1 : -1;
+    }
+    return 0;
+}
+
+/**
+ * 打开 WorkBuddy 官方登录页（浏览器扫码）。
+ *
+ * 只认 `/api/v1/auth/account/login`：这是「账号登录」，会返回 authUrl。
+ * `/api/v1/auth/login` 是本地服务的「访问密码」登录（body 必须是 password），
+ * 拿它当账号登录永远返回 400 login.error.required —— 新设备上就是这么误报的，
+ * 还会把真正的失败原因盖掉。所以不再碰它。
+ */
+export async function openCodebuddyLogin(): Promise<WorkbuddyLoginResult> {
     const runtime = resolveCodebuddyRuntime();
     if (!runtime) throw new Error("未找到 WorkBuddy 内置的 CodeBuddy CLI，请确认 WorkBuddy 已安装并至少启动过一次。");
     const bridge = await ensureServeBridge(runtime);
@@ -225,28 +262,54 @@ export async function openCodebuddyLogin() {
         throw new Error("本地 CodeBuddy 服务没给会话凭据，登录走不下去。请先打开 WorkBuddy 客户端本体登录一次，回来点「验证登录」。");
     }
 
-    // 不同 CLI 版本下发的接口与字段名不完全一样，逐个试；全失败时把真实返回带出来，
-    // 不要只说一句「没有返回登录地址」——用户和我们都无从判断卡在哪。
-    const attempts = ["/api/v1/auth/account/login", "/api/v1/auth/login"];
-    let detail = "";
-    for (const path of attempts) {
+    const method = (process.env.CANVAS_WORKBUDDY_LOGIN_METHOD || "internal").trim();
+    const problems: string[] = [];
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
-            const { status, payload } = await bridgeJsonRaw(bridge, path, { method: "POST", body: "{}" });
+            // 第一次带 method（新版接口要求），第二次传空 body（更旧的版本只认 {}）。
+            // 新设备第一次调用时 authManager 可能还在初始化，getLoginUrl 返回空；隔一会儿再要一次通常就有。
+            const { status, payload } = await bridgeJsonRaw(bridge, "/api/v1/auth/account/login", {
+                method: "POST",
+                body: attempt === 1 ? JSON.stringify({ method }) : "{}",
+                signal: AbortSignal.timeout(20000),
+            });
             const data = (payload?.data || {}) as Record<string, unknown>;
             const url = String(data.authUrl || data.auth_url || data.url || data.loginUrl || payload?.authUrl || payload?.url || "").trim();
             if (url) {
-                // 只返回登录地址，由前端打开唯一一个标签页，避免服务端和前端各弹一个浏览器窗口
-                logger.info("Generated WorkBuddy login URL", { url: url.split("?")[0], path });
-                return url;
+                // 由前端打开唯一一个标签页，避免服务端和前端各弹一个浏览器窗口
+                logger.info("Generated WorkBuddy login URL", { url: url.split("?")[0], attempt });
+                return { url };
             }
-            const hint = (payload?.error as { message?: string } | undefined)?.message || "";
-            detail = `${path} → HTTP ${status} ${JSON.stringify(payload).slice(0, 160)}${hint ? `（${hint}）` : ""}`;
+            const rawError = payload?.error;
+            const loginError = String(
+                data.loginError
+                || (rawError && typeof rawError === "object" ? (rawError as { message?: string }).message || "" : rawError)
+                || "",
+            ).trim();
+            problems.push(`${attempt} 次 → HTTP ${status}${loginError ? `，${loginError}` : ""}`);
+            // 404 说明这个版本的 CLI 根本没有账号登录接口，重试也是 404，直接走兜底。
+            if (status === 404) break;
         } catch (error) {
-            detail = `${path} 请求失败：${errorMessage(error)}`;
+            problems.push(`${attempt} 次请求失败：${errorMessage(error)}`);
         }
+        if (attempt === 1) await new Promise((resolve) => setTimeout(resolve, 800));
     }
 
-    throw new Error(`本机 CodeBuddy 没给出登录地址（${detail}）。先在 WorkBuddy 客户端本体里登录一次，回来点「验证登录」；仍然不行就把括号里这句发给我。`);
+    // 接口给不出地址时的兜底：打开 CodeBuddy 自带的本地页面，那里有它自己的登录入口。
+    // 访问密码只在服务端使用，不返回给浏览器页面。
+    const localUrl = `http://127.0.0.1:${bridge.port}/?password=${encodeURIComponent(bridge.password)}`;
+    if (openExternalBrowser(localUrl)) {
+        const version = runtimeVersion(runtime);
+        const outdated = Boolean(version) && compareVersion(version, ACCOUNT_LOGIN_MIN_VERSION) < 0;
+        logger.info("Opened CodeBuddy local login page as fallback", { port: bridge.port, version, outdated });
+        return {
+            openedLocally: true,
+            hint: outdated
+                ? `已打开 WorkBuddy 本地登录页。当前 CodeBuddy CLI 是 ${version}，比支持扫码登录的版本（${ACCOUNT_LOGIN_MIN_VERSION}+）旧，建议先在 WorkBuddy 客户端里检查更新，再点「登录 WorkBuddy」。`
+                : "已打开 WorkBuddy 本地登录页，完成登录后回来点「验证登录」。",
+        };
+    }
+    throw new Error(`没能拿到 WorkBuddy 登录地址（${problems.join("；")}）。请在 WorkBuddy 客户端本体里登录一次，回来点「验证登录」。`);
 }
 
 /** 执行一次对话并把 CLI 的 stream-json 输出转换为画布事件。 */
@@ -565,7 +628,7 @@ function buildEnv() {
     return env;
 }
 
-type ServeBridge = { port: number; cookie: string; child: ChildProcess };
+type ServeBridge = { port: number; cookie: string; password: string; child: ChildProcess };
 let serveBridge: Promise<ServeBridge> | null = null;
 
 /** 懒启动 CodeBuddy 的本地 HTTP 服务：官方登录页由它下发。 */
@@ -598,7 +661,7 @@ async function startServeBridge(runtime: CodebuddyRuntime): Promise<ServeBridge>
         });
         process.once("exit", () => killQuietly(child));
         logger.info("CodeBuddy serve bridge ready", { port });
-        return { port, cookie, child };
+        return { port, cookie, password, child };
     }
     throw new Error("无法启动 CodeBuddy 本地服务，请稍后重试。");
 }
