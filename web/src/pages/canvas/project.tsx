@@ -46,6 +46,7 @@ import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { organizeLayout } from "@/lib/canvas/organize-layout";
+import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
@@ -136,16 +137,10 @@ async function composeStoryFrame(first: Blob, last: Blob, edge = 640) {
     tail.close?.();
     return canvas.toDataURL("image/jpeg", 0.85);
 }
-
-const REMAKE_VIDEO_PROMPT = `逐镜头精准复刻参考视频的这一段，输出与原片同构的实拍级画面。
-【主体】保持人物实际可见的外观、发型、服装、配饰和道具一致，不更换人物、不改服装。原片人脸打码、模糊、戴头套或面罩时，保留相同遮挡，不要求展示或还原被遮挡的五官。
-【表演】动作轨迹、姿态、走位方向、手势、表情与视线变化逐帧对齐原片，动作的开始和结束时间点一致。
-【镜头】机位高度与角度、景别、构图、焦段感，运镜方式（推、拉、摇、移、跟、固定）及其速度和方向与原片一致；本段内不新增剪辑点或转场。
-【环境】场景布局、背景元素、前景遮挡、天气与时间段与原片一致。
-【光影质感】光源方向、明暗反差、色温色调、饱和度、景深虚化与画面质感与原片一致，保持真实摄影质感。
-【节奏】动作速度与整体节奏和这一段原片一致，时长与本段相同，首尾画面与原片对应。
-【禁止】不添加原片没有的人物、物品、文字、字幕、水印、特效或情节；画面不出现黑边、拉伸或变形。
-【对白】原片里如有台词、对白或旁白，内容照原片说，统一用标准普通话：发音自然清楚，不带任何地方口音或方言腔调，语气和情绪跟原片一致，也不要播音腔。`;
+/** 隐私模式下 localStorage 可能直接抛错，读不到就按「没存过」处理。 */
+function readRemakePromptStorage() {
+    try { return localStorage.getItem(REMAKE_PROMPT_STORAGE_KEY); } catch { return null; }
+}
 
 type CanvasClipboard = {
     nodes: CanvasNodeData[];
@@ -342,7 +337,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [continueVideoScripts, setContinueVideoScripts] = useState<string[]>([]);
     const continueVideoStopRef = useRef(false);
     const [remakeVideoNode, setRemakeVideoNode] = useState<CanvasNodeData | null>(null);
-    const [remakeVideoPrompt, setRemakeVideoPrompt] = useState(() => localStorage.getItem("canvas-remake-video-prompt") ?? REMAKE_VIDEO_PROMPT);
+    // 模板改版后，没改过提示词的老用户直接用新版六段式；自己写过的原样保留。
+    const [remakeVideoPrompt, setRemakeVideoPrompt] = useState(() => resolveRemakePrompt(readRemakePromptStorage()).prompt);
+    const [remakePromptOutdated, setRemakePromptOutdated] = useState(() => resolveRemakePrompt(readRemakePromptStorage()).outdated);
     const [remakeVideoBusy, setRemakeVideoBusy] = useState(false);
     const [remakeVideoVisible, setRemakeVideoVisible] = useState(false);
     const [remakeVideoModel, setRemakeVideoModel] = useState(() => localStorage.getItem("canvas-remake-video-model") || "");
@@ -3769,7 +3766,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             const response = await fetch(`/local-remake/jobs/${id}/source`, { method: "PUT", headers: { "X-Canvas-Local": "1", "Content-Type": "application/octet-stream" }, body: await source.blob() });
                             if (!response.ok) { const data = await response.json(); throw new Error(data.error || "原视频上传失败"); }
                         }
-                        try { localStorage.setItem("canvas-remake-video-prompt", remakeVideoPrompt); localStorage.setItem("canvas-remake-video-model", model); localStorage.setItem("canvas-remake-video-ratio", remakeVideoRatio); } catch { message.warning("任务已提交，但提示词设置未能保存。"); }
+                        try { localStorage.setItem(REMAKE_PROMPT_STORAGE_KEY, remakeVideoPrompt); localStorage.setItem("canvas-remake-video-model", model); localStorage.setItem("canvas-remake-video-ratio", remakeVideoRatio); } catch { message.warning("任务已提交，但提示词设置未能保存。"); }
                         remakeUploadId.current = null;
                         setRemakeVideoVisible(false); setRemakeVideoNode(null); setTasksOpen(true);
                         message.success("已交给后台，可以关闭或刷新画布；请保持电脑和 Muse 服务运行。");
@@ -3779,7 +3776,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     <p className="mb-3 text-sm opacity-70">每段切分为 10 秒，最后一段保留实际时长；上传完成后在后台逐段生成，失败后暂停并保留结果。可以关闭或刷新画布，重新打开后自动同步。生成会消耗 Muse 额度。</p>
                     <p className="mb-3 text-xs opacity-70">每段先由已登录的 Codex 查看首、中、尾帧，识别头套、面罩、打码等遮挡，自动补充专用提示词。采样画面会发送给 Codex；采样不能覆盖所有瞬间。分析失败会暂停，不直接提交 Muse。</p>
                     <Input.TextArea rows={10} disabled={remakeVideoBusy} value={remakeVideoPrompt} onChange={(event) => setRemakeVideoPrompt(event.target.value)} />
-                    <Button type="link" disabled={remakeVideoBusy} className="px-0" onClick={() => setRemakeVideoPrompt(REMAKE_VIDEO_PROMPT)}>恢复默认提示词</Button>
+                    <div className="flex flex-wrap items-center gap-3">
+                        <Button type="link" disabled={remakeVideoBusy} className="px-0" onClick={() => { setRemakeVideoPrompt(REMAKE_VIDEO_PROMPT); setRemakePromptOutdated(false); }}>恢复默认提示词</Button>
+                        {remakePromptOutdated ? <span className="text-xs opacity-60">提示词模板已更新为六段式（节拍 / 人物 / 镜头 / 声音），点左边可用新版</span> : null}
+                    </div>
+                    <p className="mb-2 text-xs opacity-60">人物外观与服装描述请全片保持一致、不要逐段改写：同一段描述原样复用，是跨段不换脸最有效的一条。</p>
                     <div className="mb-2">生成模型</div>
                     <div style={remakeVideoBusy ? { pointerEvents: "none", opacity: 0.6 } : undefined}><ModelPicker config={effectiveConfig} value={remakeVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model} onChange={setRemakeVideoModel} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth /></div>
                     <div className="mb-2 mt-3">输出比例</div>

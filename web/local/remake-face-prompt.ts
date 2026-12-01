@@ -15,6 +15,21 @@ export function parseFaceAnalysis(value: unknown): FaceAnalysis {
     if (!data || typeof data.summary !== "string" || !Array.isArray(data.subjects) || data.subjects.some((s) => !s || typeof s.subject !== "string" || !s.subject.trim() || typeof s.detail !== "string" || !faceKinds.includes(s.kind))) throw new Error("人脸遮挡分析结果无效，未提交视频生成。");
     return data;
 }
-export function buildRemakePrompt(base: string, analysis: FaceAnalysis) {
-    return `${base.trim()}\n\n【本段人脸可见性与遮挡约束】\n以下约束优先于上文要求完整展示五官、表情或禁止特效的通用描述：原片已有的头套、面罩、打码和模糊均属于必须保留的原始画面。只能复刻可见区域，不需要展示被遮挡的人脸，不还原、猜测或生成遮挡下的五官。\n采样观察（仅首、中、尾帧，不代表逐帧分析）：${analysis.summary}\n${analysis.subjects.map((s) => `人物定位：${s.subject}\n可见情况：${s.detail}\n复刻要求：${instructions[s.kind]}`).join("\n")}\n同段多人分别遵循各自遮挡状态，不能把某个人的遮挡套到其他人身上。采样之间的变化以参考视频为准；不凭空新增遮挡或露脸镜头。`;
+export type RemakeSegmentContext = { index: number; total: number; start: number; end: number; lookSummary?: string };
+/**
+ * 分段上下文照 masonmosen/muse-video-prompt-skill（MIT）的纪律加：
+ * 每段先声明「第几段 / 原片哪几秒」，再要求人物描述全片逐字复用。
+ * 逐字复用是防变脸最有效的一条，改写描述是跨段换脸的第一诱因。
+ */
+export function buildRemakePrompt(base: string, analysis: FaceAnalysis, context?: RemakeSegmentContext) {
+    const blocks = [base.trim()];
+    if (context) {
+        const seconds = Math.max(0, context.end - context.start);
+        blocks.push(`【本段定位】全片共 ${context.total} 段，本段是第 ${context.index + 1} 段，对应原片 ${context.start.toFixed(1)}–${context.end.toFixed(1)} 秒（约 ${Math.round(seconds)} 秒）。延续同一人物、同一场景、同一光线与质感；人物外观与服装描述全片逐字复用，不改写、不增删形容词。`);
+        // 基准外观与本段采样完全相同时不重复堆一遍，省 token 也避免模型以为有两套描述。
+        const look = context.lookSummary?.trim();
+        if (context.index > 0 && look && look !== analysis.summary.trim()) blocks.push(`【全片基准外观（逐字复用，勿改写）】${look}`);
+    }
+    blocks.push(`【本段人脸可见性与遮挡约束】\n以下约束优先于上文要求完整展示五官、表情或禁止特效的通用描述：原片已有的头套、面罩、打码和模糊均属于必须保留的原始画面。只能复刻可见区域，不需要展示被遮挡的人脸，不还原、猜测或生成遮挡下的五官。\n采样观察（仅首、中、尾帧，不代表逐帧分析）：${analysis.summary}\n${analysis.subjects.map((s) => `人物定位：${s.subject}\n可见情况：${s.detail}\n复刻要求：${instructions[s.kind]}`).join("\n")}\n同段多人分别遵循各自遮挡状态，不能把某个人的遮挡套到其他人身上。采样之间的变化以参考视频为准；不凭空新增遮挡或露脸镜头。`);
+    return blocks.join("\n\n");
 }

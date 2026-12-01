@@ -65,7 +65,11 @@ export async function runJob(dir: string, deps: WorkerDependencies) {
                 await saveJob(dir, job);
                 if (!segment.faceAnalysis) {
                     segment.faceAnalysis = await deps.analyze(job, index, dir);
-                    segment.generationPrompt = buildRemakePrompt(job.prompt, segment.faceAnalysis);
+                    // 首段的观察作为全片「基准外观」，后续段逐字复用，减少跨段换脸。
+                    segment.generationPrompt = buildRemakePrompt(job.prompt, segment.faceAnalysis, {
+                        index, total: job.segments.length, start: segment.start, end: segment.end,
+                        lookSummary: job.segments[0].faceAnalysis?.summary,
+                    });
                     await saveJob(dir, job);
                 }
                 if (existsSync(path.join(dir, "pause"))) { job.state = "paused"; await saveJob(dir, job); return; }
