@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { pipeline } from "node:stream/promises";
 import type { Plugin } from "vite";
 import { jobRoot, isWorkerAlive, saveJob, validId } from "./remake-worker";
+import { buildFrames } from "./remake-frames";
 import type { RemakeJob } from "./remake-types";
 
 /** 按当前文件位置解析同目录的 worker 与 tsx loader，换机器不用改路径。 */
@@ -66,6 +67,18 @@ export function remakeBridge(): Plugin {
                     // Store only explicit options. Never persist browser API keys or arbitrary URLs.
                     const job: RemakeJob = { id: input.id, projectId: input.projectId, sourceId: input.sourceId, prompt: input.prompt, model: input.model, modelOption: input.modelOption, ratio: input.ratio, resolution: input.resolution, size: input.size, generateAudio: input.generateAudio === true, watermark: input.watermark === true, x: input.x, y: input.y, width: input.width, height: input.height, state: "uploading", segments: [], createdAt: new Date().toISOString(), analysisModel: typeof input.analysisModel === "string" ? input.analysisModel : undefined };
                     await saveJob(dir, job); return json(201, job);
+                }
+                // 抽帧验片：按需生成并缓存到 <任务目录>/frames，老任务也能用。
+                const framesMatch = /^\/local-remake\/jobs\/([a-zA-Z0-9_-]+)\/frames$/.exec(url.pathname);
+                if (framesMatch && req.method === "GET") {
+                    const id = framesMatch[1];
+                    if (!validId(id)) return json(400, { error: "任务编号无效" });
+                    const dir = path.join(jobRoot, id), job = await load(id);
+                    const segmentIndex = Number(url.searchParams.get("seg") ?? "0");
+                    if (!Number.isSafeInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= job.segments.length) return json(400, { error: "段号无效" });
+                    const segment = job.segments[segmentIndex];
+                    const payload = await buildFrames(dir, segmentIndex);
+                    return json(200, { ...payload, start: segment.start, end: segment.end, state: segment.state, ratio: job.ratio });
                 }
                 const match = /^\/local-remake\/jobs\/([a-zA-Z0-9_-]+)\/(source|pause|resume|retry|asset\/((?:scene-\d+\.(?:mp4|jpg))|(?:result-\d+\.mp4)))$/.exec(url.pathname);
                 if (!match) return json(404, { error: "任务接口不存在" });

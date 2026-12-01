@@ -29,6 +29,8 @@ import { App, Button, Input, Modal, Select } from "antd";
 import { ModelPicker } from "@/components/model-picker";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { ActiveConnectionPath, ConnectionPath } from "@/components/canvas/canvas-connections";
+import { RemakeFramesModal } from "@/components/canvas/remake-frames-modal";
+import type { RemakeJob } from "../../../local/remake-types";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
@@ -340,6 +342,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     // 模板改版后，没改过提示词的老用户直接用新版六段式；自己写过的原样保留。
     const [remakeVideoPrompt, setRemakeVideoPrompt] = useState(() => resolveRemakePrompt(readRemakePromptStorage()).prompt);
     const [remakePromptOutdated, setRemakePromptOutdated] = useState(() => resolveRemakePrompt(readRemakePromptStorage()).outdated);
+    // 抽帧验片：点任务卡上的按钮打开，按需向本地服务取帧。
+    const [remakeFramesJob, setRemakeFramesJob] = useState<RemakeJob | null>(null);
     const [remakeVideoBusy, setRemakeVideoBusy] = useState(false);
     const [remakeVideoVisible, setRemakeVideoVisible] = useState(false);
     const [remakeVideoModel, setRemakeVideoModel] = useState(() => localStorage.getItem("canvas-remake-video-model") || "");
@@ -3733,10 +3737,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <div className="mt-2 flex gap-2">
                             {["queued", "splitting", "running"].includes(job.state) ? <Button size="small" onClick={() => { void remakeCommand(job.id, "pause").then(() => message.info("将在当前步骤完成后暂停")).catch((error) => message.error(error.message)); }}>当前步骤完成后暂停</Button> : null}
                             {job.state === "paused" ? <Button size="small" onClick={() => { void remakeCommand(job.id, job.segments.some((segment) => segment.state === "failed") ? "retry" : "resume").then(() => message.success("已恢复后台任务")).catch((error) => message.error(error.message)); }}>{job.segments.some((segment) => segment.state === "failed") ? "重试失败段并继续（消耗额度）" : "继续任务"}</Button> : null}
+                            {job.segments.length ? <Button size="small" onClick={() => setRemakeFramesJob(job)}>抽帧验片</Button> : null}
                         </div>
                     </div>)}
                     <div className="max-h-[60vh] space-y-2 overflow-y-auto">{nodes.filter((node) => node.metadata?.status === "loading" || node.metadata?.status === "error" || Boolean(node.metadata?.videoTaskId) || Boolean(node.metadata?.images?.some((image) => image.taskId))).map((node) => <div key={node.id} className="rounded-lg border border-stone-200 p-3 dark:border-stone-800"><div className="flex items-center justify-between gap-2"><span className="min-w-0 truncate text-sm font-medium">{node.title || "生成任务"}</span><span className="shrink-0 text-xs">{node.metadata?.status === "loading" ? "进行中" : node.metadata?.status === "error" ? "失败或中断" : "已完成"}</span></div><div className="mt-1 break-all text-xs opacity-60">{node.metadata?.videoTaskId || node.metadata?.images?.map((image) => image.taskId).filter(Boolean).join("、") || (node.metadata?.backgroundRemakeId ? "由后台任务管理，进度见上方" : "没有保存任务编号")}</div>{node.metadata?.errorDetails ? <div className="mt-1 text-xs text-red-500">{node.metadata.errorDetails}</div> : null}<Button size="small" type="text" onClick={() => { setTasksOpen(false); focusNode(node.id); }}>定位节点</Button></div>)}{!backgroundRemake.jobs.length && !nodes.some((node) => node.metadata?.status === "loading" || node.metadata?.status === "error" || node.metadata?.videoTaskId || node.metadata?.images?.some((image) => image.taskId)) ? <div className="py-5 text-center text-sm opacity-60">当前没有可显示的任务</div> : null}</div>
                 </Modal>
+                {remakeFramesJob ? <RemakeFramesModal key={remakeFramesJob.id} job={backgroundRemake.jobs.find((item) => item.id === remakeFramesJob.id) || remakeFramesJob} onClose={() => setRemakeFramesJob(null)} /> : null}
                 <Modal title="拆段复刻" open={remakeVideoVisible && Boolean(remakeVideoNode)} confirmLoading={remakeVideoBusy} okText="拆分并开始复刻" cancelText={remakeVideoBusy ? "收起窗口" : "取消"} closable mask={{ closable: true }} onCancel={() => { setRemakeVideoVisible(false); if (!remakeVideoBusy) setRemakeVideoNode(null); }} onOk={async () => {
                     const node = remakeVideoNode;
                     if (!node?.metadata?.content || remakeVideoBusy) return;
