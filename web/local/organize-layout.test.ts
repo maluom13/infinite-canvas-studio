@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { organizeLayout } from "./organize-layout";
+import { organizeLayout } from "../src/lib/canvas/organize-layout";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 function node(id: string, type: CanvasNodeType, x: number, y: number, width = 340, height = 240): CanvasNodeData {
@@ -8,6 +8,22 @@ function node(id: string, type: CanvasNodeType, x: number, y: number, width = 34
 }
 
 const link = (fromNodeId: string, toNodeId: string): CanvasConnection => ({ id: `${fromNodeId}-${toNodeId}`, fromNodeId, toNodeId } as CanvasConnection);
+
+test("没有显式连线时，按 prompt 里的 @[node:id] 引用把文本挂到配置前面", () => {
+    const root = node("root", CanvasNodeType.Image, 0, 0, 480, 320);
+    const text = node("text", CanvasNodeType.Text, 600, 400, 200, 160);
+    const config = { ...node("cfg", CanvasNodeType.Config, 900, 400, 340, 240), metadata: { prompt: "@[node:text]\n按参考图生成" } };
+    const out = node("out", CanvasNodeType.Image, 1300, 400);
+    const links = [link("cfg", "out")];
+    const result = organizeLayout([root, text, config, out] as CanvasNodeData[], links, new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!.position;
+
+    // 文本在配置左边一列，而不是被当成独立根节点丢到最左边跟根图混在一起
+    expect(at("text").x).toBeLessThan(at("cfg").x);
+    expect(at("cfg").x).toBeLessThan(at("out").x);
+    // 同一条分支：纵向也应该靠近（差距不超过一个节点高度）
+    expect(Math.abs(at("text").y - at("cfg").y)).toBeLessThanOrEqual(240);
+});
 
 test("根节点在最左，分支按列右移，父节点对齐到分支中间", () => {
     const nodes = [
