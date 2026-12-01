@@ -35,6 +35,7 @@ import io
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import queue
@@ -793,6 +794,52 @@ def _reference_legend(kinds: list[str]) -> str:
         parts.append(f"[{_KIND_TOKENS[kind]}{seen[kind]}] 是第 {index} 个附件（{_KIND_LABELS[kind][1]}）")
     return "附件对照：" + "，".join(parts)
 
+_RATIO_WORDS = {
+    "1:1": "1:1 正方形画幅（square 1:1）",
+    "16:9": "16:9 横屏宽幅（widescreen 16:9，宽大于高）",
+    "9:16": "9:16 竖屏满幅（vertical 9:16，高大于宽）",
+    "4:3": "4:3 横版画幅（宽大于高）",
+    "3:4": "3:4 竖版画幅（高大于宽）",
+    "3:2": "3:2 横版画幅（如 1536×1024，宽大于高）",
+    "2:3": "2:3 竖版画幅（如 1024×1536，高大于宽）",
+    "21:9": "21:9 超宽横版画幅（宽远大于高）",
+    "9:21": "9:21 超高竖版画幅（高远大宽）",
+    "5:4": "5:4 横版画幅",
+    "4:5": "4:5 竖版画幅",
+}
+
+
+def _media_ratio(aspect_ratio: str | None, size: str | None) -> str:
+    """把「16:9」或「1536x864」统一成最简比例。
+
+    客户端（包括本画布）经常只传 size，而 size 是任意像素值；
+    以前只认 1280x720 / 1920x1080 这几个固定串，1536x864 就落进「尺寸/比例」兜底，
+    模型容易画成正方形。
+    """
+    for value in (aspect_ratio, size):
+        text = (value or "").strip().lower().replace(" ", "")
+        if not text:
+            continue
+        match = re.match(r"^(\d+)[x*×](\d+)$", text)
+        if match:
+            width, height = int(match.group(1)), int(match.group(2))
+            if width > 0 and height > 0:
+                divisor = math.gcd(width, height)
+                return f"{width // divisor}:{height // divisor}"
+        if re.match(r"^\d+:\d+$", text):
+            left, right = (int(part) for part in text.split(":"))
+            if left > 0 and right > 0:
+                divisor = math.gcd(left, right)
+                return f"{left // divisor}:{right // divisor}"
+        if "portrait" in text or "竖" in text:
+            return "9:16"
+        if "landscape" in text or "横" in text:
+            return "16:9"
+        if "square" in text or "正方" in text:
+            return "1:1"
+    return ""
+
+
 def build_image_prompt(r: ImageRequest, kinds: list[str] | None = None) -> str:
     refs = _image_references(r)
     has_ref = bool(refs)
@@ -807,21 +854,10 @@ def build_image_prompt(r: ImageRequest, kinds: list[str] | None = None) -> str:
         parts = [f"基于我本次上传附带的参考图片进行生图/编辑：{r.prompt.strip()}"]
     else:
         parts = [f"全新文生图创作（当前未提供任何参考图，请勿查找历史相册或向用户索要原图，直接根据文字描述从零绘制生成一张全新图片）：{r.prompt.strip()}"]
-    ar = (r.aspect_ratio or "").strip().lower()
-    sz = (r.size or "").strip().lower()
-
-    if any(k in ar or k in sz for k in ("9:16", "9/16", "portrait", "竖屏", "720x1280", "1080x1920")):
-        parts.append("【画面构图与比例要求】：严格 9:16 竖屏满屏画幅（9:16 vertical portrait aspect ratio，高大于宽的手机全屏竖版画面），绝对不要生成横屏，保持垂直构图")
-    elif any(k in ar or k in sz for k in ("16:9", "16/9", "landscape", "横屏", "1280x720", "1920x1080")):
-        parts.append("【画面构图与比例要求】：16:9 宽屏横屏画幅（16:9 widescreen landscape aspect ratio）")
-    elif any(k in ar or k in sz for k in ("1:1", "square", "正方形", "1024x1024")):
-        parts.append("【画面构图与比例要求】：1:1 正方形画幅（1:1 square aspect ratio）")
-    elif any(k in ar or k in sz for k in ("4:3", "4/3")):
-        parts.append("【画面构图与比例要求】：4:3 比例画幅")
-    elif any(k in ar or k in sz for k in ("3:4", "3/4")):
-        parts.append("【画面构图与比例要求】：3:4 竖向画幅")
-    elif r.aspect_ratio:
-        parts.append(f"【画面构图与比例要求】：{r.aspect_ratio} 画面比例")
+    ratio = _media_ratio(r.aspect_ratio, r.size)
+    if ratio:
+        label = _RATIO_WORDS.get(ratio, f"{ratio} 画幅")
+        parts.append(f"【画面构图与比例要求】：严格 {label}，输出画面必须保持 {ratio}，不要改成正方形或其他比例，也不要加黑边")
     elif r.size:
         parts.append(f"尺寸/比例：{r.size}")
 
@@ -1055,7 +1091,8 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
             "必须严格以我当前刚刚上传并附带在此处的这张图片为起始帧）")
 
     gen_word = "图生视频" if all(k == "image" for k in kinds) else "视频"
-    is_vertical = any(k in ar or k in sz for k in ("9:16", "9/16", "portrait", "竖屏", "720x1280", "1080x1920"))
+    ratio = _media_ratio(ar, sz)
+    is_vertical = ratio == "9:16"
 
     parts = []
     if is_vertical:
@@ -1063,7 +1100,7 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
             parts.append(f"{reference_instruction}：生成一个严格9:16竖屏手机满屏的动态{gen_word}（9:16 vertical portrait video，720x1280，高大于宽的手机全屏竖版画面，严禁生成横屏或黑边，时长严格为 {dur} 秒）：{user_prompt}")
         else:
             parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个严格9:16竖屏手机满屏视频（9:16 vertical portrait video，720x1280，高大于宽的手机全屏竖版画面，严禁生成横屏或带有左右黑边，保持垂直构图，时长严格为 {dur} 秒）：{user_prompt}")
-    elif any(k in ar or k in sz for k in ("16:9", "16/9", "landscape", "横屏", "1280x720", "1920x1080")):
+    elif ratio == "16:9":
         if has_ref:
             parts.append(f"{reference_instruction}：生成一个16:9宽屏横屏{gen_word}（16:9 widescreen landscape video，时长严格为 {dur} 秒）：{user_prompt}")
         else:
@@ -1074,6 +1111,8 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
         else:
             parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个视频（时长严格为 {dur} 秒）：{user_prompt}")
 
+    if ratio and ratio not in ("9:16", "16:9"):
+        parts.append(f"【画面比例】：严格 {ratio} 画幅，不要输出正方形或 16:9")
     if r.resolution:
         parts.append(f"画质规格：{r.resolution}")
     if r.extra:
