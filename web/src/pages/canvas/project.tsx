@@ -338,6 +338,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [continueVideoAnalysisBusy, setContinueVideoAnalysisBusy] = useState(false);
     const [continueVideoAnalysis, setContinueVideoAnalysis] = useState("");
     const [continueVideoAnalysisSeconds, setContinueVideoAnalysisSeconds] = useState(0);
+    const [continueBackground, setContinueBackground] = useState<{ total: number; done: number } | null>(null);
     const [continueVideoScripts, setContinueVideoScripts] = useState<string[]>([]);
     const continueVideoStopRef = useRef(false);
     const [remakeVideoNode, setRemakeVideoNode] = useState<CanvasNodeData | null>(null);
@@ -3501,6 +3502,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     </div>
                 </div>
 
+                {continueBackground ? (
+                    <div className="fixed bottom-6 right-6 z-[95] flex items-center gap-3 rounded-xl border px-4 py-3 shadow-xl" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}>
+                        <div className="text-sm">尾帧续接 {continueBackground.done}/{continueBackground.total} 段</div>
+                        <Button size="small" onClick={() => { continueVideoStopRef.current = true; message.info("将在当前段完成后停止"); }}>停止</Button>
+                    </div>
+                ) : null}
+
                 <CanvasNodeHoverToolbar
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
                     viewport={viewport}
@@ -3546,7 +3554,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             message.success("深度视频已生成");
                         } catch (error) { setNodes((prev) => prev.map((item) => item.id === id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: error instanceof Error ? error.message : "深度解析失败" } } : item)); }
                     }}
-                    onContinueVideo={(node) => { setContinueVideoStory(""); setContinueVideoAnalysis(""); setContinueVideoScripts([]); setContinueVideoNode(node); }}
+                    onContinueVideo={(node) => { if (continueBackground) { message.info("后台还在续接，等它完成再开新任务。"); return; } setContinueVideoStory(""); setContinueVideoAnalysis(""); setContinueVideoScripts([]); setContinueVideoNode(node); }}
                     extraTools={toolbarNode ? buildNodeToolbarItems(toolbarNode) : undefined}
                     onKeep={keepNodeToolbar}
                     onLeave={hideNodeToolbar}
@@ -3780,21 +3788,29 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     
                     <p className="mt-3 text-xs opacity-60">参考视频按 10 秒切片提交（Muse 单条参考视频上限 120 秒）；Muse 对参考视频的复刻效果尚未充分验证，建议先跑 1 段确认。不足 4 秒的尾段会受模型最小时长限制，输出可能比原片长。</p>
                 </Modal>
-                <Modal title="尾帧续接" open={Boolean(continueVideoNode)} confirmLoading={continueVideoBusy} okText="开始续接" cancelText={continueVideoBusy ? "当前段完成后停止" : "取消"} closable={!continueVideoBusy && !continueVideoAnalysisBusy} mask={{ closable: !continueVideoBusy && !continueVideoAnalysisBusy }} onCancel={() => { if (continueVideoAnalysisBusy) return; if (continueVideoBusy) { continueVideoStopRef.current = true; setContinueVideoProgress("将在当前段完成后停止"); } else setContinueVideoNode(null); }} onOk={async () => {
+                <Modal title="尾帧续接" open={Boolean(continueVideoNode)} confirmLoading={continueVideoBusy} okText="开始续接" cancelText={continueVideoBusy ? "当前段完成后停止" : "取消"} closable={!continueVideoBusy && !continueVideoAnalysisBusy} mask={{ closable: !continueVideoBusy && !continueVideoAnalysisBusy }} onCancel={() => { if (continueVideoAnalysisBusy) return; if (continueVideoBusy) { continueVideoStopRef.current = true; setContinueVideoProgress("将在当前段完成后停止"); } else setContinueVideoNode(null); }} onOk={() => {
                     const node = continueVideoNode;
                     if (!node?.metadata?.content || continueVideoBusy) return;
                     const count = Number(continueVideoCount);
                     if (!Number.isSafeInteger(count) || count < 1) { message.warning("请输入有效的续接段数"); return; }
                     const generationConfig = { ...buildGenerationConfig(effectiveConfig, undefined, "video"), videoMode: "frames", videoSeconds: "10" };
                     if (!isAiConfigReady(generationConfig, generationConfig.model)) { openConfigDialog(true); return; }
-                    setContinueVideoBusy(true);
+                    const story = continueVideoStory, scripts = [...continueVideoScripts];
+                    const sourceContent = node.metadata?.content;
+                    if (!sourceContent) return;
+                    // 立刻收起弹窗，把生成放到页面后台跑：节点会自己一个个补上，
+                    // 用户可以继续拖画布/做别的，不用守着这个窗。
+                    setContinueVideoNode(null);
+                    setContinueBackground({ total: count, done: 0 });
                     continueVideoStopRef.current = false;
+                    void (async () => {
+                    setContinueVideoBusy(true);
                     let outputId = "";
                     try {
                         try { localStorage.setItem("canvas-continue-video-prompt", continueVideoPrompt); } catch { message.warning("提示词未能保存到浏览器。"); }
-                        let sourceUrl = node.metadata.content, sourceId = node.id;
+                        let sourceUrl = sourceContent, sourceId = node.id;
                         const startX = Math.max(...nodesRef.current.map((item) => item.position.x + item.width), node.position.x + node.width) + 96;
-                        const text = `${continueVideoPrompt.trim()}${continueVideoStory.trim() ? `\n【后续情节】${continueVideoStory.trim()}` : ""}`;
+                        const text = `${continueVideoPrompt.trim()}${story.trim() ? `\n【后续情节】${story.trim()}` : ""}`;
                         for (let index = 0; index < count; index += 1) {
                             if (continueVideoStopRef.current) break;
                             setContinueVideoProgress(`正在续接第 ${index + 1} / ${count} 段`);
@@ -3803,7 +3819,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             const size = fitNodeSize(image.width, image.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                             const x = startX + index * (size.width * 2 + 340 + 288), y = node.position.y;
                             const frame: CanvasNodeData = { id: frameId, type: CanvasNodeType.Image, title: `续接 ${index + 1} · 首帧`, position: { x, y }, ...size, metadata: imageMetadata(image) };
-                            const segmentText = `${text}${continueVideoScripts[index]?.trim() ? `\n【本段剧本】${continueVideoScripts[index].trim()}` : ""}`;
+                            const segmentText = `${text}${scripts[index]?.trim() ? `\n【本段剧本】${scripts[index].trim()}` : ""}`;
                             const prompt = `@[node:${frameId}]\n${segmentText}`;
                             const config: CanvasNodeData = { id: configId, type: CanvasNodeType.Config, title: `续接 ${index + 1} · 配置`, position: { x: x + size.width + 96, y }, width: 340, height: 240, metadata: { status: "idle", generationMode: "video", videoMode: "frames", seconds: "10", model: generationConfig.model, composerContent: prompt, prompt } };
                             const output: CanvasNodeData = { id: outputId, type: CanvasNodeType.Video, title: `续接 ${index + 1} · 视频`, position: { x: x + size.width + 532, y }, ...size, metadata: { status: NODE_STATUS_LOADING, prompt: segmentText, model: generationConfig.model, seconds: "10", videoMode: "frames", references: [image.storageKey || image.url] } };
@@ -3814,6 +3830,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             try { video = await completeVideoNodeTask(outputId, generationConfig, segmentText, [{ id: frameId, name: "first.png", type: image.mimeType || "image/png", dataUrl: image.url, storageKey: image.storageKey }], controller.signal, { seconds: "10", videoMode: "frames", references: [image.storageKey || image.url] }); }
                             finally { finishGenerationRequest(outputId, controller); }
                             sourceUrl = video.url; sourceId = outputId; outputId = "";
+                            setContinueBackground({ total: count, done: index + 1 });
                         }
                         message.success(continueVideoStopRef.current ? "已在当前段完成后停止续接。" : "尾帧续接已完成。");
                         setContinueVideoNode(null);
@@ -3821,9 +3838,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         const detail = error instanceof Error ? error.message : "续接失败";
                         if (outputId) setNodes((prev) => prev.map((item) => item.id === outputId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: detail, ...(isVideoTaskFailed(error) ? { videoTaskId: undefined } : {}) } } : item));
                         message.error(`续接已停止：${detail}`);
-                    } finally { setContinueVideoBusy(false); setContinueVideoProgress(""); }
+                    } finally { setContinueVideoBusy(false); setContinueVideoProgress(""); setContinueBackground(null); }
+                    })();
                 }}>
-                    <p className="mb-3 text-sm opacity-70">每段 10 秒，依次生成并使用上一段尾帧。生成会消耗所选视频模型额度；刷新会中断后续段。</p>
+                    <p className="mb-3 text-sm opacity-70">每段 10 秒，依次生成并使用上一段尾帧。点开始后窗口会收起、转到后台，节点会在画布上依次补上；刷新页面会中断后续段。生成会消耗所选视频模型额度。</p>
                     <div className="mb-2">续接段数</div>
                     <Input type="number" min={1} value={continueVideoCount} disabled={continueVideoBusy || continueVideoAnalysisBusy} onChange={(event) => { setContinueVideoCount(event.target.value); setContinueVideoScripts([]); setContinueVideoAnalysis(""); }} />
                     {continueVideoProgress ? <p className="mt-2 text-sm">{continueVideoProgress}</p> : null}
