@@ -10,7 +10,6 @@ const COLUMN_GAP = 48;
 const ROW_GAP = 64;
 const SECTION_GAP = 200;
 /** 每列最多排几行，满了向右换一列。竖排 6 个大约是一屏能扫完的长度，太长就得一直往下滚。 */
-const ROWS_PER_COLUMN = 6;
 
 export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
     let result = nodes;
@@ -33,92 +32,133 @@ export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConne
     return loose || (result !== nodes ? result : null);
 }
 
-/** Local layout by connections only; no image recognition or semantic labels. */
+/**
+ * 按连线做「树状」排布：根节点（通常是最先放进来、面积最大的那张图/文本）在最左边，
+ * 它指向的节点向右展开；同一个父节点的分支上下排开，父节点对齐到分支的中间。
+ *
+ * 以前是按「文本列 / 配置列 / 结果列」硬套表格：一条链还好，多条分支会排成两大块，
+ * 连线横跨半个画布，看不出谁是谁的分支。
+ */
 function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
     const chosen = nodes.filter((node) => (selected.size ? selected.has(node.id) : true) && node.type !== CanvasNodeType.Group && !node.metadata?.groupId);
     if (chosen.length < 2) return null;
     const ids = new Set(chosen.map((node) => node.id));
     const byId = new Map(chosen.map((node) => [node.id, node]));
-    const incoming = new Map<string, string[]>(), outgoing = new Map<string, string[]>();
+    const area = (node: CanvasNodeData) => Math.max(1, (node.width || 1) * (node.height || 1));
+    const children = new Map<string, string[]>(), parents = new Map<string, string[]>();
     for (const edge of connections) {
-        if (!ids.has(edge.fromNodeId) || !ids.has(edge.toNodeId)) continue;
-        incoming.set(edge.toNodeId, [...(incoming.get(edge.toNodeId) || []), edge.fromNodeId]);
-        outgoing.set(edge.fromNodeId, [...(outgoing.get(edge.fromNodeId) || []), edge.toNodeId]);
+        if (!ids.has(edge.fromNodeId) || !ids.has(edge.toNodeId) || edge.fromNodeId === edge.toNodeId) continue;
+        children.set(edge.fromNodeId, [...(children.get(edge.fromNodeId) || []), edge.toNodeId]);
+        parents.set(edge.toNodeId, [...(parents.get(edge.toNodeId) || []), edge.fromNodeId]);
     }
-    type FlowRow = { text: CanvasNodeData[]; config: CanvasNodeData[]; result: CanvasNodeData[] };
-    const sections = new Map<string, FlowRow[]>(), used = new Set<string>();
-    const addRow = (project: string, category: number, row: FlowRow) => {
-        const key = `${project}\0${category}`;
-        sections.set(key, [...(sections.get(key) || []), row]);
-        [...row.text, ...row.config, ...row.result].forEach((node) => used.add(node.id));
+    // 分支按子树大小排，粗的那一支放上面，读起来更顺
+    const subtreeSize = new Map<string, number>();
+    const measure = (id: string, seen: Set<string>): number => {
+        if (subtreeSize.has(id)) return subtreeSize.get(id)!;
+        if (seen.has(id)) return 0;
+        seen.add(id);
+        const total = 1 + (children.get(id) || []).reduce((sum, child) => sum + measure(child, seen), 0);
+        subtreeSize.set(id, total);
+        return total;
     };
-    const order = (a: CanvasNodeData, b: CanvasNodeData) => a.position.x - b.position.x || a.position.y - b.position.y;
-    for (const config of chosen.filter((node) => node.type === CanvasNodeType.Config).sort(order)) {
-        const sources = (incoming.get(config.id) || []).map((id) => byId.get(id)).filter((node): node is CanvasNodeData => Boolean(node && !used.has(node.id) && (node.type === CanvasNodeType.Text || ([CanvasNodeType.Image, CanvasNodeType.Video].includes(node.type as CanvasNodeType) && (outgoing.get(node.id)?.length || 0) === 1)))).sort(order);
-        const results = (outgoing.get(config.id) || []).map((id) => byId.get(id)).filter((node): node is CanvasNodeData => Boolean(node && [CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Audio].includes(node.type as CanvasNodeType) && !used.has(node.id))).sort(order);
-        addRow("画布", 0, { text: sources, config: [config], result: results });
-    }
-    for (const node of chosen.filter((item) => !used.has(item.id)).sort(order)) {
-        addRow("画布", 0, { text: node.type === CanvasNodeType.Text ? [node] : [], config: [], result: node.type === CanvasNodeType.Text ? [] : [node] });
-    }
-    const projects = ["画布"];
-    const positions = new Map<string, { x: number; y: number }>();
-    const fixed = nodes.filter((node) => !ids.has(node.id));
-    let left = Math.min(...chosen.map((node) => node.position.x));
-    const startTop = Math.min(...chosen.map((node) => node.position.y));
-    for (const project of projects) for (let category = 0; category < 10; category++) {
-        const sectionRows = sections.get(`${project}\0${category}`); if (!sectionRows?.length) continue;
-        const keys = ["text", "config", "result"] as const;
-        for (let start = 0; start < sectionRows.length; start += ROWS_PER_COLUMN) {
-            // 每列都从同一高度起排，满了往右换列，避免排成一条看不到底的长竖列
-            const top = startTop;
-            const rows = sectionRows.slice(start, start + ROWS_PER_COLUMN);
-            // 每组单独算列宽和行高：只有 1 张图的流程不再被别的流程撑出 3 个空槽位，
-            // 特别高的节点也只影响它所在的那一组。
-            const slots = keys.flatMap((key) => {
-                const count = Math.max(0, ...rows.map((row) => row[key].length));
-                return Array.from({ length: count }, (_, index) => ({ key, index, width: Math.max(0, ...rows.map((row) => row[key][index]?.width || 0)) }));
-            });
-            // 行高按行各算各的：整组共用最大高度时，一个长文本节点会把所有行一起撑开，
-            // 矮节点之间就会空出一大块。这里只让真正高的那一行占高度。
-            const rowHeights = rows.map((row) => {
-                const heights = keys.flatMap((key) => row[key].map((node) => node.height));
-                return heights.length ? Math.max(...heights) : 0;
-            });
-            const rowTops: number[] = [];
-            let cursor = top;
-            rowHeights.forEach((height) => {
-                rowTops.push(cursor);
-                cursor += height + ROW_GAP;
-            });
-            const sectionWidth = slots.reduce((sum, slot) => sum + slot.width + COLUMN_GAP, 0) - COLUMN_GAP;
-            const sectionHeight = rowTops.length ? rowTops[rowTops.length - 1] + rowHeights[rowHeights.length - 1] - top : 0;
-            let collision: CanvasNodeData | undefined;
-            while ((collision = fixed.find((node) => left < node.position.x + node.width + COLUMN_GAP && left + sectionWidth + COLUMN_GAP > node.position.x && top < node.position.y + node.height + COLUMN_GAP && top + sectionHeight + COLUMN_GAP > node.position.y))) left = collision.position.x + collision.width + COLUMN_GAP;
-            rows.forEach((row, index) => {
-                let x = left;
-                const y = rowTops[index];
-                slots.forEach(({ key, index: slotIndex, width }) => {
-                    const node = row[key][slotIndex];
-                    if (node) positions.set(node.id, { x: x + (width - node.width) / 2, y });
-                    x += width + COLUMN_GAP;
-                });
-            });
-            // 换到右边一列，而不是继续往下长
-            left += sectionWidth + SECTION_GAP;
+    for (const node of chosen) measure(node.id, new Set());
+    for (const [id, list] of children) children.set(id, [...new Set(list)].sort((a, b) => (subtreeSize.get(b) || 0) - (subtreeSize.get(a) || 0)));
+
+    // 根：没有入边的节点。多个根时面积最大的排最前，符合「最大头的在最前面」。
+    let roots = chosen.filter((node) => !(parents.get(node.id)?.length)).sort((a, b) => area(b) - area(a));
+    if (!roots.length) roots = [[...chosen].sort((a, b) => area(b) - area(a))[0]];
+
+    // 深度：从根出发的最长路径（迭代松弛，能容忍交叉边和小环）
+    const depth = new Map<string, number>();
+    for (const root of roots) depth.set(root.id, 0);
+    for (let pass = 0; pass < chosen.length; pass++) {
+        let changed = false;
+        for (const [from, list] of children) {
+            const fromDepth = depth.get(from);
+            if (fromDepth === undefined) continue;
+            for (const child of list) {
+                const next = fromDepth + 1;
+                if ((depth.get(child) ?? -1) < next) { depth.set(child, next); changed = true; }
+            }
         }
+        if (!changed) break;
     }
+
+    const startTop = Math.min(...chosen.map((node) => node.position.y));
+    const left = Math.min(...chosen.map((node) => node.position.x));
+    const positions = new Map<string, { x: number; y: number }>();
+    const columnOf = new Map<string, number>();
+    let cursor = startTop;
+    const placed = new Set<string>();
+
+    const place = (id: string, stack: Set<string>): { top: number; bottom: number } => {
+        const node = byId.get(id);
+        if (!node) return { top: cursor, bottom: cursor };
+        placed.add(id);
+        columnOf.set(id, depth.get(id) ?? 0);
+        stack.add(id);
+        const kids = (children.get(id) || []).filter((child) => !stack.has(child) && !placed.has(child));
+        if (!kids.length) {
+            const y = cursor;
+            positions.set(id, { x: 0, y });
+            cursor += node.height + ROW_GAP;
+            stack.delete(id);
+            return { top: y, bottom: y + node.height };
+        }
+        const spans = kids.map((child) => place(child, stack));
+        const top = spans[0].top, bottom = spans[spans.length - 1].bottom;
+        const y = (top + bottom) / 2 - node.height / 2;
+        positions.set(id, { x: 0, y });
+        stack.delete(id);
+        return { top: Math.min(top, y), bottom: Math.max(bottom, y + node.height) };
+    };
+
+    roots.forEach((root, index) => {
+        if (index > 0) cursor += SECTION_GAP;
+        place(root.id, new Set());
+    });
+    // 环里或没连到根的节点：放到最后一列，别丢
+    for (const node of [...chosen].sort((a, b) => area(b) - area(a))) {
+        if (placed.has(node.id)) continue;
+        const maxDepth = Math.max(0, ...columnOf.values());
+        depth.set(node.id, maxDepth + 1);
+        columnOf.set(node.id, maxDepth + 1);
+        positions.set(node.id, { x: 0, y: cursor });
+        cursor += node.height + ROW_GAP;
+        placed.add(node.id);
+    }
+
+    // 每一列按该列最宽的节点对齐；父节点在垂直方向已经居中到分支之间。
+    const maxDepth = Math.max(0, ...columnOf.values());
+    const columnWidth: number[] = Array.from({ length: maxDepth + 1 }, () => 0);
+    chosen.forEach((node) => {
+        const column = columnOf.get(node.id) ?? 0;
+        columnWidth[column] = Math.max(columnWidth[column], node.width || 0);
+    });
+    const columnX: number[] = [];
+    let x = left;
+    for (let column = 0; column <= maxDepth; column++) {
+        columnX[column] = x;
+        x += columnWidth[column] + COLUMN_GAP;
+    }
+    chosen.forEach((node) => {
+        const position = positions.get(node.id);
+        if (!position) return;
+        const column = columnOf.get(node.id) ?? 0;
+        positions.set(node.id, { x: columnX[column] + (columnWidth[column] - (node.width || 0)) / 2, y: position.y });
+    });
+
     // 排完后整体平移，让整理前后的包围盒中心重合：否则内容会从原位置整体跳到左上角。
-    const placed = nodes.filter((node) => positions.has(node.id));
-    if (!placed.length) return null;
+    const placedNodes = nodes.filter((node) => positions.has(node.id));
+    if (!placedNodes.length) return null;
     const beforeLeft = Math.min(...chosen.map((node) => node.position.x));
     const beforeTop = Math.min(...chosen.map((node) => node.position.y));
     const beforeRight = Math.max(...chosen.map((node) => node.position.x + node.width));
     const beforeBottom = Math.max(...chosen.map((node) => node.position.y + node.height));
-    const afterLeft = Math.min(...placed.map((node) => positions.get(node.id)!.x));
-    const afterTop = Math.min(...placed.map((node) => positions.get(node.id)!.y));
-    const afterRight = Math.max(...placed.map((node) => positions.get(node.id)!.x + node.width));
-    const afterBottom = Math.max(...placed.map((node) => positions.get(node.id)!.y + node.height));
+    const afterLeft = Math.min(...placedNodes.map((node) => positions.get(node.id)!.x));
+    const afterTop = Math.min(...placedNodes.map((node) => positions.get(node.id)!.y));
+    const afterRight = Math.max(...placedNodes.map((node) => positions.get(node.id)!.x + node.width));
+    const afterBottom = Math.max(...placedNodes.map((node) => positions.get(node.id)!.y + node.height));
     const dx = (beforeLeft + beforeRight) / 2 - (afterLeft + afterRight) / 2;
     const dy = (beforeTop + beforeBottom) / 2 - (afterTop + afterBottom) / 2;
     return nodes.map((node) => {
