@@ -108,7 +108,9 @@ $env:PORT = "$agentPort"
 New-Item -ItemType Directory -Force $state, (Join-Path $state 'logs'), $env:CANVAS_AGENT_HOME, $tempDir | Out-Null
 
 function Test-Endpoint($url) {
-    try { return (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 2).StatusCode -eq 200 } catch { return $false }
+    # 必须绕开系统代理：本机装了加速器时 HTTP_PROXY 指向 127.0.0.1:xxxxx，
+    # Invoke-WebRequest 会连 127.0.0.1:3010 也走代理，结果服务明明起来了却判「启动失败」。
+    try { return (Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 2 -Proxy $null).StatusCode -eq 200 } catch { return $false }
 }
 
 # ---------------------------------------------------------------------------
