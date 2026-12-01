@@ -128,6 +128,8 @@ export function AgentChatMessage({ item, theme, onRejectTool, onApproveTool }: {
             >
                 {isUser ? (
                     <AgentUserMessageContent text={item.text} references={item.canvasReferences || []} skill={item.skill} theme={theme} />
+                ) : item.role === "error" ? (
+                    <AgentErrorMessage text={item.text} theme={theme} />
                 ) : (
                     <Streamdown {...streamdownProps()} animated={streamdownAnimation} isAnimating={!!item.streamId}>{item.text}</Streamdown>
                 )}
@@ -138,8 +140,41 @@ export function AgentChatMessage({ item, theme, onRejectTool, onApproveTool }: {
     );
 }
 
-function AgentUserMessageContent({ text, references, skill, theme }: { text: string; references: AgentCanvasReference[]; skill?: AgentSkillReference; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
-    const tokens = parseAgentInlineTokens(text, references, skill);
+/**
+ * 错误消息。
+ *
+ * 上游有时把整段 JSON（任务列表、请求上下文）当成 error 文本返回，直接铺在聊天里
+ * 就是一大片红字。这里只显示一行能读的原因，原始 JSON 折进「查看返回详情」。
+ */
+function AgentErrorMessage({ text, theme }: { text: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+    let summary = "";
+    let detail = "";
+    try {
+        const parsed = JSON.parse(text) as { error?: unknown; message?: unknown; detail?: unknown } | null;
+        if (parsed && typeof parsed === "object") {
+            const message = parsed.error ?? parsed.message ?? parsed.detail;
+            summary = typeof message === "string" && message.trim() ? message.trim() : "服务返回了错误详情";
+            detail = text;
+        }
+    } catch {
+        // 不是 JSON，按普通文本显示
+    }
+    if (!detail) {
+        const short = text.length > 600 ? `${text.slice(0, 600)}…` : text;
+        return <div className="whitespace-pre-wrap break-words">{short}</div>;
+    }
+    return (
+        <div className="space-y-1">
+            <div>{summary}</div>
+            <details className="text-xs">
+                <summary className="cursor-pointer opacity-70">查看返回详情</summary>
+                <pre className="thin-scrollbar mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border p-2 font-mono text-[11px] leading-4" style={{ borderColor: theme.node.stroke }}>{detail}</pre>
+            </details>
+        </div>
+    );
+}
+
+function AgentUserMessageContent({ text, references, skill, theme }: { text: string; references: AgentCanvasReference[]; skill?: AgentSkillReference; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {    const tokens = parseAgentInlineTokens(text, references, skill);
     return (
         <div className="whitespace-pre-wrap break-words">
             {tokens.map((token, index) => token.type === "text"

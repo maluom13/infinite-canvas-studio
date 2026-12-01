@@ -338,6 +338,30 @@ if (-not (Test-Path -LiteralPath $videoToolsFile) -and (Test-Path -LiteralPath $
     }
 }
 
+# 语音输入：Chrome 的在线识别在国内连不上，启动时准备一次离线模型（约 42 MB）。
+# 依赖视频工具那套 venv；没装好就等下次启动再补。
+$asrModel = Join-Path $state 'asr\vosk-model-small-cn-0.22'
+$asrScript = Join-Path $root 'tools\setup-asr.ps1'
+$asrLock = Join-Path $state 'logs\asr-setup.lock'
+if (-not (Test-Path -LiteralPath $asrModel) -and (Test-Path -LiteralPath $asrScript) -and (Test-Path -LiteralPath (Join-Path $state 'venvs\video\Scripts\python.exe'))) {
+    $asrRunning = $false
+    if (Test-Path -LiteralPath $asrLock) {
+        try {
+            $asrPid = [int]((Get-Content -LiteralPath $asrLock -Raw).Trim())
+            if ($asrPid -gt 0 -and (Get-Process -Id $asrPid -ErrorAction SilentlyContinue)) { $asrRunning = $true }
+        } catch { }
+    }
+    if (-not $asrRunning) {
+        try {
+            $asrProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$asrScript`"", '-Destination', "`"$root`"", '-Quiet'
+            ) -WindowStyle Hidden -PassThru
+            $asrProc.Id | Set-Content $asrLock
+            Write-Host '   正在后台准备离线语音识别（首次约 1 分钟）。' -ForegroundColor Gray
+        } catch { }
+    }
+}
+
 # 端口以 .env 为准：18610 被别的程序占着时，画布会自动换到 18612 之类，
 # 这里再写死 18610 就会启动到别人的端口上（起不来，或者干脆连到别人的服务）。
 $musePort = 18610

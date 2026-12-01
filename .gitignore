@@ -29,4 +29,4 @@ logs/
 # 运行时部署目录（install.ps1 / setup-muse.ps1 生成，含 .env 密钥，绝不入库）
 muse2api/
 
-web/dist-check/
+web/dist-check*/

@@ -112,9 +112,33 @@ export function AgentChatComposer({
     const [voiceError, setVoiceError] = useState("");
     const speechRef = useRef<SpeechRecognitionLike | null>(null);
     const speechFailedRef = useRef(false);
+    const recorderRef = useRef<MediaRecorder | null>(null);
+    const streamRef = useRef<MediaStream | null>(null);
+    const [asrReady, setAsrReady] = useState(false);
+    useEffect(() => {
+        let stopped = false;
+        let timer = 0;
+        const check = () => {
+            void fetch("/local-asr/status", { cache: "no-store" })
+                .then((response) => (response.ok ? response.json() : null))
+                .then((data: { ready?: boolean } | null) => {
+                    if (stopped) return;
+                    setAsrReady(Boolean(data?.ready));
+                    // 后台还在装模型：每 5 秒看一次，装好就不用重开页面
+                    if (!data?.ready) timer = window.setTimeout(check, 5000);
+                })
+                .catch(() => {
+                    if (!stopped) timer = window.setTimeout(check, 15000);
+                });
+        };
+        check();
+        return () => { stopped = true; window.clearTimeout(timer); };
+    }, []);
     useEffect(() => () => {
         try { speechRef.current?.abort(); } catch { }
         speechRef.current = null;
+        if (recorderRef.current?.state === "recording") { recorderRef.current.onstop = null; recorderRef.current.stop(); }
+        streamRef.current?.getTracks().forEach((track) => track.stop());
     }, []);
 
     const appendTranscript = (text: string) => {
@@ -161,15 +185,63 @@ export function AgentChatComposer({
         }
     };
 
+    const startLocalRecording = async () => {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            streamRef.current = stream;
+            const recorder = new MediaRecorder(stream);
+            recorderRef.current = recorder;
+            const chunks: Blob[] = [];
+            recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+            recorder.onstop = async () => {
+                stream.getTracks().forEach((track) => track.stop());
+                streamRef.current = null;
+                recorderRef.current = null;
+                setRecording(false);
+                if (!chunks.length) { setVoiceError("没有录到声音，请重试。"); return; }
+                setTranscribing(true);
+                try {
+                    const type = chunks[0]?.type || "audio/webm";
+                    const response = await fetch("/local-asr", { method: "POST", headers: { "Content-Type": type, "X-Canvas-Local": "1" }, body: new Blob(chunks, { type }) });
+                    const result = await response.json().catch(() => ({}));
+                    if (!response.ok) throw new Error(result.error || "本地语音识别失败");
+                    const text = String(result.text || "").trim();
+                    if (!text) throw new Error("没有识别到文字，请靠近麦克风重试。");
+                    appendTranscript(text);
+                } catch (error) {
+                    setVoiceError(error instanceof Error ? error.message : "语音识别失败");
+                } finally {
+                    setTranscribing(false);
+                }
+            };
+            recorder.start();
+            setRecording(true);
+            setTranscribing(false);
+            setVoiceError("");
+        } catch {
+            streamRef.current = null;
+            setVoiceError("无法使用麦克风，请检查浏览器麦克风权限。");
+        }
+    };
+
     const toggleVoice = async () => {
+        if (recorderRef.current) {
+            recorderRef.current.stop();
+            return;
+        }
         if (speechRef.current) {
             try { speechRef.current.stop(); } catch { }
             return;
         }
         setVoiceError("");
+        // 本地模型优先：Chrome 的在线识别在国内基本连不上，离线转写不依赖网络。
+        if (asrReady) {
+            await startLocalRecording();
+            return;
+        }
         const Ctor = getSpeechRecognitionCtor();
         if (!Ctor) {
-            setVoiceError("这个浏览器不支持语音识别，请用 Edge 或 Chrome 打开画布。");
+            setVoiceError("本地语音模型未安装，浏览器也不支持语音识别。请运行 tools\\setup-asr.ps1，或用 Edge 打开。");
             return;
         }
         startBrowserSpeech(Ctor);
