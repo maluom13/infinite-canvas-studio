@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.62',
+    [string]$Version = 'v0.21.63',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -374,31 +374,38 @@ foreach ($name in @('web', 'agent')) {
     Remove-Item -LiteralPath $pidFile -ErrorAction SilentlyContinue
 }
 # pid 文件也可能不准：手动杀过进程、或启动脚本没写成功，都会剩下一个占着端口的旧服务。
-# 再按端口找一次，否则会出现「覆盖完了但跑的还是旧进程」，看起来就是更新没生效。
-if ($stopped -eq 0) {
-    $webPort = 3010
-    $agentPort = 17381
-    $canvasConfig = Join-Path $Destination 'canvas.config.json'
-    if (Test-Path -LiteralPath $canvasConfig) {
-        try {
-            $cfg = Get-Content -LiteralPath $canvasConfig -Raw | ConvertFrom-Json
-            if ($cfg.webPort) { $webPort = [int]$cfg.webPort }
-            if ($cfg.agentPort) { $agentPort = [int]$cfg.agentPort }
-        } catch { }
-    }
-    foreach ($port in @($webPort, $agentPort)) {
-        $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $conn) { continue }
-        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
-        if (-not $proc -or -not $proc.CommandLine) { continue }
-        # 命令行可能只有相对路径（例如从 web 目录里 node node_modules/vite/...），
-        # 所以除了程序目录，还认 vite / canvas-agent 这两个特征，否则永远匹配不到。
-        $belongs = $proc.CommandLine.Contains($Destination) -or ($port -eq $webPort -and $proc.CommandLine -match 'vite') -or ($port -eq $agentPort -and $proc.CommandLine -match 'canvas-agent')
-        if (-not $belongs) { continue }
-        if ($port -eq $webPort) { & taskkill.exe /PID $conn.OwningProcess /F | Out-Null }
-        else { & taskkill.exe /PID $conn.OwningProcess /T /F | Out-Null }
-        $stopped++
-    }
+# 以前只有「一个都没停掉」时才按端口找，结果 pid 文件指向 agent 时，web 老进程活得好好的，
+# 覆盖完文件跑的还是旧代码 —— 这就是「更新了但版本号没变」的根因。现在每次都按端口兜底。
+$webPort = 3010
+$agentPort = 17381
+$canvasConfig = Join-Path $Destination 'canvas.config.json'
+if (Test-Path -LiteralPath $canvasConfig) {
+    try {
+        $cfg = Get-Content -LiteralPath $canvasConfig -Raw | ConvertFrom-Json
+        if ($cfg.webPort) { $webPort = [int]$cfg.webPort }
+        if ($cfg.agentPort) { $agentPort = [int]$cfg.agentPort }
+    } catch { }
+}
+foreach ($port in @($webPort, $agentPort)) {
+    $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $conn) { continue }
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($conn.OwningProcess)" -ErrorAction SilentlyContinue
+    if (-not $proc -or -not $proc.CommandLine) { continue }
+    # 命令行可能只有相对路径（例如从 web 目录里 node node_modules/vite/...），
+    # 所以除了程序目录，还认 vite / canvas-agent 这两个特征，否则永远匹配不到。
+    $belongs = $proc.CommandLine.Contains($Destination) -or ($port -eq $webPort -and $proc.CommandLine -match 'vite') -or ($port -eq $agentPort -and $proc.CommandLine -match 'canvas-agent')
+    if (-not $belongs) { continue }
+    if ($port -eq $webPort) { & taskkill.exe /PID $conn.OwningProcess /F | Out-Null }
+    else { & taskkill.exe /PID $conn.OwningProcess /T /F | Out-Null }
+    $stopped++
+}
+
+# 等端口真的空出来再往下走：Start-InfiniteCanvas.ps1 发现 3010 还被占着就不会起新进程，
+# 于是「更新完了但版本没变」。
+for ($i = 0; $i -lt 20; $i++) {
+    $busy = Get-NetTCPConnection -LocalPort $webPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $busy) { break }
+    Start-Sleep -Milliseconds 500
 }
 
 Start-Sleep -Seconds 2

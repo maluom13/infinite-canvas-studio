@@ -385,7 +385,12 @@ export function updateBridge(): Plugin {
                     return reply(res, 400, { error: "这台机器上没有 update.ps1，无法一键更新。请手动下载覆盖。" });
                 }
                 if (applying) {
-                    return reply(res, 409, { error: "更新已经在进行中，等它完成就好，不用重复点。" });
+                    // 正常更新 40–90 秒；超过 3 分钟还挂着，多半是上次脚本异常退出、
+                    // 进程没重启导致标记没清（用户再点就是「更新已经在进行中」却什么也没发生）。
+                    if (Date.now() - applyStartedAt < 3 * 60 * 1000) {
+                        return reply(res, 409, { error: "更新已经在进行中，等它完成就好，不用重复点。" });
+                    }
+                    applying = false;
                 }
                 applying = true;
                 applyStartedAt = Date.now();
