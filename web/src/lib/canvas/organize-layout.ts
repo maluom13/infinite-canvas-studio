@@ -2,20 +2,11 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/ty
 
 import { getGroupWrapRect } from "./canvas-node-geometry";
 
-/** 横向留出连线空间，纵向留白让分支一眼分开。 */
+/** 横向留出连线空间，纵向留白让每排分开。 */
 const COLUMN_GAP = 56;
 const ROW_GAP = 48;
-/** 两条互不相干的流程之间留更大的空，避免看起来像同一张图的两个分支。 */
-const BLOCK_GAP = 160;
-/** 单块最大宽度：超了就折到下一行带，避免长链画布被拉成一条细带。 */
-const FLOW_MAX_WIDTH = 2400;
-/** 折行后行带之间的间距。 */
-const BAND_GAP = 140;
-/** 每排固定放几个（按列算）。 */
+/** 每排固定放几个节点。 */
 const BAND_COLUMNS = 6;
-/** 没有连线的散落素材：横向排成几行，不再被拉成一条长竖列。 */
-const LOOSE_GAP = 40;
-const LOOSE_ROW_WIDTH = 2600;
 
 export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
     let result = nodes;
@@ -38,23 +29,21 @@ export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConne
     return loose || (result !== nodes ? result : null);
 }
 
-type Box = { x: number; y: number; width: number; height: number };
-
 /**
- * 先按「是否连在一起」把节点分成若干块，每块各自从左上分层排开，块与块上下错开。
+ * 排成固定列数的网格：一排 6 个，一排一排往下，行列都对齐。
  *
- * 以前所有节点放在同一套列里：两条互不相干的流程会横向穿插（B 的根排在 A 的分支旁边），
- * 没有连线的散落素材又被当成某个分支挤进第二列，把画布拉成一条长竖列。
- * 现在：
- * - 有连线的流程各自成块，按体量从大到小从上往下排；
- * - 完全孤立的素材集中放在最后，横向排成几行；
- * - 块内仍然从左到右分层，父节点对齐子节点中间。
+ * 以前是「先按连通分量分块，每块内部再分层」：画布里有很多条小链时，
+ * 每条链各自成一块、上下堆叠，整体被摊得很高很散（截图里缩放到 17%，一堆小块）。
+ * 现在不分块，按「从根开始走一遍」的顺序铺格子：同一条链的节点连续，
+ * 每 6 个一行，列宽按整列最大宽度对齐、行高按整行最大高度对齐。
  */
 function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
     const chosen = nodes.filter((node) => (selected.size ? selected.has(node.id) : true) && node.type !== CanvasNodeType.Group && !node.metadata?.groupId);
     if (chosen.length < 2) return null;
     const ids = new Set(chosen.map((node) => node.id));
     const byId = new Map(chosen.map((node) => [node.id, node]));
+    const area = (node: CanvasNodeData) => Math.max(1, (node.width || 1) * (node.height || 1));
+    const areaOf = (id: string) => area(byId.get(id) || ({ width: 1, height: 1 } as CanvasNodeData));
     const children = new Map<string, string[]>(), parents = new Map<string, string[]>();
     const adjacent = new Map<string, Set<string>>();
     const linked = new Set<string>();
@@ -71,7 +60,7 @@ function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnect
         adjacent.get(to)!.add(from);
     };
     for (const edge of connections) link(edge.fromNodeId, edge.toNodeId);
-    // 很多项目只有 @[node:id] 引用、没有真正的边，不认这个会把文本当成独立根节点。
+    // 很多项目只有 @[node:id] 引用、没有真正的边，不认这个顺序全乱。
     // 文本节点的正文在 metadata.content，引用也可能写在里面，一起读。
     for (const node of chosen) {
         const text = [
@@ -82,9 +71,9 @@ function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnect
         for (const match of text.matchAll(/@\[node:([A-Za-z0-9_-]+)\]/g)) link(match[1], node.id);
     }
 
-    // 连通分量：连在一起的节点归为一块
+    // 连通分量：按体量从大到小，保证主流程排在前面
     const seen = new Set<string>();
-    const flows: CanvasNodeData[][] = [], isolated: CanvasNodeData[] = [];
+    const components: CanvasNodeData[][] = [];
     for (const node of chosen) {
         if (seen.has(node.id)) continue;
         seen.add(node.id);
@@ -98,31 +87,50 @@ function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnect
                 if (!seen.has(next)) { seen.add(next); queue.push(next); }
             }
         }
-        if (members.length > 1) flows.push(members); else isolated.push(members[0]);
+        components.push(members);
     }
+    const weight = (members: CanvasNodeData[]) => members.reduce((sum, node) => sum + area(node), 0);
+    components.sort((a, b) => weight(b) - weight(a));
+
+    // 铺格子的顺序：每条流程从根开始广度优先，关联的节点排在一起
+    const ordered: CanvasNodeData[] = [];
+    for (const members of components) {
+        const memberIds = new Set(members.map((node) => node.id));
+        const roots = members.filter((node) => !(parents.get(node.id) || []).some((id) => memberIds.has(id)));
+        const queue = (roots.length ? [...roots].sort((a, b) => area(b) - area(a)) : [[...members].sort((a, b) => area(b) - area(a))[0]]).map((node) => node.id);
+        const walked = new Set<string>();
+        while (queue.length) {
+            const id = queue.shift()!;
+            if (walked.has(id)) continue;
+            walked.add(id);
+            const node = byId.get(id);
+            if (node) ordered.push(node);
+            // 先子后父：一条链顺着走，分叉时大的先走
+            const next = [
+                ...(children.get(id) || []).sort((a, b) => areaOf(b) - areaOf(a)),
+                ...(parents.get(id) || []),
+            ];
+            for (const related of next) if (memberIds.has(related) && !walked.has(related)) queue.push(related);
+        }
+        for (const node of members) if (!walked.has(node.id)) ordered.push(node);
+    }
+
+    // 每排 6 个切行
+    const rows: CanvasNodeData[][] = [];
+    for (let index = 0; index < ordered.length; index += BAND_COLUMNS) rows.push(ordered.slice(index, index + BAND_COLUMNS));
+    const columnWidth = Array.from({ length: BAND_COLUMNS }, (_, column) => Math.max(0, ...rows.map((row) => row[column]?.width || 0)));
+    const rowHeight = rows.map((row) => Math.max(0, ...row.map((node) => node.height || 0)));
 
     const positions = new Map<string, { x: number; y: number }>();
-    const extent = (nodes: CanvasNodeData[]) => nodes.reduce((sum, node) => sum + Math.max(1, (node.width || 1) * (node.height || 1)), 0);
-    flows.sort((a, b) => extent(b) - extent(a) || b.length - a.length);
-
-    // 每块从 x=0 开始，按块高逐块往下，块之间留大间距
-    let cursorY = 0;
-    for (const flow of flows) {
-        const laid = layoutFlow(flow, children, parents, byId);
-        for (const [id, point] of laid.positions) positions.set(id, { x: point.x, y: point.y + cursorY });
-        cursorY += laid.height + BLOCK_GAP;
-    }
-
-    // 散落素材：横向排，超过一行宽度就换行，不再竖着拉一长条
-    if (isolated.length) {
-        let x = 0, rowY = cursorY, rowHeight = 0;
-        for (const node of [...isolated].sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y)) {
-            if (x > 0 && x + node.width > LOOSE_ROW_WIDTH) { rowY += rowHeight + LOOSE_GAP; x = 0; rowHeight = 0; }
-            positions.set(node.id, { x, y: rowY });
-            x += node.width + LOOSE_GAP;
-            rowHeight = Math.max(rowHeight, node.height);
-        }
-    }
+    let y = 0;
+    rows.forEach((row, rowIndex) => {
+        let x = 0;
+        row.forEach((node, column) => {
+            positions.set(node.id, { x: x + (columnWidth[column] - (node.width || 0)) / 2, y });
+            x += columnWidth[column] + COLUMN_GAP;
+        });
+        y += rowHeight[rowIndex] + ROW_GAP;
+    });
 
     const placedNodes = chosen.filter((node) => positions.has(node.id));
     if (!placedNodes.length) return null;
@@ -141,112 +149,4 @@ function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnect
         const position = positions.get(node.id);
         return position ? { ...node, position: { x: position.x + dx, y: position.y + dy } } : node;
     });
-}
-
-/**
- * 单块内部：从左到右分层。
- * - 第一列放这一块里面积最大的根，其余无入边的节点堆在它下面；
- * - 每层按父节点纵向位置排序，父节点对齐子节点中点，同层重叠的往下顺；
- * - 环里的节点、没有根能到达的节点补到最后一列，不会丢。
- */
-function layoutFlow(flow: CanvasNodeData[], children: Map<string, string[]>, parents: Map<string, string[]>, byId: Map<string, CanvasNodeData>) {
-    const ids = new Set(flow.map((node) => node.id));
-    const kidsOf = (id: string) => (children.get(id) || []).filter((child) => ids.has(child));
-    const parentsOf = (id: string) => (parents.get(id) || []).filter((parent) => ids.has(parent));
-    const area = (node: CanvasNodeData) => Math.max(1, (node.width || 1) * (node.height || 1));
-
-    const depth = new Map<string, number>();
-    const roots = flow.filter((node) => !parentsOf(node.id).length).sort((a, b) => area(b) - area(a));
-    for (const root of roots) depth.set(root.id, 0);
-    // 纯环（没有无入边节点）时，从面积最大的那个开始
-    if (!roots.length) depth.set([...flow].sort((a, b) => area(b) - area(a))[0].id, 0);
-    for (let pass = 0; pass < flow.length; pass++) {
-        let changed = false;
-        for (const node of flow) {
-            const fromDepth = depth.get(node.id);
-            if (fromDepth === undefined) continue;
-            for (const child of kidsOf(node.id)) {
-                const next = fromDepth + 1;
-                if ((depth.get(child) ?? -1) < next) { depth.set(child, next); changed = true; }
-            }
-        }
-        if (!changed) break;
-    }
-    const maxKnown = Math.max(0, ...depth.values());
-    for (const node of flow) if (!depth.has(node.id)) depth.set(node.id, maxKnown + 1);
-    const maxDepth = Math.max(0, ...depth.values());
-    const layers: CanvasNodeData[][] = Array.from({ length: maxDepth + 1 }, () => []);
-    for (const node of flow) layers[depth.get(node.id)!].push(node);
-    layers[0].sort((a, b) => area(b) - area(a) || a.position.y - b.position.y);
-
-    const yOf = new Map<string, number>();
-    const top = 0;
-    const stack = (layer: CanvasNodeData[]) => {
-        let cursor = top;
-        for (const node of layer) { yOf.set(node.id, cursor); cursor += node.height + ROW_GAP; }
-    };
-    stack(layers[0]);
-    for (let level = 1; level <= maxDepth; level++) {
-        layers[level].sort((a, b) => {
-            const center = (node: CanvasNodeData) => {
-                const values = parentsOf(node.id).map((id) => yOf.get(id)).filter((value): value is number => value !== undefined);
-                return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length + node.height / 2 : node.position.y;
-            };
-            return center(a) - center(b) || area(b) - area(a);
-        });
-        stack(layers[level]);
-    }
-    const compact = (layer: CanvasNodeData[]) => {
-        let cursor = top;
-        for (const node of [...layer].sort((a, b) => (yOf.get(a.id) ?? 0) - (yOf.get(b.id) ?? 0))) {
-            const y = Math.max(yOf.get(node.id) ?? cursor, cursor);
-            yOf.set(node.id, y);
-            cursor = y + node.height + ROW_GAP;
-        }
-    };
-    for (let pass = 0; pass < 2; pass++) {
-        for (let level = maxDepth - 1; level >= 0; level--) {
-            for (const node of layers[level]) {
-                const centers = kidsOf(node.id)
-                    .map((id) => { const y = yOf.get(id); const child = byId.get(id); return y === undefined || !child ? undefined : y + child.height / 2; })
-                    .filter((value): value is number => value !== undefined);
-                if (centers.length) yOf.set(node.id, centers.reduce((sum, value) => sum + value, 0) / centers.length - node.height / 2);
-            }
-            compact(layers[level]);
-        }
-    }
-
-    const columnWidth = layers.map((layer) => Math.max(0, ...layer.map((node) => node.width || 0)));
-
-    // 折行：一层一列会一直往右排，长链画布最后被拉成一条细带（截图里缩放到 9%，什么都看不清）。
-    // 按「宽高比接近 1.6」自动决定每带几列，而不是固定宽度——8 个节点和 50 个节点都要能看。
-    const columnCount = maxDepth + 1;
-    // 每排固定 6 个，一排一排往下：超过 6 列就折到下一排，最后一行不足 6 个就少排几个。
-    const perBand = Math.min(BAND_COLUMNS, columnCount);
-    const bands: number[][] = [];
-    for (let level = 0; level < columnCount; level += perBand) {
-        bands.push(Array.from({ length: Math.min(perBand, columnCount - level) }, (_, offset) => level + offset));
-    }
-
-    const positions = new Map<string, { x: number; y: number }>();
-    let bandTop = 0, width = 0;
-    for (const band of bands) {
-        // 带内保留原来的纵向相对位置，只减去最小 y 对齐到带顶。
-        // 不能重新压紧：同一条链的 4 个节点本来都在 y=0，压紧会变成竖着排，带高翻四倍。
-        const members = band.flatMap((level) => layers[level]);
-        const minY = Math.min(...members.map((node) => yOf.get(node.id) ?? 0));
-        const bandY = new Map<string, number>();
-        for (const node of members) bandY.set(node.id, (yOf.get(node.id) ?? 0) - minY);
-        let x = 0;
-        for (const level of band) {
-            for (const node of layers[level]) {
-                positions.set(node.id, { x: x + (columnWidth[level] - (node.width || 0)) / 2, y: (bandY.get(node.id) ?? 0) + bandTop });
-            }
-            x += columnWidth[level] + COLUMN_GAP;
-        }
-        const bandHeight = Math.max(0, ...members.map((node) => (bandY.get(node.id) ?? 0) + node.height));
-        bandTop += bandHeight + BAND_GAP;
-        width = Math.max(width, x - COLUMN_GAP);
-    }
-    return { positions, width, height: Math.max(0, bandTop - BAND_GAP) };
 }
