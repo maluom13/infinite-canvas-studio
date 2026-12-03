@@ -141,18 +141,128 @@ async function stopService() {
     });
 }
 
-type GrokAccount = { token?: string; pool?: string; status?: string; quota?: Record<string, { remaining?: number; total?: number }> };
+type GrokQuota = { remaining?: number; total?: number; window_seconds?: number };
+type GrokAccount = {
+    token?: string;
+    pool?: string;
+    status?: string;
+    quota?: Record<string, GrokQuota>;
+    use_count?: number;
+    fail_count?: number;
+    last_used_at?: number | null;
+    last_fail_reason?: string | null;
+    tags?: string[];
+};
 
-async function listAccounts(): Promise<Array<{ masked: string; pool: string; status: string; remaining: number }>> {
+/** 上游的 mode key → 面板上的中文说法。顺序就是展示顺序。 */
+const QUOTA_MODES: Array<{ key: string; label: string; kind: "image" | "chat" }> = [
+    { key: "fast", label: "出图", kind: "image" },
+    { key: "auto", label: "出图·标准", kind: "image" },
+    { key: "expert", label: "出图·专家", kind: "image" },
+    { key: "heavy", label: "出图·Heavy", kind: "image" },
+    { key: "console", label: "对话", kind: "chat" },
+];
+
+const POOL_LABELS: Record<string, string> = {
+    basic: "基础号（免费）",
+    super: "SuperGrok",
+    heavy: "SuperGrok Heavy",
+};
+
+/**
+ * 上游 `/admin/api/tokens` 把额度裁成只剩 remaining/total，窗口被丢了。
+ * 这里按上游 quota_defaults 的固定口径补回来：basic 的 fast 是每天 30，console 是每小时 20；
+ * 付费号各类额度都是 2 小时一档。
+ */
+function windowFallback(pool: string, key: string) {
+    if (key === "console") return 3600;
+    return pool === "basic" ? 86400 : 7200;
+}
+
+export type GrokPublicAccount = {
+    masked: string;
+    pool: string;
+    poolLabel: string;
+    status: string;
+    quotas: Array<{ key: string; label: string; kind: "image" | "chat"; remaining: number; total: number; windowSeconds: number }>;
+    imageRemaining: number;
+    chatRemaining: number;
+    useCount: number;
+    failCount: number;
+    lastUsedAt: number | null;
+    lastFailReason: string | null;
+    tags: string[];
+    canImagine: boolean;
+    canVideo: boolean;
+};
+
+/** 拿完整 token 列表（只在桥内部用，不往外发）。 */
+async function rawAccounts(): Promise<GrokAccount[]> {
     const response = await localFetch(`/admin/api/tokens?app_key=${encodeURIComponent(await appKey())}`, { timeout: 15000 });
     if (!response.ok) return [];
     const payload = (await response.json()) as { tokens?: GrokAccount[] };
-    return (payload.tokens || []).map((row) => ({
+    return payload.tokens || [];
+}
+
+/** 面板要看的账号信息：额度分模式列出来，而不是加成一个看不懂的数字。 */
+function describeAccount(row: GrokAccount): GrokPublicAccount {
+    const pool = row.pool || "basic";
+    const quotas = QUOTA_MODES.map(({ key, label, kind }) => {
+        const quota = row.quota?.[key] || {};
+        return {
+            key,
+            label,
+            kind,
+            remaining: Number(quota.remaining ?? 0),
+            total: Number(quota.total ?? 0),
+            windowSeconds: Number(quota.window_seconds ?? 0) || windowFallback(pool, key),
+        };
+    }).filter((item) => item.total > 0 || item.remaining > 0);
+
+    const imageRemaining = quotas.filter((item) => item.kind === "image").reduce((sum, item) => sum + item.remaining, 0);
+    const chatRemaining = quotas.filter((item) => item.kind === "chat").reduce((sum, item) => sum + item.remaining, 0);
+    const paid = pool === "super" || pool === "heavy";
+
+    return {
         masked: row.token ? `…${row.token.slice(-6)}` : "未知账号",
-        pool: row.pool || "basic",
+        pool,
+        poolLabel: POOL_LABELS[pool] || pool,
         status: row.status || "active",
-        remaining: Number(row.quota?.fast?.remaining ?? 0) + Number(row.quota?.expert?.remaining ?? 0),
-    }));
+        quotas,
+        imageRemaining,
+        chatRemaining,
+        useCount: Number(row.use_count ?? 0),
+        failCount: Number(row.fail_count ?? 0),
+        lastUsedAt: row.last_used_at ?? null,
+        lastFailReason: row.last_fail_reason ?? null,
+        tags: row.tags || [],
+        canImagine: imageRemaining > 0,
+        canVideo: paid,
+    };
+}
+
+async function listAccounts(): Promise<GrokPublicAccount[]> {
+    return (await rawAccounts()).map(describeAccount);
+}
+
+/** 让上游去 grok.com 拉一次真实额度（导入时已经拉过，这里给面板一个手动按钮）。 */
+async function refreshAccounts() {
+    const tokens = (await rawAccounts()).map((row) => row.token).filter((token): token is string => Boolean(token));
+    const query = new URLSearchParams({ app_key: await appKey() });
+    if (!tokens.length) return { refreshed: 0 };
+    query.set("all_manageable", "1");
+    const response = await localFetch(`/admin/api/batch/refresh?${query.toString()}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tokens: [] }),
+        timeout: 90000,
+    });
+    if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw new Error(text.slice(0, 200) || `刷新失败（HTTP ${response.status}）`);
+    }
+    const payload = (await response.json().catch(() => ({}))) as { results?: unknown[] };
+    return { refreshed: Array.isArray(payload.results) ? payload.results.length : tokens.length };
 }
 
 /** 从登录用的浏览器里读 Cookie，取 Grok 的 sso。 */
@@ -263,6 +373,12 @@ export function grokBridge(): Plugin {
                             setupLog: await setupLog(),
                             port: DEFAULT_PORT,
                             accounts,
+                            // 免费号只能用 lite 出图；Pro/编辑/视频要 SuperGrok，面板据此只挂能用的模型。
+                            entitlement: {
+                                image: accounts.length > 0,
+                                imagePro: accounts.some((account) => account.pool === "super" || account.pool === "heavy"),
+                                video: accounts.some((account) => account.canVideo),
+                            },
                             profile: profileDir(),
                         });
                         return;
@@ -303,6 +419,11 @@ export function grokBridge(): Plugin {
                     }
                     if (url.pathname === "/grok/accounts") {
                         json(200, { accounts: (await healthy()) ? await listAccounts().catch(() => []) : [] });
+                        return;
+                    }
+                    if (url.pathname === "/grok/accounts/refresh" && req.method === "POST") {
+                        if (!(await healthy())) throw new Error("Grok 服务没在运行，先点「启动 Grok 服务」");
+                        json(200, { ok: true, ...(await refreshAccounts()), accounts: await listAccounts().catch(() => []) });
                         return;
                     }
                     if (url.pathname === "/grok/netcheck") {

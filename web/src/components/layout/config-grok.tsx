@@ -11,7 +11,23 @@ import { syncGrokChannel } from "@/services/grok-sync";
  * 图片/视频要付费账号（SuperGrok）；免费号只有 console 聊天额度，这里不展示那些模型。
  */
 
-type Account = { masked?: string; pool?: string; status?: string; remaining?: number };
+type Quota = { key?: string; label?: string; kind?: string; remaining?: number; total?: number; windowSeconds?: number };
+type Account = {
+    masked?: string;
+    pool?: string;
+    poolLabel?: string;
+    status?: string;
+    quotas?: Quota[];
+    imageRemaining?: number;
+    chatRemaining?: number;
+    useCount?: number;
+    failCount?: number;
+    lastUsedAt?: number | null;
+    lastFailReason?: string | null;
+    tags?: string[];
+    canImagine?: boolean;
+    canVideo?: boolean;
+};
 type Status = {
     installed?: boolean;
     python?: boolean;
@@ -20,7 +36,25 @@ type Status = {
     setupLog?: string[];
     port?: number;
     accounts?: Account[];
+    entitlement?: { image?: boolean; imagePro?: boolean; video?: boolean };
 };
+
+/** 额度窗口 → 人话。 */
+function windowText(seconds?: number) {
+    if (!seconds || seconds <= 0) return "";
+    if (seconds <= 3600) return "每小时";
+    if (seconds <= 86400) return "每天";
+    if (seconds <= 604800) return "每周";
+    return `每 ${Math.round(seconds / 86400)} 天`;
+}
+
+function timeText(value?: number | null) {
+    if (!value) return "从未";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "从未";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 export function ConfigGrok() {
     const [status, setStatus] = useState<Status>({});
@@ -82,6 +116,23 @@ export function ConfigGrok() {
             setNet((await response.json()) as typeof net);
         } catch {
             setError("网络自检没跑起来，刷新一下");
+        } finally {
+            setBusy("");
+        }
+    };
+
+    const refreshQuota = async () => {
+        setBusy("refresh-quota");
+        setError("");
+        setMessage("");
+        try {
+            const response = await fetch("/grok/accounts/refresh", { method: "POST", headers: { "X-Canvas-Local": "1" } });
+            const data = (await response.json()) as { ok?: boolean; refreshed?: number; error?: { message?: string } };
+            if (!response.ok || data.ok === false) throw new Error(data.error?.message || "刷新失败");
+            setMessage(`额度已刷新（${data.refreshed ?? 0} 个账号）`);
+            await load();
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : "刷新失败");
         } finally {
             setBusy("");
         }
@@ -153,16 +204,108 @@ export function ConfigGrok() {
                 />
             ) : null}
 
+            {accounts.length && !status.entitlement?.imagePro ? (
+                <Alert
+                    showIcon
+                    type="warning"
+                    title="当前登录的是免费号"
+                    description={
+                        <span className="text-xs">
+                            能出的只有 Lite 图（默认 30 张/天）。Pro 出图、图片编辑、视频都要 SuperGrok 或 X Premium+：
+                            在打开的登录窗口里换成付费号再导入一次即可，两个号可以同时留在列表里。
+                        </span>
+                    }
+                />
+            ) : null}
+
             {accounts.length ? (
                 <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs opacity-65">
+                        <span>共 {accounts.length} 个账号</span>
+                        <span>·</span>
+                        <span>可用 {accounts.filter((account) => account.status === "active").length}</span>
+                        <span>·</span>
+                        <span>
+                            出图额度{" "}
+                            {accounts.reduce((sum, account) => sum + (account.imageRemaining ?? 0), 0)}
+                        </span>
+                        <span>·</span>
+                        <span>视频 {status.entitlement?.video ? "可用" : "需 SuperGrok"}</span>
+                        <Button
+                            className="ml-auto"
+                            size="small"
+                            type="link"
+                            loading={busy === "refresh-quota"}
+                            onClick={() => void refreshQuota()}
+                        >
+                            刷新额度
+                        </Button>
+                    </div>
                     {accounts.map((account, index) => (
-                        <div key={`${account.masked}-${index}`} className="flex flex-wrap items-center gap-3 rounded-lg border p-2 text-sm">
-                            <span className="min-w-0 flex-1 truncate">{account.masked || "账号"}</span>
-                            <span className="opacity-65">{account.pool || "basic"}</span>
-                            <span className="opacity-65">{typeof account.remaining === "number" ? `剩 ${account.remaining}` : "额度未知"}</span>
-                            {account.status === "active" ? <Tag color="success">可用</Tag> : <Tag color="error">{account.status || "异常"}</Tag>}
+                        <div key={`${account.masked}-${index}`} className="space-y-2 rounded-lg border p-3 text-sm">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-[13px]">{account.masked || "账号"}</span>
+                                <Tag color={account.pool === "super" || account.pool === "heavy" ? "gold" : "default"}>
+                                    {account.poolLabel || account.pool || "basic"}
+                                </Tag>
+                                {account.status === "active" ? <Tag color="success">可用</Tag> : <Tag color="error">{account.status || "异常"}</Tag>}
+                                {account.canVideo ? <Tag color="blue">可出视频</Tag> : null}
+                            </div>
+
+                            {account.quotas?.length ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                    {account.quotas.map((quota) => (
+                                        <span
+                                            key={quota.key}
+                                            className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs"
+                                        >
+                                            <span className="opacity-70">{quota.label}</span>
+                                            <span className="font-medium">
+                                                {quota.remaining ?? 0}
+                                                <span className="opacity-55">/{quota.total ?? 0}</span>
+                                            </span>
+                                            {windowText(quota.windowSeconds) ? (
+                                                <span className="opacity-45">· {windowText(quota.windowSeconds)}</span>
+                                            ) : null}
+                                        </span>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="text-xs opacity-55">还没有额度数据，点右上「刷新额度」拉一次。</div>
+                            )}
+
+                            <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs opacity-55">
+                                <span>已生成 {account.useCount ?? 0} 次</span>
+                                <span>失败 {account.failCount ?? 0} 次</span>
+                                <span>最近使用 {timeText(account.lastUsedAt)}</span>
+                                {account.tags?.includes("nsfw") ? <span>已开 NSFW</span> : null}
+                            </div>
+
+                            {account.lastFailReason ? (
+                                <div className="text-xs text-red-500">最近失败：{account.lastFailReason}</div>
+                            ) : null}
+
+                            {!account.canVideo && account.canImagine ? (
+                                <div className="text-xs opacity-50">
+                                    免费号只能出 Lite 图；Pro 出图、图片编辑、视频要 SuperGrok / X Premium+。
+                                </div>
+                            ) : null}
+                            {!account.canImagine ? (
+                                <div className="text-xs text-amber-500">
+                                    这个号现在没有出图额度（图片 0）。等额度重置，或换一个开了 SuperGrok 的号。
+                                </div>
+                            ) : null}
                         </div>
                     ))}
+                </div>
+            ) : null}
+
+            {status.entitlement?.image ? (
+                <div className="text-xs opacity-60">
+                    已挂到画布的模型：
+                    {status.entitlement.imagePro ? "grok-imagine-image · grok-imagine-image-pro · grok-imagine-image-lite" : "grok-imagine-image-lite"}
+                    {status.entitlement.imagePro ? " · grok-imagine-image-edit" : ""}
+                    {status.entitlement.video ? " · grok-imagine-video" : ""}
                 </div>
             ) : null}
 
