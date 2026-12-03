@@ -7,6 +7,10 @@ const COLUMN_GAP = 56;
 const ROW_GAP = 48;
 /** 两条互不相干的流程之间留更大的空，避免看起来像同一张图的两个分支。 */
 const BLOCK_GAP = 160;
+/** 单块最大宽度：超了就折到下一行带，避免长链画布被拉成一条细带。 */
+const FLOW_MAX_WIDTH = 2400;
+/** 折行后行带之间的间距。 */
+const BAND_GAP = 140;
 /** 没有连线的散落素材：横向排成几行，不再被拉成一条长竖列。 */
 const LOOSE_GAP = 40;
 const LOOSE_ROW_WIDTH = 2600;
@@ -211,18 +215,48 @@ function layoutFlow(flow: CanvasNodeData[], children: Map<string, string[]>, par
     }
 
     const columnWidth = layers.map((layer) => Math.max(0, ...layer.map((node) => node.width || 0)));
-    const columnX: number[] = [];
-    let x = 0;
-    for (let level = 0; level <= maxDepth; level++) { columnX[level] = x; x += columnWidth[level] + COLUMN_GAP; }
-    const positions = new Map<string, { x: number; y: number }>();
-    let height = 0, width = 0;
-    layers.forEach((layer, level) => {
-        for (const node of layer) {
-            const point = { x: columnX[level] + (columnWidth[level] - (node.width || 0)) / 2, y: yOf.get(node.id) ?? top };
-            positions.set(node.id, point);
-            height = Math.max(height, point.y + node.height);
-            width = Math.max(width, point.x + node.width);
+
+    // 折行：一层一列会一直往右排，长链画布最后被拉成一条细带（截图里缩放到 9%，什么都看不清）。
+    // 按「宽高比接近 1.6」自动决定每带几列，而不是固定宽度——8 个节点和 50 个节点都要能看。
+    const columnCount = maxDepth + 1;
+    const avgColumn = columnWidth.reduce((sum, value) => sum + value, 0) / columnCount + COLUMN_GAP;
+    const avgRow = Math.max(...flow.map((node) => node.height || 0), 240) + ROW_GAP;
+    // 小图（≤5 列）本来就在一屏里，不折行；长链才折，且每带至少 4 列，避免折得太碎。
+    let perBand = columnCount;
+    if (columnCount > 5) {
+        let bestScore = Number.POSITIVE_INFINITY;
+        for (let candidate = 4; candidate <= Math.min(10, columnCount); candidate += 1) {
+            const bandCount = Math.ceil(columnCount / candidate);
+            const guessWidth = candidate * avgColumn;
+            const guessHeight = bandCount * avgRow + (bandCount - 1) * BAND_GAP;
+            const score = Math.abs(Math.log(guessWidth / guessHeight) - Math.log(1.6));
+            if (score < bestScore) { bestScore = score; perBand = candidate; }
         }
-    });
-    return { positions, width, height };
+    }
+    const bands: number[][] = [];
+    for (let level = 0; level < columnCount; level += perBand) {
+        bands.push(Array.from({ length: Math.min(perBand, columnCount - level) }, (_, offset) => level + offset));
+    }
+
+    const positions = new Map<string, { x: number; y: number }>();
+    let bandTop = 0, width = 0;
+    for (const band of bands) {
+        // 带内保留原来的纵向相对位置，只减去最小 y 对齐到带顶。
+        // 不能重新压紧：同一条链的 4 个节点本来都在 y=0，压紧会变成竖着排，带高翻四倍。
+        const members = band.flatMap((level) => layers[level]);
+        const minY = Math.min(...members.map((node) => yOf.get(node.id) ?? 0));
+        const bandY = new Map<string, number>();
+        for (const node of members) bandY.set(node.id, (yOf.get(node.id) ?? 0) - minY);
+        let x = 0;
+        for (const level of band) {
+            for (const node of layers[level]) {
+                positions.set(node.id, { x: x + (columnWidth[level] - (node.width || 0)) / 2, y: (bandY.get(node.id) ?? 0) + bandTop });
+            }
+            x += columnWidth[level] + COLUMN_GAP;
+        }
+        const bandHeight = Math.max(0, ...members.map((node) => (bandY.get(node.id) ?? 0) + node.height));
+        bandTop += bandHeight + BAND_GAP;
+        width = Math.max(width, x - COLUMN_GAP);
+    }
+    return { positions, width, height: Math.max(0, bandTop - BAND_GAP) };
 }
