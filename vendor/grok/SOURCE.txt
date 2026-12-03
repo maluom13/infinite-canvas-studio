@@ -1,0 +1,4 @@
+Grok2API（jiujiu532 的二次开发版，基于 Chenyme 的 Grok2API）
+提交：ef7fb4f224062be15ab8745389a5c13ab4dc846b（2026-12-01）
+许可证：MIT，完整文本见解压后的 LICENSE
+用途：本机把 grok.com 的图片/视频能力转成 OpenAI 兼容接口，账号与登录态都在使用者自己的 Grok 账号里。

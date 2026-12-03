@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## v0.21.55 - 2026-12-03
+
++ [新增] **Grok 通道**（配置 → Grok）：和 Flow 一样登录自己的 Grok 账号，不买 API。
+      本地跑 Grok2API（MIT，随包 557KB 源码），它本身就是 OpenAI 兼容，所以只做转发 + 登录态导入。
+      · 「一键安装」用 uv 自带 Python 3.13（不动系统 Python）再装依赖，约 2–4 分钟；
+      · 「打开登录页」独立 Chrome profile 打开 grok.com，登录后点「我已登录，导入账号」，
+        Cookie 里的 `sso` 由 CDP 直接读取，不用手抄；
+      · 模型：`grok-imagine-image-lite` / `grok-imagine-image` / `grok-imagine-image-edit` / `grok-imagine-video`；
+      · 面板附「网络自检」（grok.com 到不到）与「打开管理页」（没起服务会自动拉起）。
++ [说明] Grok Imagine 的图片/视频需要付费账号（SuperGrok / X Premium+），免费号只有 console 聊天额度。
++ [测试] 全量 81 项通过；类型检查、构建通过。
+
 ## v0.21.54 - 2026-12-03
 
 + [修] Flow 面板一直显示「这台机器还没有 Flow 服务」并给出「一键安装」，但点下去又回「已经装好了」。

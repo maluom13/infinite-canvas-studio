@@ -415,6 +415,22 @@ v0.21.52 起多了一条 Flow 通道：同样不买官方 API，而是用你的 
 - 用自动化驱动自己的账号有被 Google 风控的可能，**只用自己的号，不要多号轮换**。
 - 服务与数据都在 `<数据目录>\flow2api`，覆盖程序不会丢登录态；端口 18620。
 
+### Grok 通道（可选，用你自己的 Grok 账号）
+
+v0.21.55 起多了一条 Grok 通道，形态和 Flow 一样：登录自己的 X / Grok 账号，本地 Grok2API（MIT）把 grok.com 的图片/视频能力转成 OpenAI 接口。
+
+1. 画布 → 配置 → **Grok** → 「一键安装 Grok 通道」（用 uv 自带 Python 3.13，约 2–4 分钟）
+2. 「启动 Grok 服务」→「打开登录页」
+3. 浏览器里登录 X / Grok，回画布点「我已登录，导入账号」
+4. 渠道自动建好，模型下拉里出现 `Grok`（4 个 Imagine 模型）
+
+要点：
+
+- **需要付费账号**：`grok-imagine-image*` / `grok-imagine-video` 只对付费账号（SuperGrok / X Premium+）开放；免费号只有 console 聊天额度。
+- 登录用独立 Chrome profile（`<数据目录>\browser-profiles\grok`），Cookie 由本地服务读取，不用手抄。
+- grok.com 需要代理；面板「网络自检」会直接告诉你到不到。
+- 服务与数据在 `<数据目录>\grok`（含 `.venv`、`data`、`logs`），覆盖程序不会丢登录态；端口 18630。
+
 ### 排查
 
 画布打开这个地址，会直接说是哪一层断了：
