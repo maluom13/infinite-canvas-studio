@@ -615,6 +615,29 @@ export function grokBridge(): Plugin {
                               req.on("end", () => resolve(Buffer.concat(chunks)));
                           });
                     const key = await appKey();
+                    // 参考图走 /images/edits：上游只接受 `image[]`（可多个），画布发的是 `image`，
+                    // 直接转发会被判 422「Field required」。免费号则根本没有编辑模型，早点说清楚。
+                    const isEdits = target.startsWith("/v1/images/edits");
+                    if (isEdits) {
+                        const pools = await listAccounts().catch(() => []);
+                        const canEdit = pools.some((account) => account.pool === "super" || account.pool === "heavy");
+                        if (!canEdit) {
+                            return json(400, {
+                                error: {
+                                    message:
+                                        "这台机器登录的是免费 Grok 号：参考图 / 图片编辑需要 SuperGrok（或 X Premium+）。" +
+                                        "可以先去掉参考图，用纯文字出图；或到「配置 → Grok」换成付费号再试。",
+                                },
+                            });
+                        }
+                    }
+                    let outBody = bodyBuffer;
+                    if (isEdits && outBody) {
+                        const text = outBody.toString("latin1");
+                        if (text.includes('name="image"')) {
+                            outBody = Buffer.from(text.split('name="image"').join('name="image[]"'), "latin1");
+                        }
+                    }
                     const send = () =>
                         localFetch(target, {
                             method: req.method,
@@ -622,7 +645,7 @@ export function grokBridge(): Plugin {
                                 "Content-Type": String(req.headers["content-type"] || "application/json"),
                                 Authorization: `Bearer ${key}`,
                             },
-                            body: bodyBuffer as unknown as BodyInit | undefined,
+                            body: outBody as unknown as BodyInit | undefined,
                             timeout: 15 * 60 * 1000,
                         });
                     let upstream = await send();
