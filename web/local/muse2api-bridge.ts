@@ -805,6 +805,34 @@ export function muse2apiBridge(): Plugin {
     return {
         name: "lingjing-muse2api-bridge",
         configureServer(server) {
+            // Muse 偶尔会被系统或安装器发一个 Ctrl+C 带走（logs/service.log 里只剩一个 ^C），
+            // 画布这边只表现为「连不上 127.0.0.1:18610」，得让客户自己去面板点启动。
+            // 装好之后每 45 秒探一次，掉了就自己拉起来。
+            let watchdogBusy = false;
+            const watchdog = setInterval(async () => {
+                if (watchdogBusy) return;
+                try {
+                    const home = findMuse2apiHome();
+                    if (!home) return;
+                    if (!existsSync(resolve(home, "app.py"))) return;
+                    if (!existsSync(resolve(home, "venv", "Scripts", "python.exe"))) return;
+                    const base = resolveMuse2apiBase(home);
+                    if (!base) return;
+                    if (await waitHealth(base, 1, 0)) return;
+                    const port = Number(new URL(base).port);
+                    // 端口被别人占着就别抢（可能是客户自己另开的 MuseCanvas）
+                    if (port && (await isPortListening(port))) return;
+                    watchdogBusy = true;
+                    const result = await startMuseService(home);
+                    if (result.ok) console.log(`[muse] 自动重启：${result.message}`);
+                } catch {
+                    // 探不到就算了，下一轮再看
+                } finally {
+                    watchdogBusy = false;
+                }
+            }, 45_000);
+            watchdog.unref?.();
+
             // 探测：用来判断面板该显示哪一套、模型要不要接进来
             server.middlewares.use("/muse2api/probe", async (req, res) => {
                 if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
