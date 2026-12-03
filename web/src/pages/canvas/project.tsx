@@ -82,6 +82,7 @@ import {
 } from "@/lib/canvas/canvas-generation-helpers";
 import { getNodeDefinition, isBuiltinNodeType as isBuiltinType, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
 import { registerBuiltinNodes } from "@/components/canvas/nodes/builtin-nodes";
+import { CanvasTasksModal } from "@/components/canvas/canvas-tasks-modal";
 import { CanvasPluginManagerModal } from "@/components/canvas/canvas-plugin-manager-modal";
 import { CanvasRefreshShell } from "@/components/canvas/canvas-refresh-shell";
 import { CanvasTopBar } from "@/components/canvas/canvas-top-bar";
@@ -3793,22 +3794,19 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     </div> : null)}{!characterAssets.length ? <div className="py-4 text-center text-xs opacity-60">还没有保存角色</div> : null}</div>
                 </Modal>
                 {publishVideoNode ? <PublicationDialog key={`${projectId}:${publishVideoNode.id}`} node={publishVideoNode} projectId={projectId} platforms={publishPlatforms} onClose={() => { setPublishVideoNode(null); setPublishPlatforms(undefined); }} /> : null}
-                <Modal title="当前画布任务" open={tasksOpen} onCancel={() => setTasksOpen(false)} footer={null}>
-                    <p className="mb-3 text-xs opacity-60">后台拆段任务会在关闭页面后继续；普通生成节点刷新后按已保存的任务编号恢复查询。</p>
-                    {backgroundRemake.error ? <p className="mb-3 text-sm text-red-500">{backgroundRemake.error}</p> : null}
-                    {backgroundRemake.jobs.map((job) => <div key={job.id} className="mb-3 rounded-lg border p-3" style={{ borderColor: theme.toolbar.border }}>
-                        <div className="text-sm font-medium">后台拆段复刻 · {({ uploading: "等待上传", queued: "等待切分", splitting: "正在切分", running: "逐段生成中", paused: "已暂停", completed: "已完成" })[job.state]}</div>
-                        <div className="mt-1 text-xs opacity-70">已完成 {job.segments.filter((segment) => segment.state === "completed").length} / {job.segments.length || "待切分"} 段。{job.state === "uploading" ? "原视频尚未上传完成，请重新打开拆段复刻上传。" : "任务及结果已保存在本机。"}</div>
-                        <div className="mt-1 text-xs opacity-70">遮挡分析完成 {job.segments.filter((segment) => segment.faceAnalysis).length} 段；分析与生成均由后台执行。</div>
-                        {job.error ? <div className="mt-1 text-xs text-red-500">{job.error}</div> : null}
-                        <div className="mt-2 flex gap-2">
-                            {["queued", "splitting", "running"].includes(job.state) ? <Button size="small" onClick={() => { void remakeCommand(job.id, "pause").then(() => message.info("将在当前步骤完成后暂停")).catch((error) => message.error(error.message)); }}>当前步骤完成后暂停</Button> : null}
-                            {job.state === "paused" ? <Button size="small" onClick={() => { void remakeCommand(job.id, job.segments.some((segment) => segment.state === "failed") ? "retry" : "resume").then(() => message.success("已恢复后台任务")).catch((error) => message.error(error.message)); }}>{job.segments.some((segment) => segment.state === "failed") ? "重试失败段并继续（消耗额度）" : "继续任务"}</Button> : null}
-                            {job.segments.length ? <Button size="small" onClick={() => setRemakeFramesJob(job)}>抽帧验片</Button> : null}
-                        </div>
-                    </div>)}
-                    <div className="max-h-[60vh] space-y-2 overflow-y-auto">{nodes.filter((node) => node.metadata?.status === "loading" || node.metadata?.status === "error" || Boolean(node.metadata?.videoTaskId) || Boolean(node.metadata?.images?.some((image) => image.taskId))).map((node) => <div key={node.id} className="rounded-lg border border-stone-200 p-3 dark:border-stone-800"><div className="flex items-center justify-between gap-2"><span className="min-w-0 truncate text-sm font-medium">{node.title || "生成任务"}</span><span className="shrink-0 text-xs">{node.metadata?.status === "loading" ? "进行中" : node.metadata?.status === "error" ? "失败或中断" : "已完成"}</span></div><div className="mt-1 break-all text-xs opacity-60">{node.metadata?.videoTaskId || node.metadata?.images?.map((image) => image.taskId).filter(Boolean).join("、") || (node.metadata?.backgroundRemakeId ? "由后台任务管理，进度见上方" : "没有保存任务编号")}</div>{node.metadata?.errorDetails ? <div className="mt-1 text-xs text-red-500">{node.metadata.errorDetails}</div> : null}<Button size="small" type="text" onClick={() => { setTasksOpen(false); focusNode(node.id); }}>定位节点</Button></div>)}{!backgroundRemake.jobs.length && !nodes.some((node) => node.metadata?.status === "loading" || node.metadata?.status === "error" || node.metadata?.videoTaskId || node.metadata?.images?.some((image) => image.taskId)) ? <div className="py-5 text-center text-sm opacity-60">当前没有可显示的任务</div> : null}</div>
-                </Modal>
+                <CanvasTasksModal
+                    open={tasksOpen}
+                    onClose={() => setTasksOpen(false)}
+                    jobs={backgroundRemake.jobs}
+                    nodes={nodes}
+                    onResume={(job) => {
+                        void remakeCommand(job.id, job.segments.some((segment) => segment.state === "failed") ? "retry" : "resume")
+                            .then(() => message.success("已恢复后台任务"))
+                            .catch((error) => message.error(error.message));
+                    }}
+                    onFrames={(job) => setRemakeFramesJob(job as unknown as Parameters<typeof setRemakeFramesJob>[0])}
+                    onLocate={(nodeId) => { setTasksOpen(false); focusNode(nodeId); }}
+                />
                 {remakeFramesJob ? <RemakeFramesModal key={remakeFramesJob.id} job={backgroundRemake.jobs.find((item) => item.id === remakeFramesJob.id) || remakeFramesJob} onClose={() => setRemakeFramesJob(null)} /> : null}
                 <Modal title="拆段复刻" open={remakeVideoVisible && Boolean(remakeVideoNode)} confirmLoading={remakeVideoBusy} okText="拆分并开始复刻" cancelText={remakeVideoBusy ? "收起窗口" : "取消"} closable mask={{ closable: true }} onCancel={() => { setRemakeVideoVisible(false); if (!remakeVideoBusy) setRemakeVideoNode(null); }} onOk={async () => {
                     const node = remakeVideoNode;

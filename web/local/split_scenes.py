@@ -39,14 +39,24 @@ for index, (begin, finish) in enumerate(scenes):
     clip = os.path.join(work, f'scene-{index:05d}.mp4')
     frame = os.path.join(work, f'scene-{index:05d}.jpg')
     # 源视频可能是 4K/8K（手机竖拍 2160x3840 很常见）。原分辨率重编码时 x264 一帧就要
-    # 40 MB 以上缓冲，几个任务一起跑就会 malloc failed（面板上是一大段 encoder 报错）。
-    # 片段只用来给模型做参考，1080 长边足够，顺便把 60fps 降到 30fps。
-    # 长边压到 1920 以内（4K 竖拍 2160x3840 → 1080x1920）；force_divisible_by=2 保证偶数。
-    scale = "scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
-    subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-ss', str(begin), '-i', source, '-t', str(finish - begin),
-                    '-map', '0:v:0', '-map', '0:a?', '-vf', scale, '-r', '30',
-                    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2',
-                    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', clip], check=True)
+    # 40 MB 以上缓冲，几个任务一起跑或内存紧张时就会 malloc failed / Cannot allocate memory。
+    # 长边先按 1280 压（4K 竖拍 2160x3840 → 720x1280）；线程压到 1，避免和浏览器/Muse 抢内存。
+    # 片段只用于模型参考，720p 完全够；机器内存吃紧时（只剩 1 GB）再逐级降到 960 / 720。
+    for box in (1280, 960, 720):
+        scale = f"scale=w='min({box},iw)':h='min({box},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+        cmd = [ffmpeg, '-y', '-loglevel', 'error', '-ss', str(begin), '-i', source, '-t', str(finish - begin),
+               '-map', '0:v:0', '-map', '0:a?', '-vf', scale, '-r', '30',
+               '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-threads', '1', '-filter_threads', '1',
+               '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', clip]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True)
+            break
+        except subprocess.CalledProcessError as error:
+            text = (error.stderr or b'').decode('utf-8', 'replace') if isinstance(error.stderr, (bytes, bytearray)) else str(error)
+            if box == 720 or 'memory' not in text.lower():
+                raise
+            # 内存不够就换更小的尺寸再来一次
+            continue
     subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-i', clip, '-frames:v', '1', frame], check=True)
     if file_list:
         result.append({'start': begin, 'end': finish})
