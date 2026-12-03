@@ -70,6 +70,7 @@ async function healthy() {
 
 let child: ReturnType<typeof spawn> | null = null;
 let installing = false;
+process.once("exit", () => killTree(child?.pid));
 
 async function setupLog() {
     try {
@@ -78,6 +79,12 @@ async function setupLog() {
     } catch {
         return [];
     }
+}
+
+/** granian 会 fork 一个 worker：只杀父进程会留下子进程占着端口，下次启动就绑不上。 */
+function killTree(pid?: number) {
+    if (!pid) return;
+    execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => { });
 }
 
 async function startService(): Promise<{ ok: boolean; message: string }> {
@@ -120,7 +127,7 @@ async function startService(): Promise<{ ok: boolean; message: string }> {
 
 async function stopService() {
     if (child && !child.killed) {
-        child.kill();
+        killTree(child.pid);
         child = null;
     }
     await new Promise<void>((resolve) => {
