@@ -398,6 +398,23 @@ Muse 面板会显示「正在后台准备」，每 4 秒自己刷新，装好直
 
 > 想装到别的机器/端口、或想了解底层细节，看 [docs/MUSE2API.md](docs/MUSE2API.md)。
 
+### Google Flow 通道（可选，用你自己的 Google 账号）
+
+v0.21.52 起多了一条 Flow 通道：同样不买官方 API，而是用你的 Google 账号登录 [Flow](https://flow.google.com/)，由随包的 [flow2api](https://github.com/TheSmallHanCat/flow2api)（MIT）在本机转成 OpenAI 兼容接口。
+
+1. 画布 → 配置 → **Flow** → 点「一键安装 Flow 通道」（约 1–3 分钟，装 Python 依赖）
+2. 点「启动 Flow 服务」，再点「打开登录页」
+3. 在弹出的浏览器里登录 Google、进入 Flow，然后回画布点「我已登录，导入账号」
+4. 账号出现在面板里，渠道自动建好，模型下拉里出现 `Flow (Google)`
+
+要点：
+
+- 登录用**独立的 Chrome profile**（`<数据目录>\browser-profiles\flow`），不影响你平时用的浏览器；Cookie 由本地服务直接读取，不用手抄。
+- 用的是 **Google AI 套餐自带的额度**，不是按秒计费；但必须能打开 `flow.google.com`（需要代理时在 Flow 面板里配，或改 `flow2api\config\setting.toml` 的 `[proxy]`）。
+- Flow 生成前可能需要过一次验证码；第一次生成时留意打开的浏览器窗口。
+- 用自动化驱动自己的账号有被 Google 风控的可能，**只用自己的号，不要多号轮换**。
+- 服务与数据都在 `<数据目录>\flow2api`，覆盖程序不会丢登录态；端口 18620。
+
 ### 排查
 
 画布打开这个地址，会直接说是哪一层断了：

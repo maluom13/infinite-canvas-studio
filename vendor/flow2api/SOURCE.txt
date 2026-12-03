@@ -1,0 +1,3 @@
+flow2api 43faf7141e9c593f57a487128c1957f42e923653 (2026-11-27)
+MIT License, https://github.com/TheSmallHanCat/flow2api
+仅作本地转发：账号与登录态都在使用者自己的 Google 账号里。

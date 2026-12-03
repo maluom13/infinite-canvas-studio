@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## v0.21.52 - 2026-12-03
+
++ [新增] **Google Flow 通道**（配置 → Flow）：和 Muse 一样用你自己的 Google 账号登录，
+      不用买官方 API。本地跑 flow2api（MIT，随包 931KB 源码），画布自动建渠道。
+      · 「一键安装」建独立 venv（fastapi / playwright / nodriver / curl-cffi），约 1–3 分钟；
+      · 「打开登录页」用独立 Chrome profile 打开 flow.google.com，登录完点「我已登录，导入账号」，
+        Cookie 由 CDP 直接读取（含 httpOnly），不用手抄；
+      · 画布的 `/v1/images/generations`、`/v1/images/edits`、`/v1/videos` 由本地桥接转译成
+        flow2api 的 chat/completions：尺寸 → 比例后缀、秒数/模式 → `veo-3.1-*-i2v/r2v-*s-*`；
+      · 视频是异步任务：创建返回 id，轮询拿 url，和 Muse 通道行为一致；
+      · 模型下拉只放 3 个图片 + 4 个视频常用档（flow2api 公开 109 个，全放没法用）。
++ [说明] Flow 用的是 Google AI 套餐自带的额度，不是按秒计费；但需要能打开 flow.google.com
+      的网络、可能要在浏览器里过一次验证码，且自动化驱动自有账号有被风控的可能。
++ [测试] 新增 `web/local/flow-bridge.test.ts`（10 项：比例映射、视频模式拼名、multipart 解析）；
+      全量 81 项通过；类型检查、构建通过。
+
 ## v0.21.51 - 2026-12-03
 
 + [新增] 角色库每个角色多一个「锁脸提示词」按钮：一键复制标准块，粘到生成提示词开头即可。

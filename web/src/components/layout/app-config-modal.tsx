@@ -9,6 +9,7 @@ import { normalizeVideoShotValue, videoResolutionOptions, videoShotOptions } fro
 import { ChannelEditorDrawer } from "@/components/layout/channel-editor-drawer";
 import { ConfigLocalProxy } from "@/components/layout/config-local-proxy";
 import { ConfigMuse } from "@/components/layout/config-muse";
+import { ConfigFlow2api } from "@/components/layout/config-flow2api";
 import { ConfigDoubao } from "@/components/layout/config-doubao";
 import { ConfigPromptSources } from "@/components/layout/config-prompt-sources";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
@@ -186,6 +187,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                 onChange={(key) => setActiveTab(key as ConfigTabKey)}
                 items={[
                     { key: "muse", label: "Muse", children: <ConfigMuse /> },
+                    { key: "flow", label: "Flow", children: <ConfigFlow2api /> },
                     { key: "doubao", label: "豆包", children: <ConfigDoubao /> },
                     {
                         key: "channels",
