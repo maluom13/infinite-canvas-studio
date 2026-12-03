@@ -11,6 +11,8 @@ const BLOCK_GAP = 160;
 const FLOW_MAX_WIDTH = 2400;
 /** 折行后行带之间的间距。 */
 const BAND_GAP = 140;
+/** 每排固定放几个（按列算）。 */
+const BAND_COLUMNS = 6;
 /** 没有连线的散落素材：横向排成几行，不再被拉成一条长竖列。 */
 const LOOSE_GAP = 40;
 const LOOSE_ROW_WIDTH = 2600;
@@ -219,20 +221,8 @@ function layoutFlow(flow: CanvasNodeData[], children: Map<string, string[]>, par
     // 折行：一层一列会一直往右排，长链画布最后被拉成一条细带（截图里缩放到 9%，什么都看不清）。
     // 按「宽高比接近 1.6」自动决定每带几列，而不是固定宽度——8 个节点和 50 个节点都要能看。
     const columnCount = maxDepth + 1;
-    const avgColumn = columnWidth.reduce((sum, value) => sum + value, 0) / columnCount + COLUMN_GAP;
-    const avgRow = Math.max(...flow.map((node) => node.height || 0), 240) + ROW_GAP;
-    // 小图（≤5 列）本来就在一屏里，不折行；长链才折，且每带至少 4 列，避免折得太碎。
-    let perBand = columnCount;
-    if (columnCount > 5) {
-        let bestScore = Number.POSITIVE_INFINITY;
-        for (let candidate = 4; candidate <= Math.min(10, columnCount); candidate += 1) {
-            const bandCount = Math.ceil(columnCount / candidate);
-            const guessWidth = candidate * avgColumn;
-            const guessHeight = bandCount * avgRow + (bandCount - 1) * BAND_GAP;
-            const score = Math.abs(Math.log(guessWidth / guessHeight) - Math.log(1.6));
-            if (score < bestScore) { bestScore = score; perBand = candidate; }
-        }
-    }
+    // 每排固定 6 个，一排一排往下：超过 6 列就折到下一排，最后一行不足 6 个就少排几个。
+    const perBand = Math.min(BAND_COLUMNS, columnCount);
     const bands: number[][] = [];
     for (let level = 0; level < columnCount; level += perBand) {
         bands.push(Array.from({ length: Math.min(perBand, columnCount - level) }, (_, offset) => level + offset));
