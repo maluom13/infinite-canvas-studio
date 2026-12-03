@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.64',
+    [string]$Version = 'v0.21.65',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart,
@@ -556,7 +556,10 @@ if (-not $NoStart) {
     $startScript = Join-Path $Destination 'Start-InfiniteCanvas.ps1'
     if (Test-Path -LiteralPath $startScript) {
         try {
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $startScript -NoBrowser 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+            # 不要同步等它：启动脚本要拉 web / agent / Muse，慢的时候能拖几分钟，
+            # 卡在这里更新日志就停在「启动」，界面以为失败。发出去，下面按 /update/status 判结果。
+            $started = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$startScript`"", '-NoBrowser') -WindowStyle Hidden -PassThru
+            Add-PlainLog 'OK' "已请求启动服务（PID $($started.Id)）"
         } catch {
             Write-Warn2 "自动启动失败：$($_.Exception.Message)。请点桌面「无限画布」启动。"
         }
@@ -569,7 +572,7 @@ if (-not $NoStart) {
     # 必须在这里说清楚，而不是让用户自己去猜。
     $probePort = if ($webPort) { $webPort } else { 3010 }
     $running = ''
-    for ($i = 0; $i -lt 25; $i++) {
+    for ($i = 0; $i -lt 45; $i++) {
         Start-Sleep -Seconds 1
         try {
             $status = Invoke-RestMethod -Uri "http://127.0.0.1:$probePort/update/status" -TimeoutSec 3
