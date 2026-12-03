@@ -434,12 +434,13 @@ export function flowBridge(): Plugin {
                 if (!url.pathname.startsWith("/flow")) return next();
 
                 const host = req.headers.host || "";
-                const sameOrigin = req.headers.origin === `http://${host}`;
-                // 只读状态接口允许不带自定义头：面板 8 秒轮询一次，之前把它也要求带
-                // X-Canvas-Local，结果 403 → 面板以为没安装，一直显示「还没有 Flow 服务」。
-                const readOnly = req.method === "GET" && ["/flow/status", "/flow/accounts", "/flow/netcheck"].includes(url.pathname);
-                const trusted = req.headers["x-canvas-local"] === "1" || readOnly;
-                if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || !trusted || (!sameOrigin && req.headers["sec-fetch-site"] === "cross-site")) {
+                const origin = String(req.headers.origin || "");
+                // 画布的生成请求只带 Authorization，不带 X-Canvas-Local；以前这里一刀切要求
+                // 自定义头，出图/出视频全被挡成 403（面板上就显示「鉴权失败」）。
+                // 现在按来源判断：同 origin 或本机无 Origin 的请求放行，跨站请求照旧拦。
+                const sameOrigin = !origin || origin === `http://${host}`;
+                const crossSite = req.headers["sec-fetch-site"] === "cross-site";
+                if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || crossSite || !sameOrigin) {
                     res.writeHead(403).end();
                     return;
                 }

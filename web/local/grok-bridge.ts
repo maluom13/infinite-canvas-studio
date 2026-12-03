@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Plugin } from "vite";
 
@@ -87,10 +87,51 @@ function killTree(pid?: number) {
     execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => { });
 }
 
+/**
+ * 上游 Grok2API 用 `proxies={"http":..,"https":..}` 传代理，但 curl_cffi 带 `impersonate`
+ * 时这个字典会被忽略 —— 请求悄悄变成直连，国内就是 60 秒 connect timeout。
+ * `proxy=` 单值参数是好的。这里对已安装的副本做一次定点修复（幂等，只在旧写法存在时改）。
+ */
+async function patchGrokProxySession() {
+    const file = path.join(grokHome(), "app", "dataplane", "proxy", "adapters", "session.py");
+    let text = "";
+    try {
+        text = await readFile(file, "utf8");
+    } catch {
+        return;
+    }
+    if (!text.includes('kwargs.setdefault("proxies"')) return;
+    const next = text.replace(
+        /[ \t]*scheme = urlparse\(proxy_url\)\.scheme\.lower\(\)\r?\n[ \t]*if scheme\.startswith\("socks"\):\r?\n[ \t]*kwargs\.setdefault\("proxy", proxy_url\)\r?\n[ \t]*else:\r?\n[ \t]*kwargs\.setdefault\("proxies", \{"http": proxy_url, "https": proxy_url\}\)/,
+        '        # 统一用 proxy= 单值：proxies= 字典在带 impersonate 时会被 curl_cffi 忽略（会直连超时）\n        kwargs.setdefault("proxy", proxy_url)',
+    );
+    if (next !== text) await writeFile(file, next, "utf8");
+}
+
+/** 读一下服务当前的出口设置，面板上直接显示「直连 / 代理 xxx」，省得客户猜。 */
+async function egressInfo() {
+    try {
+        const text = await readFile(path.join(grokHome(), "data", "config.toml"), "utf8");
+        const section = /\[proxy\.egress\]([\s\S]*?)(?:\n\[|$)/.exec(text)?.[1] || "";
+        const mode = /^\s*mode\s*=\s*"([^"]*)"/m.exec(section)?.[1] || "direct";
+        const proxy = /^\s*proxy_url\s*=\s*"([^"]*)"/m.exec(section)?.[1] || "";
+        return { mode, proxy };
+    } catch {
+        return { mode: "direct", proxy: "" };
+    }
+}
+
 async function startService(): Promise<{ ok: boolean; message: string }> {
     if (await healthy()) return { ok: true, message: "服务已经在运行" };
     if (!existsSync(path.join(grokHome(), "app", "main.py"))) return { ok: false, message: "还没安装 Grok 服务" };
     if (!existsSync(grokPython())) return { ok: false, message: "Grok 的 Python 环境还没装好" };
+
+    // 先确认出口：直连不通就写代理，否则服务起来也用不了（21 秒后 connect timeout）
+    const egress = await ensureEgressProxy();
+    // 图片/视频地址改成本地：assets.grok.com 在国内既连不上、带 Cookie 取也 403
+    await ensureLocalFileUrls();
+    // 旧安装副本里 proxies= 写法不生效，起服务前修掉
+    await patchGrokProxySession();
 
     const env = { ...process.env };
     // Windows 上 http_proxy / HTTP_PROXY 两份会让 Start-Process 类调用报「字典中已添加项」。
@@ -120,7 +161,7 @@ async function startService(): Promise<{ ok: boolean; message: string }> {
     }
     for (let i = 0; i < 40; i += 1) {
         await sleep(1000);
-        if (await healthy()) return { ok: true, message: "服务已启动" };
+        if (await healthy()) return { ok: true, message: `服务已启动（${egress.message}）` };
     }
     return { ok: false, message: "等了 40 秒还没起来，看 grok\logs" };
 }
@@ -130,15 +171,24 @@ async function stopService() {
         killTree(child.pid);
         child = null;
     }
+    // netstat 里的 PID 可能是 granian 的父进程，而父进程先退出、worker 还占着端口，
+    // 按 PID 杀就成了「杀了个不存在的进程」。改成按命令行找 granian 进程树。
     await new Promise<void>((resolve) => {
-        execFile("netstat", ["-ano", "-p", "TCP"], { windowsHide: true }, (error, stdout) => {
-            if (error) return resolve();
-            const line = stdout.split(/\r?\n/).find((item) => item.includes(`:${DEFAULT_PORT}`) && /LISTENING/i.test(item));
-            const pid = line?.trim().split(/\s+/).pop();
-            if (!pid || !/^\d+$/.test(pid)) return resolve();
-            execFile("taskkill", ["/PID", pid, "/F"], { windowsHide: true }, () => resolve());
-        });
+        execFile(
+            "powershell.exe",
+            [
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -match 'granian|app\\.main:app' } | ForEach-Object { & taskkill /PID $_.ProcessId /T /F }",
+            ],
+            { windowsHide: true },
+            () => resolve(),
+        );
     });
+    for (let i = 0; i < 10; i += 1) {
+        await sleep(500);
+        if (!(await healthy())) break;
+    }
 }
 
 type GrokQuota = { remaining?: number; total?: number; window_seconds?: number };
@@ -327,13 +377,118 @@ async function importAccount() {
 
 /** 用系统 curl 探一次 grok.com，登录页打不开时能分出是网络还是别的原因。 */
 function probeGrok() {
+    return probeUrl();
+}
+
+function probeUrl(proxy?: string, timeoutSeconds = proxy ? 12 : 6) {
     return new Promise<{ ok: boolean; status: string; ms: number }>((resolve) => {
         const started = Date.now();
-        execFile("curl", ["-sS", "-o", process.platform === "win32" ? "NUL" : "/dev/null", "-m", "6", "-w", "%{http_code}", "--noproxy", "*", "https://grok.com/"], { windowsHide: true, timeout: 15000 }, (error, stdout) => {
+        const args = ["-sS", "-o", process.platform === "win32" ? "NUL" : "/dev/null", "-m", String(timeoutSeconds), "-w", "%{http_code}"];
+        if (proxy) args.push("--proxy", proxy);
+        else args.push("--noproxy", "*");
+        args.push("https://grok.com/");
+        execFile("curl", args, { windowsHide: true, timeout: 15000 }, (error, stdout) => {
             const code = String(stdout || "").trim();
             resolve({ ok: !error && /^[23]/.test(code), status: code || (error ? "fail" : "unknown"), ms: Date.now() - started });
         });
     });
+}
+
+/** 国内直连 grok.com 基本不通：常见的本机代理端口都试一遍。 */
+const PROXY_CANDIDATES = ["http://127.0.0.1:7897", "http://127.0.0.1:7890", "http://127.0.0.1:10809", "http://127.0.0.1:1080"];
+
+/**
+ * 服务自己的出口写死在 `data/config.toml` 的 `[proxy.egress]`（默认 direct）。
+ * 直连不通时它会等 21 秒后报 `Failed to connect to grok.com`，画布上就是「生成失败」。
+ * 启动前先探一次：直连能用就不动配置；不能用就找一个通的本地代理写进去。
+ */
+async function ensureEgressProxy() {
+    const direct = await probeUrl();
+    if (direct.ok) {
+        await writeEgress("direct", "");
+        return { ok: true, message: `直连 grok.com 可用（${direct.ms}ms）` };
+    }
+    const envProxy = [process.env.HTTPS_PROXY, process.env.https_proxy, process.env.ALL_PROXY, process.env.all_proxy].filter(
+        (value): value is string => Boolean(value && value.trim()),
+    );
+    const candidates = [...new Set([...envProxy, ...PROXY_CANDIDATES])];
+    for (const candidate of candidates) {
+        const proxied = await probeUrl(candidate);
+        if (proxied.ok) {
+            await writeEgress("single_proxy", candidate);
+            return { ok: true, message: `直连不通，已改用代理 ${candidate}（${proxied.ms}ms）` };
+        }
+    }
+    return { ok: false, message: "这台机器直连和常见本地代理都到不了 grok.com" };
+}
+
+/** 只改 `[proxy.egress]` 段里的 mode / proxy_url，其余配置原样保留。 */
+async function writeEgress(mode: string, url: string) {
+    await writeConfigKeys({ "proxy.egress": { mode: `"${mode}"`, proxy_url: `"${url}"` } });
+}
+
+/** 画布页面的地址：服务返回的本地文件 URL 要指回画布，才能被 <img>/fetch 直接取到。 */
+const WEB_ORIGIN = process.env.CANVAS_WEB_ORIGIN || `http://127.0.0.1:${process.env.CANVAS_PORT || 3010}`;
+
+/**
+ * Grok 生成的图片/视频挂在 assets.grok.com 上：国内直连打不开，带账号 Cookie 用代理取也 403。
+ * 让服务把成品落到本地、返回 `http://127.0.0.1:3010/grok/v1/files/...`（经画布同源转发），
+ * 画布才显示得出来。
+ */
+async function ensureLocalFileUrls() {
+    await writeConfigKeys({
+        app: { app_url: `"${WEB_ORIGIN}/grok"` },
+        features: { video_format: `"local_url"` },
+    });
+}
+
+/** 按 `[section]` 定点替换 key，缺段就补；不认识的配置一律原样保留。 */
+async function writeConfigKeys(sections: Record<string, Record<string, string>>) {
+    const file = path.join(grokHome(), "data", "config.toml");
+    let text = "";
+    try {
+        text = await readFile(file, "utf8");
+    } catch {
+        text = await readFile(path.join(grokHome(), "config.defaults.toml"), "utf8").catch(() => "");
+    }
+    if (!text) return;
+
+    const wanted = new Map(Object.entries(sections).map(([section, values]) => [section, { ...values }]));
+    const out: string[] = [];
+    const flush = (section: string) => {
+        const values = wanted.get(section);
+        if (!values) return;
+        for (const [key, raw] of Object.entries(values)) out.push(`${key} = ${raw}`);
+        wanted.delete(section);
+    };
+
+    let current = "";
+    for (const line of text.split(/\r?\n/)) {
+        const header = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+        if (header) {
+            flush(current);
+            current = header[1].trim();
+            out.push(line);
+            continue;
+        }
+        const values = wanted.get(current);
+        const key = values ? Object.keys(values).find((item) => new RegExp(`^\\s*${item}\\s*=`).test(line)) : undefined;
+        if (values && key) {
+            out.push(`${key} = ${values[key]}`);
+            delete values[key];
+            continue;
+        }
+        out.push(line);
+    }
+    flush(current);
+    for (const [section, values] of wanted) {
+        const entries = Object.entries(values);
+        if (!entries.length) continue;
+        out.push("", `[${section}]`, ...entries.map(([key, raw]) => `${key} = ${raw}`));
+    }
+
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, out.join("\n"), "utf8");
 }
 
 export function grokBridge(): Plugin {
@@ -345,11 +500,13 @@ export function grokBridge(): Plugin {
                 if (!url.pathname.startsWith("/grok")) return next();
 
                 const host = req.headers.host || "";
-                const sameOrigin = req.headers.origin === `http://${host}`;
-                // 只读状态接口不要求自定义头（面板轮询用），写操作照旧校验。
-                const readOnly = req.method === "GET" && ["/grok/status", "/grok/accounts", "/grok/netcheck"].includes(url.pathname);
-                const trusted = req.headers["x-canvas-local"] === "1" || readOnly;
-                if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || !trusted || (!sameOrigin && req.headers["sec-fetch-site"] === "cross-site")) {
+                const origin = String(req.headers.origin || "");
+                // 画布自己发出图/出视频请求时只带 Authorization，不带 X-Canvas-Local；
+                // 以前这里一刀切要求自定义头，结果所有生成请求都被挡成 403，画布显示「鉴权失败」。
+                // 现在按来源判断：同一 origin（或没有 Origin 的本机请求）放行，跨站请求照旧拦。
+                const sameOrigin = !origin || origin === `http://${host}`;
+                const crossSite = req.headers["sec-fetch-site"] === "cross-site";
+                if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || crossSite || !sameOrigin) {
                     res.writeHead(403).end();
                     return;
                 }
@@ -373,6 +530,7 @@ export function grokBridge(): Plugin {
                             setupLog: await setupLog(),
                             port: DEFAULT_PORT,
                             accounts,
+                            egress: await egressInfo(),
                             // 免费号只能用 lite 出图；Pro/编辑/视频要 SuperGrok，面板据此只挂能用的模型。
                             entitlement: {
                                 image: accounts.length > 0,
@@ -447,16 +605,34 @@ export function grokBridge(): Plugin {
                     // 其余 /grok/v1/* 原样转发（它本身就是 OpenAI 兼容，不需要转译）
                     if (!(await healthy())) return json(503, { error: { message: "Grok 服务没在运行，先在配置里启动" } });
                     const target = url.pathname.replace(/^\/grok/, "") + url.search;
-                    const upstream = await localFetch(target, {
-                        method: req.method,
-                        headers: { "Content-Type": String(req.headers["content-type"] || "application/json") },
-                        body: (["GET", "HEAD"].includes(req.method || "GET") ? undefined : await new Promise<Buffer>((resolve) => {
-                            const chunks: Buffer[] = [];
-                            req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-                            req.on("end", () => resolve(Buffer.concat(chunks)));
-                        })) as unknown as BodyInit | undefined,
-                        timeout: 15 * 60 * 1000,
-                    });
+                    // 转发时必须带上上游的钥匙：画布发过来的是占位 key（local-session），
+                    // 直接透传会被 Grok2API 判 401，画布上就显示「鉴权失败」。
+                    const bodyBuffer = ["GET", "HEAD"].includes(req.method || "GET")
+                        ? undefined
+                        : await new Promise<Buffer>((resolve) => {
+                              const chunks: Buffer[] = [];
+                              req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+                              req.on("end", () => resolve(Buffer.concat(chunks)));
+                          });
+                    const key = await appKey();
+                    const send = () =>
+                        localFetch(target, {
+                            method: req.method,
+                            headers: {
+                                "Content-Type": String(req.headers["content-type"] || "application/json"),
+                                Authorization: `Bearer ${key}`,
+                            },
+                            body: bodyBuffer as unknown as BodyInit | undefined,
+                            timeout: 15 * 60 * 1000,
+                        });
+                    let upstream = await send();
+                    // 代理节点抖动时上游会直接 500（connect timeout / reset）。出图、出视频各重试一次，
+                    // 失败请求不会产出图片，重试不会白扣额度。
+                    if (upstream.status >= 500 && req.method === "POST" && /\/(images|videos)(\/|$)/.test(target)) {
+                        await upstream.body?.cancel().catch(() => { });
+                        await sleep(1000);
+                        upstream = await send();
+                    }
                     res.writeHead(upstream.status, {
                         "Content-Type": upstream.headers.get("content-type") || "application/json",
                         "Cache-Control": "no-store",

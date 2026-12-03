@@ -37,6 +37,7 @@ type Status = {
     port?: number;
     accounts?: Account[];
     entitlement?: { image?: boolean; imagePro?: boolean; video?: boolean };
+    egress?: { mode?: string; proxy?: string };
 };
 
 /** 额度窗口 → 人话。 */
@@ -147,6 +148,14 @@ export function ConfigGrok() {
                 <span className="text-base font-semibold">Grok</span>
                 {ready ? <Tag color="success">已连接</Tag> : status.running ? <Tag color="warning">未登录</Tag> : <Tag>未启动</Tag>}
                 {status.running ? <span className="text-xs opacity-55">127.0.0.1:{status.port}</span> : null}
+                {status.running && status.egress ? (
+                    <span className="text-xs opacity-55">
+                        出口{" "}
+                        {status.egress.mode === "single_proxy" || status.egress.mode === "proxy_pool"
+                            ? `代理 ${(status.egress.proxy || "").replace(/^https?:\/\//, "")}`
+                            : "直连"}
+                    </span>
+                ) : null}
             </div>
 
             <p className="text-sm opacity-70">
