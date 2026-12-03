@@ -90,9 +90,25 @@ export async function runJob(dir: string, deps: WorkerDependencies) {
         job.state = "completed"; await saveJob(dir, job);
     } catch (error) {
         job.state = "paused";
-        job.error = error instanceof Error ? error.message : "后台任务失败";
+        job.error = summarizeFailure(error);
         await saveJob(dir, job);
     }
+}
+
+/**
+ * ffmpeg 的原始报错是几十行 encoder 信息，直接丢到面板上像乱码。
+ * 面板只显示一句人话，完整内容仍留在 job.json 里供排查。
+ */
+function summarizeFailure(error: unknown) {
+    const text = error instanceof Error ? error.message : String(error ?? "后台任务失败");
+    if (/malloc of size|Error while opening encoder|Error sending frames to consumers/i.test(text)) {
+        return "视频转码失败：源视频分辨率过高、内存不够。现在会自动降到 1080p 再试；如果仍然失败，请换 1080p 以内的源视频。";
+    }
+    if (/No such filter|Invalid argument|Error initializing/i.test(text)) {
+        return `视频处理参数不被支持：${text.split(/\r?\n/)[0].slice(0, 160)}`;
+    }
+    const first = text.split(/\r?\n/).filter((line) => line.trim())[0] || "后台任务失败";
+    return first.length > 300 ? `${first.slice(0, 300)}…` : first;
 }
 
 /**

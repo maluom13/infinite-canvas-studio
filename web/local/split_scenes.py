@@ -38,7 +38,15 @@ result = []
 for index, (begin, finish) in enumerate(scenes):
     clip = os.path.join(work, f'scene-{index:05d}.mp4')
     frame = os.path.join(work, f'scene-{index:05d}.jpg')
-    subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-ss', str(begin), '-i', source, '-t', str(finish - begin), '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', clip], check=True)
+    # 源视频可能是 4K/8K（手机竖拍 2160x3840 很常见）。原分辨率重编码时 x264 一帧就要
+    # 40 MB 以上缓冲，几个任务一起跑就会 malloc failed（面板上是一大段 encoder 报错）。
+    # 片段只用来给模型做参考，1080 长边足够，顺便把 60fps 降到 30fps。
+    # 长边压到 1920 以内（4K 竖拍 2160x3840 → 1080x1920）；force_divisible_by=2 保证偶数。
+    scale = "scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-ss', str(begin), '-i', source, '-t', str(finish - begin),
+                    '-map', '0:v:0', '-map', '0:a?', '-vf', scale, '-r', '30',
+                    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-threads', '2',
+                    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', clip], check=True)
     subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-i', clip, '-frames:v', '1', frame], check=True)
     if file_list:
         result.append({'start': begin, 'end': finish})
