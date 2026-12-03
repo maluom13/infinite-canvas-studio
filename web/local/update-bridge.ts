@@ -337,7 +337,17 @@ export function updateBridge(): Plugin {
             server.middlewares.use("/update/progress", (req, res) => {
                 if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
                 const file = resolve(projectRoot, "logs", "update.txt");
-                const since = applyStartedAt ? applyStartedAt - 30_000 : 0;
+                // 更新会把本进程一起停掉，重启后的新进程没有 applyStartedAt。
+                // 起点时间落一份到磁盘，否则新进程会把历史日志（包括上次的失败行）当成这次的进度，
+                // 用户就会在更新成功后看到「更新失败」。
+                let marker = 0;
+                try {
+                    marker = Number(readFileSync(resolve(projectRoot, "logs", "update-start.txt"), "utf8").trim()) || 0;
+                } catch {
+                    marker = 0;
+                }
+                const startedAt = applyStartedAt || marker || 0;
+                const since = startedAt ? startedAt - 30_000 : 0;
                 let entries: Array<{ time: number; level: string; text: string }> = [];
                 let idleSeconds = 0;
                 try {
@@ -361,7 +371,7 @@ export function updateBridge(): Plugin {
                     failed,
                     done,
                     idleSeconds,
-                    seconds: applyStartedAt ? Math.round((Date.now() - applyStartedAt) / 1000) : 0,
+                    seconds: startedAt ? Math.round((Date.now() - startedAt) / 1000) : 0,
                     logPath: file,
                     tail: entries.slice(-20).map((entry) => entry.text),
                 });
@@ -400,6 +410,11 @@ export function updateBridge(): Plugin {
 
                 setTimeout(async () => {
                     const target = await resolveTargetVersion(requested, localVersion);
+                    try {
+                        writeFileSync(resolve(projectRoot, "logs", "update-start.txt"), String(Date.now()), "utf8");
+                    } catch {
+                        // 写不了就退回进程内的 applyStartedAt
+                    }
                     note(`===== 收到一键更新请求，目标版本 ${target}（请求：${requested || "未指定"}，本地：${localVersion}）=====`);
 
                     // 预下载还在跑就等它（最多 30 秒）：同一份文件没必要再下一遍。

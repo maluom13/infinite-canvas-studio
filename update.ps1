@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.61',
+    [string]$Version = 'v0.21.62',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -29,6 +29,12 @@ $ProgressPreference = 'SilentlyContinue'
 # 这里额外用 .NET 直接按 UTF-8 追加一份纯文本日志：logs/update.txt，
 # 用户把文件发过来，下载失败、版本不符这类信息一眼能看懂。
 $script:PlainLog = Join-Path $PSScriptRoot 'logs\update.txt'
+# 日志按次追加，不清理的话会一直长。超过 300 KB 换一份 .old，保证最新这次完整。
+try {
+    if ((Test-Path -LiteralPath $script:PlainLog) -and ((Get-Item -LiteralPath $script:PlainLog).Length -gt 300KB)) {
+        Move-Item -LiteralPath $script:PlainLog -Destination "$($script:PlainLog).old" -Force
+    }
+} catch { }
 function Add-PlainLog([string]$level, [string]$text) {
     try {
         $dir = Split-Path -Parent $script:PlainLog
@@ -189,11 +195,11 @@ $releaseUrl = "https://github.com/$repo/releases/download/$Version/$asset"
 # 超时压短：文件只有 5 MB，能通的线路几十秒足够；以前官方 150 秒 + 四个镜像，
 # 最坏要等 7 分钟才报失败，用户看到的就是「一直转圈」。
 $urls = @(
-    @{ Url = $releaseUrl; Timeout = 60 },
-    @{ Url = "https://gh-proxy.com/$releaseUrl"; Timeout = 30 },
-    @{ Url = "https://ghproxy.net/$releaseUrl"; Timeout = 30 },
-    @{ Url = "https://ghfast.top/$releaseUrl"; Timeout = 20 },
-    @{ Url = "https://github.com/$repo/archive/refs/tags/$Version.zip"; Timeout = 90 }
+    @{ Url = $releaseUrl; Timeout = 120 },
+    @{ Url = "https://gh-proxy.com/$releaseUrl"; Timeout = 60 },
+    @{ Url = "https://ghproxy.net/$releaseUrl"; Timeout = 60 },
+    @{ Url = "https://ghfast.top/$releaseUrl"; Timeout = 45 },
+    @{ Url = "https://github.com/$repo/archive/refs/tags/$Version.zip"; Timeout = 120 }
 )
 
 $work = Join-Path $env:TEMP ("canvas-update-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -548,6 +554,7 @@ Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ''
 Write-Host '------------------------------------------------------------' -ForegroundColor DarkGray
 Write-Host "更新完成：$current → $Version" -ForegroundColor White
+Add-PlainLog 'OK' "更新完成：$current → $Version"
 Write-Host '  验证：浏览器打开 http://127.0.0.1:3010/muse/version' -ForegroundColor Gray
 Write-Host "  看 version 是不是 $Version" -ForegroundColor Gray
 Write-Host '  你的配置和作品都没有动过。' -ForegroundColor Gray
