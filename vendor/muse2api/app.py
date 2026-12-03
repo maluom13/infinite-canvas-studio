@@ -593,6 +593,11 @@ class VideoRequest(BaseModel):
     files: list | None = None
     image_url: Any = None
     reference_image: str | None = None
+    # 首尾帧：画布在「首尾帧」模式下按这两个字段提交，之前没声明，被 Pydantic 直接忽略，
+    # 于是 Muse 只看到两张普通参考图，生成结果对不上首尾帧。
+    first_frame: Any = None
+    last_frame: Any = None
+    mode: str | None = None
 
 
 class ChatMessage(BaseModel):
@@ -760,6 +765,11 @@ def _image_references(req: ImageRequest) -> list[str]:
 
 
 def _video_references(req: VideoRequest) -> list[str]:
+    # 首尾帧优先：给了 first_frame / last_frame 就按「起始、结束」的顺序当参考图，
+    # 不再混入 images，否则同一帧会被重复提交，顺序也乱。
+    frames = [value for value in (req.first_frame, req.last_frame) if _image_value(value)]
+    if frames:
+        return _reference_list(frames, [], "frames", _extra_media(req))
     return _reference_list(
         req.images, [req.reference_image, req.image_url, req.image], "images",
         _extra_media(req))
@@ -1659,7 +1669,8 @@ async def images_edits(request: Request, _=Depends(auth)):
             except ValueError:
                 pass
         # image 可重复提交；video / audio / file 同样可重复，按字段顺序排在 image 之后
-        img_fields = [(name, value) for name in ("image", "image[]", "video", "audio", "file")
+        # images 是 OpenAI 客户端常用的写法，和 image[] 等价，别漏了（漏了就等于没收到参考图）
+        img_fields = [(name, value) for name in ("image", "image[]", "images", "video", "audio", "file")
                       for value in form.getlist(name)]
         if len(img_fields) > MAX_REFERENCE_IMAGES:
             raise HTTPException(400, f"参考素材最多 {MAX_REFERENCE_IMAGES} 个（当前 {len(img_fields)} 个）")
@@ -1731,13 +1742,90 @@ async def images_edits(request: Request, _=Depends(auth)):
 
 
 # ------------------------- 生视频（异步任务） -------------------------
+async def _form_media_values(form, names: tuple[str, ...], limit: int, field: str) -> list[str]:
+    """multipart 里的上传文件转 data URL，字符串原样保留；按 names 顺序依次取。"""
+    values: list[str] = []
+    for name in names:
+        for index, value in enumerate(form.getlist(name)):
+            if value and hasattr(value, "read"):
+                mime = (getattr(value, "content_type", "") or "").split(";", 1)[0].strip().lower()
+                if mime and mime not in REFERENCE_MIME_EXT and not _generic_upload_mime(mime):
+                    raise HTTPException(400, f"{name}[{index}] 文件类型不受支持（{mime}）")
+                content = await value.read(MAX_REFERENCE_IMAGE_BYTES + 1)
+                if len(content) > MAX_REFERENCE_IMAGE_BYTES:
+                    raise HTTPException(400, f"{name}[{index}] 超过 {MAX_REFERENCE_IMAGE_BYTES // (1024 * 1024)} MiB 限制")
+                mime = mime or "application/octet-stream"
+                values.append(f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}")
+            elif isinstance(value, str) and value.strip():
+                values.append(value.strip())
+            else:
+                raise HTTPException(400, f"{name}[{index}] 不是有效素材引用")
+    if len(values) > limit:
+        raise HTTPException(400, f"{field}最多 {limit} 个（当前 {len(values)} 个）")
+    return values
+
+
+def _int_value(value, default: int | None = None) -> int | None:
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return default
+
+
+async def _parse_video_request(request: Request) -> tuple[VideoRequest, str]:
+    """视频请求同时接受 JSON 和 multipart。
+
+    画布（以及后台拆段复刻）一直发 multipart，但这个端点原来只声明了 Pydantic 模型，
+    于是 FastAPI 直接 422「Input should be a valid dictionary」——Muse 通道生视频整个不可用，
+    首尾帧更是从来没送进来过。
+    """
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        form = await request.form(max_files=MAX_REFERENCE_IMAGES * 2 + 4, max_fields=64)
+        firsts = await _form_media_values(form, ("first_frame",), 1, "起始帧")
+        lasts = await _form_media_values(form, ("last_frame",), 1, "结束帧")
+        # 首尾帧模式下画布还会把同样两帧塞进 images，这里跳过，避免同一帧重复提交
+        images = [] if (firsts or lasts) else await _form_media_values(
+            form, ("image", "image[]", "images"), MAX_REFERENCE_IMAGES, "参考素材")
+        videos = await _form_media_values(form, ("video", "video[]"), 4, "参考视频")
+        audios = await _form_media_values(form, ("audio", "audio[]"), 4, "参考音频")
+        req = VideoRequest(
+            prompt=form.get("prompt") or "",
+            model=form.get("model") or "muse-video",
+            duration=_int_value(form.get("seconds") or form.get("duration")),
+            size=form.get("size"),
+            aspect_ratio=form.get("ratio") or form.get("aspect_ratio"),
+            resolution=form.get("resolution_name") or form.get("resolution"),
+            timeout=_int_value(form.get("timeout")),
+            first_frame=firsts[0] if firsts else None,
+            last_frame=lasts[0] if lasts else None,
+            mode=form.get("mode"),
+            images=images or None,
+            videos=videos or None,
+            audios=audios or None,
+        )
+    else:
+        body = await request.json()
+        req = VideoRequest(**{key: value for key, value in body.items() if key in VideoRequest.model_fields})
+    note = ""
+    if req.first_frame and req.last_frame:
+        note = ("第一张参考图是这段视频的起始画面，第二张是结束画面：镜头从起始画面的状态开始，"
+                "动作与构图平滑过渡到结束画面，首尾两帧要与这两张参考图对应。")
+    elif req.first_frame:
+        note = "第一张参考图是这段视频的起始画面，镜头从这个画面开始。"
+    return req, note
+
+
 @app.post("/v1/videos")
 @app.post("/v1/videos/generations")
-async def create_video(req: VideoRequest, _=Depends(auth)):
+async def create_video(request: Request, _=Depends(auth)):
+    req, frames_note = await _parse_video_request(request)
     ref_images = await asyncio.to_thread(
         _prepare_reference_images, _video_references(req))
 
     prompt = build_video_prompt(req, _reference_kinds(ref_images))
+    if frames_note:
+        prompt = f"{frames_note}\n{prompt}"
     timeout = req.timeout or CFG.video_timeout
     task = store.create_task("video", req.prompt)
     store.update_task(task["id"], api_prompt=prompt, queue_elapsed=0.0)

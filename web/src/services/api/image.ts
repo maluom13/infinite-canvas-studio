@@ -858,6 +858,11 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     const files = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
     const imageField = files.length > 1 ? "image[]" : "image";
     files.forEach((file) => formData.append(imageField, file));
+    // 本机 Muse 要逐张把参考图传进上游页面，图越多越慢；它默认 240 秒就放弃，
+    // 6 张以上经常先超时——用户看到的就是「卡住然后失败」。按张数放宽，最多 10 分钟。
+    if (/muse-?2api|:186\d{2}\b|\/muse/i.test(requestConfig.baseUrl || "")) {
+        formData.set("timeout", String(Math.min(600, 240 + Math.max(0, files.length - 2) * 45)));
+    }
 
     try {
         const response = await axios.post<ImageApiResponse>(aiApiUrl(requestConfig, "/images/edits"), formData, { headers: aiHeaders(requestConfig), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS });

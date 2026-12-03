@@ -116,6 +116,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             </OptionPill>
                         ))}
                     </div>
+                    {/* 以前没有说明：选了首尾帧、连了 3 张图就被悄悄改成全能参考，用户只会觉得「首尾帧没用」 */}
+                    <p className="mt-2 text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                        {videoMode === "frames"
+                            ? t("settingsPanels.video.modeHints.frames")
+                            : t("settingsPanels.video.modeHints.reference")}
+                    </p>
                 </SettingGroup>
             </div>
         </ImageSettingsTheme>
