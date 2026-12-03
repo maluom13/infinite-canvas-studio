@@ -25,18 +25,24 @@ type Status = {
 
 export function ConfigFlow2api() {
     const [status, setStatus] = useState<Status>({});
+    const [loaded, setLoaded] = useState(false);
+    const [loadError, setLoadError] = useState("");
+    const [net, setNet] = useState<{ direct?: { ok: boolean; status: string }; proxy?: { ok: boolean; status: string } | null; proxyUrl?: string } | null>(null);
     const [busy, setBusy] = useState("");
     const [message, setMessage] = useState("");
     const [error, setError] = useState("");
 
     const load = useCallback(async () => {
         try {
-            const response = await fetch("/flow/status", { cache: "no-store" });
+            const response = await fetch("/flow/status", { cache: "no-store", headers: { "X-Canvas-Local": "1" } });
             const data = (await response.json()) as Status;
             setStatus(data);
+            setLoaded(true);
+            setLoadError("");
             if (data.running && data.accounts?.length) void syncFlow2apiChannel();
         } catch {
-            setStatus({});
+            // 读不到状态时不要冒充「没安装」——那会让人去点一键安装。
+            setLoadError("读不到本地服务的状态，刷新一下；一直这样就是画布服务异常。");
         }
     }, []);
 
@@ -70,6 +76,19 @@ export function ConfigFlow2api() {
         }
     };
 
+    const netcheck = async () => {
+        setBusy("netcheck");
+        setNet(null);
+        try {
+            const response = await fetch("/flow/netcheck", { cache: "no-store", headers: { "X-Canvas-Local": "1" } });
+            setNet((await response.json()) as typeof net);
+        } catch {
+            setError("网络自检没跑起来，刷新一下");
+        } finally {
+            setBusy("");
+        }
+    };
+
     const accounts = status.accounts || [];
     const ready = Boolean(status.running && accounts.length);
 
@@ -85,7 +104,9 @@ export function ConfigFlow2api() {
                 用你自己的 Google 账号登录 Flow（Veo / Nano Banana），画布里多一个出图出视频的通道。装一次、登录一次，之后一直有效。
             </p>
 
-            {!status.installed && !status.installing ? (
+            {!loaded && !loadError ? <Alert showIcon type="info" title="正在读取 Flow 状态…" /> : null}
+            {loadError ? <Alert showIcon type="error" title={loadError} /> : null}
+            {loaded && !status.installed && !status.installing ? (
                 <Alert showIcon type="warning" title="这台机器还没有 Flow 服务。点下面的「一键安装 Flow 通道」，约 1–3 分钟（需要联网，装 Python 依赖）。" />
             ) : null}
             {status.installing ? (
@@ -112,6 +133,9 @@ export function ConfigFlow2api() {
                 <Button icon={<RefreshCw className="size-3.5" />} onClick={() => void load()}>
                     刷新
                 </Button>
+                <Button loading={busy === "netcheck"} onClick={() => void netcheck()}>
+                    网络自检
+                </Button>
                 <Button icon={<ExternalLink className="size-3.5" />} href="/flow/admin" target="_blank">
                     打开 Flow 管理页
                 </Button>
@@ -127,6 +151,21 @@ export function ConfigFlow2api() {
                         </div>
                     ))}
                 </div>
+            ) : null}
+
+            {net ? (
+                <Alert
+                    showIcon
+                    type={net.direct?.ok || net.proxy?.ok ? "success" : "error"}
+                    title={net.direct?.ok || net.proxy?.ok ? "能访问 flow.google.com" : "这台机器现在到不了 flow.google.com"}
+                    description={
+                        <div className="space-y-1 text-xs">
+                            <div>直连：{net.direct?.ok ? "通" : `不通${net.direct?.status && net.direct.status !== "000" ? `（${net.direct.status}）` : ""}`}</div>
+                            <div>代理{net.proxyUrl ? `（${net.proxyUrl}）` : "：未配置"}：{net.proxy ? (net.proxy.ok ? "通" : `不通${net.proxy.status && net.proxy.status !== "000" ? `（${net.proxy.status}）` : ""}`) : "未测试"}</div>
+                            {net.direct?.ok || net.proxy?.ok ? null : <div className="opacity-70">代理返回 502/000 通常是代理客户端节点挂了：先重启 Clash，换个节点再试。</div>}
+                        </div>
+                    }
+                />
             ) : null}
 
             {message ? <Alert showIcon type="success" title={message} /> : null}

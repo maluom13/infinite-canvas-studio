@@ -36,7 +36,7 @@ const chromePath = (() => {
     return candidates.find((candidate) => existsSync(candidate)) ?? "chrome";
 })();
 
-type FlowSetting = { port: number; apiKey: string; adminUser: string; adminPassword: string };
+type FlowSetting = { port: number; apiKey: string; adminUser: string; adminPassword: string; proxyEnabled: boolean; proxyUrl: string };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -51,11 +51,14 @@ async function readSetting(): Promise<FlowSetting | null> {
         const pick = (block: string, key: string) => new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, "m").exec(block)?.[1] || "";
         const server = section("server");
         const global = section("global");
+        const proxy = section("proxy");
         return {
             port: Number(pick(server, "port")) || DEFAULT_PORT,
             apiKey: pick(global, "api_key"),
             adminUser: pick(global, "admin_username") || "admin",
             adminPassword: pick(global, "admin_password") || "admin",
+            proxyEnabled: /^\s*proxy_enabled\s*=\s*true/m.test(proxy),
+            proxyUrl: pick(proxy, "proxy_url"),
         };
     } catch {
         return null;
@@ -211,12 +214,16 @@ async function readBrowserCookies(): Promise<{ header: string; hasLogin: boolean
 /** 打开独立 profile 的 Chrome：和画布自己的登录互不干扰，登录一次长期有效。 */
 async function openLoginBrowser() {
     await mkdir(profileDir(), { recursive: true });
+    const setting = await readSetting();
     const args = [
         `--user-data-dir=${profileDir()}`,
         `--remote-debugging-port=${CDP_PORT}`,
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-features=Translate",
+        // 系统代理坏掉时 Chrome 会直接 ERR_CONNECTION_ABORTED，让人以为是画布的问题。
+        // 按 flow2api 自己的 [proxy] 显式指定；没配就直连，别跟着系统代理走。
+        setting?.proxyEnabled && setting.proxyUrl ? `--proxy-server=${setting.proxyUrl}` : "--no-proxy-server",
         loginUrl,
     ];
     try {
@@ -326,6 +333,22 @@ async function generate(setting: FlowSetting, input: { model: string; prompt: st
     return text;
 }
 
+
+/** 用系统 curl 探一次：Chrome 里看到 ERR_CONNECTION_ABORTED 时，得能分清是代理挂了还是 Google 到不了。 */
+function probeFlow(direct: boolean, proxy?: string) {
+    return new Promise<{ ok: boolean; status: string; ms: number }>((resolve) => {
+        const started = Date.now();
+        const args = ["-sS", "-o", process.platform === "win32" ? "NUL" : "/dev/null", "-m", "6", "-w", "%{http_code}"];
+        if (direct) args.push("--noproxy", "*");
+        else args.push("-x", proxy || "");
+        args.push("https://flow.google.com/");
+        execFile("curl", args, { windowsHide: true, timeout: 15000 }, (error, stdout) => {
+            const code = String(stdout || "").trim();
+            resolve({ ok: !error && /^[23]/.test(code), status: code || (error ? "fail" : "unknown"), ms: Date.now() - started });
+        });
+    });
+}
+
 function readError(text: string) {
     if (!text) return "";
     try {
@@ -412,7 +435,11 @@ export function flowBridge(): Plugin {
 
                 const host = req.headers.host || "";
                 const sameOrigin = req.headers.origin === `http://${host}`;
-                if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || req.headers["x-canvas-local"] !== "1" || (!sameOrigin && req.headers["sec-fetch-site"] === "cross-site")) {
+                // 只读状态接口允许不带自定义头：面板 8 秒轮询一次，之前把它也要求带
+                // X-Canvas-Local，结果 403 → 面板以为没安装，一直显示「还没有 Flow 服务」。
+                const readOnly = req.method === "GET" && ["/flow/status", "/flow/accounts", "/flow/netcheck"].includes(url.pathname);
+                const trusted = req.headers["x-canvas-local"] === "1" || readOnly;
+                if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || !trusted || (!sameOrigin && req.headers["sec-fetch-site"] === "cross-site")) {
                     res.writeHead(403).end();
                     return;
                 }
@@ -439,6 +466,13 @@ export function flowBridge(): Plugin {
                         }
                         res.writeHead(302, { Location: `http://127.0.0.1:${current.port}/` });
                         res.end();
+                        return;
+                    }
+                    if (url.pathname === "/flow/netcheck") {
+                        const current = await readSetting();
+                        const proxy = current?.proxyEnabled ? current.proxyUrl : "";
+                        const [direct, viaProxy] = await Promise.all([probeFlow(true), proxy ? probeFlow(false, proxy) : Promise.resolve(null)]);
+                        json(200, { direct, proxy: viaProxy, proxyUrl: proxy });
                         return;
                     }
                     if (url.pathname === "/flow/status") {
