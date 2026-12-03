@@ -3627,6 +3627,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         message.success("已整理：按连线从左到右排列，并已缩放到全貌。");
                     }}
                     onTasks={() => setTasksOpen(true)}
+                    taskCount={
+                        backgroundRemake.jobs.filter((job) => job.state !== "completed").length +
+                        nodes.filter((node) => node.metadata?.status === "loading").length
+                    }
                     onCharacters={() => setCharactersOpen(true)}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}

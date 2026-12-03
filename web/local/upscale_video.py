@@ -17,7 +17,7 @@ if mode == 'natural':
 else:
     frames, enlarged = os.path.join(work, 'frames'), os.path.join(work, 'upscaled')
     os.makedirs(frames); os.makedirs(enlarged)
-    subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-i', source, '-map', '0:v:0', '-vsync', '0', os.path.join(frames, '%08d.png')], check=True)
+    subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-i', source, '-map', '0:v:0', '-fps_mode', 'passthrough', os.path.join(frames, '%08d.png')], check=True)
     subprocess.run([exe, '-i', frames, '-o', enlarged, '-n', 'realesrgan-x4plus', '-m', os.path.join(root, 'models'), '-s', '4', '-f', 'png'], cwd=root, check=True)
     subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-framerate', info['avg_frame_rate'], '-i', os.path.join(enlarged, '%08d.png'), '-i', source, '-map', '0:v:0', '-map', '1:a?', '-vf', f'scale={tw}:{th}:flags=lanczos', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', output], check=True)
 result = json.loads(subprocess.check_output([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', output]))['streams'][0]

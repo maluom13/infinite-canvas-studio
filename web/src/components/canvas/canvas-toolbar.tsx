@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Segmented, Switch } from "antd";
-import { CircleDot, Eraser, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
+import { CircleDot, Eraser, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
 import { getNodePluginId, listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
@@ -35,6 +35,7 @@ export function CanvasToolbar({
     onFocusSelected,
     onOrganize,
     onTasks,
+    taskCount = 0,
     onCharacters,
 }: {
     selectedCount: number;
@@ -61,6 +62,8 @@ export function CanvasToolbar({
     onFocusSelected: () => void;
     onOrganize: () => void;
     onTasks: () => void;
+    /** 正在跑 / 暂停的后台任务数，用来在按钮上挂角标 */
+    taskCount?: number;
     onCharacters: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
@@ -113,7 +116,6 @@ export function CanvasToolbar({
                     <LocateFixed className="size-4.5" />
                 </ToolbarButton>
                 <button type="button" aria-label="自动整理布局" title="自动整理布局" onClick={onOrganize} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}><LayoutGrid className="size-4" />自动整理</button>
-                <button type="button" aria-label="任务中心" title="查看本画布任务" onClick={onTasks} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>任务中心</button>
                 <button type="button" aria-label="角色库" title="人物参考图和角色设定" onClick={onCharacters} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>角色库</button>
                 <Divider theme={theme} />
                 <ToolbarButton id="tool-text" label={t("canvas.toolbar.text")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddText}>
@@ -188,6 +190,29 @@ export function CanvasToolbar({
                 <ToolbarButton id="tool-clear" label={t("canvas.toolbar.clear")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onClear} danger>
                     <Eraser className="size-4.5" />
                 </ToolbarButton>
+                <Divider theme={theme} />
+                {/* 任务中心单独一颗、带角标：拆段复刻这类后台任务平时藏在工具栏里没人找得到，
+                    失败/暂停后用户不知道去哪继续。 */}
+                <button
+                    type="button"
+                    aria-label="画布任务"
+                    title="查看正在跑 / 已暂停的后台任务"
+                    onClick={onTasks}
+                    className="relative flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-sm transition hover:brightness-105"
+                    style={{
+                        background: colorTheme === "dark" ? "rgba(245,158,11,.18)" : "rgba(245,158,11,.16)",
+                        borderColor: "rgba(217,119,6,.45)",
+                        color: colorTheme === "dark" ? "#fbbf24" : "#b45309",
+                    }}
+                >
+                    <ListChecks className="size-4" />
+                    画布任务
+                    {taskCount > 0 ? (
+                        <span className="ml-0.5 inline-flex min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold leading-4 text-white" style={{ background: "#d97706" }}>
+                            {taskCount}
+                        </span>
+                    ) : null}
+                </button>
             </div>
 
             {extensionsOpen && extensionDefs.length ? (

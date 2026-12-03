@@ -11,7 +11,7 @@ export async function analyzeRemakeFaces(job: RemakeJob, index: number, dir: str
     const count = Number(probe.streams?.[0]?.nb_read_frames);
     if (!Number.isSafeInteger(count) || count < 1) throw new Error("无法读取片段帧数，未提交 Muse。");
     const frames = [...new Set([0, Math.floor((count - 1) / 2), count - 1])];
-    await run(FFMPEG, ["-y", "-loglevel", "error", "-i", clip, "-vf", `select='${frames.map((n) => `eq(n,${n})`).join("+")}'`, "-vsync", "0", path.join(dir, `face-${index}-%d.jpg`)]);
+    await run(FFMPEG, ["-y", "-loglevel", "error", "-i", clip, "-vf", `select='${frames.map((n) => `eq(n,${n})`).join("+")}'`, "-fps_mode", "passthrough", path.join(dir, `face-${index}-%d.jpg`)]);
     const images = frames.map((_, i) => path.join(dir, `face-${index}-${i + 1}.jpg`));
     const output = path.join(dir, `face-${index}.json`), schema = path.join(dir, `face-${index}-schema.json`);
     await writeFile(schema, JSON.stringify({ type: "object", properties: { summary: { type: "string" }, subjects: { type: "array", items: { type: "object", properties: { subject: { type: "string" }, kind: { type: "string", enum: faceKinds }, detail: { type: "string" } }, required: ["subject", "kind", "detail"], additionalProperties: false } } }, required: ["summary", "subjects"], additionalProperties: false }));
