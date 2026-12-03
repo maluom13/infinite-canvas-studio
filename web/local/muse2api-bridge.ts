@@ -182,11 +182,17 @@ type RawAccount = {
     label?: string;
     enabled?: boolean;
     ok?: boolean | null;
+    note?: string;
     expires_at?: number | null;
     expires_estimated?: boolean;
     use_count?: number;
     last_used?: number | null;
+    last_keepalive?: number | null;
+    synced_at?: number | null;
     created_at?: number;
+    cookie_count?: number;
+    essential_ok?: boolean;
+    proxy?: { server?: string; enabled?: boolean } | null;
     quota?: Record<string, unknown> | null;
 };
 
@@ -246,6 +252,7 @@ function normalizeAccount(account: RawAccount) {
     const expiresAt = typeof account.expires_at === "number" ? account.expires_at : null;
     const expired = Boolean(expiresAt && expiresAt * 1000 <= Date.now());
     const status = account.enabled === false ? "disabled" : expired ? "expired" : account.ok === false ? "error" : account.ok === true ? "ok" : "unknown";
+    const time = (value: unknown) => (typeof value === "number" && value > 0 ? value : null);
     return {
         id: account.id || "",
         label: account.label || "",
@@ -255,7 +262,15 @@ function normalizeAccount(account: RawAccount) {
         expiresAt,
         expiresEstimated: Boolean(account.expires_estimated),
         useCount: typeof account.use_count === "number" ? account.use_count : 0,
-        lastUsed: typeof account.last_used === "number" ? account.last_used : null,
+        lastUsed: time(account.last_used),
+        // 下面这些以前全被丢掉了，面板只能显示「已用几次」——客户说信息太少就是这里
+        note: typeof account.note === "string" ? account.note : "",
+        createdAt: time(account.created_at),
+        lastKeepalive: time(account.last_keepalive),
+        syncedAt: time(account.synced_at),
+        cookieCount: typeof account.cookie_count === "number" ? account.cookie_count : null,
+        essentialOk: typeof account.essential_ok === "boolean" ? account.essential_ok : null,
+        proxyServer: typeof account.proxy?.server === "string" ? account.proxy.server : "",
         quota: normalizeQuota(account.quota),
     };
 }
@@ -969,6 +984,7 @@ export function muse2apiBridge(): Plugin {
                     const payload = (await response.json().catch(() => ({}))) as { accounts?: RawAccount[]; stats?: Record<string, unknown>; detail?: string };
                     if (!response.ok) return reply(res, response.status, { error: payload?.detail || `Muse2API 返回 ${response.status}` });
                     const accounts = (payload.accounts || []).map(normalizeAccount);
+                    const upstream = payload.stats || {};
                     return reply(res, 200, {
                         accounts,
                         stats: {
@@ -976,6 +992,10 @@ export function muse2apiBridge(): Plugin {
                             ready: accounts.filter((account) => account.ready).length,
                             expired: accounts.filter((account) => account.status === "expired").length,
                             error: accounts.filter((account) => account.status === "error").length,
+                            disabled: accounts.filter((account) => account.status === "disabled").length,
+                            // 上游的判定：healthy=ok 且没过期；expiring=7 天内到期
+                            healthy: typeof upstream.healthy === "number" ? upstream.healthy : accounts.filter((account) => account.status === "ok").length,
+                            expiring: typeof upstream.expiring === "number" ? upstream.expiring : 0,
                         },
                     });
                 } catch (error) {

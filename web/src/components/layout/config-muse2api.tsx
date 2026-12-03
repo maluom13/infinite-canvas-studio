@@ -15,8 +15,25 @@ import { syncMuse2apiChannel } from "@/services/muse2api-sync";
  */
 
 type Quota = { plan?: string; weeklyUsedPct?: number | null; weeklyReset?: string; extraLeft?: string; extraUsedPct?: number | null; extraExpires?: string; checkedAt?: number | null };
-type Account = { id?: string; label?: string; status?: string; ready?: boolean; expiresAt?: number | null; expiresEstimated?: boolean; useCount?: number; quota?: Quota | null };
-type Stats = { total?: number; ready?: number; expired?: number; error?: number };
+type Account = {
+    id?: string;
+    label?: string;
+    status?: string;
+    ready?: boolean;
+    expiresAt?: number | null;
+    expiresEstimated?: boolean;
+    useCount?: number;
+    lastUsed?: number | null;
+    note?: string;
+    createdAt?: number | null;
+    lastKeepalive?: number | null;
+    syncedAt?: number | null;
+    cookieCount?: number | null;
+    essentialOk?: boolean | null;
+    proxyServer?: string;
+    quota?: Quota | null;
+};
+type Stats = { total?: number; ready?: number; expired?: number; error?: number; disabled?: number; healthy?: number; expiring?: number };
 type EnvInfo = {
     targetHome?: string;
     vendorDir?: string;
@@ -197,6 +214,32 @@ export function ConfigMuse2api() {
         } finally {
             setBusy("");
         }
+    };
+
+    const readAllQuota = async () => {
+        const targets = accounts.filter((account) => account.id && account.ready);
+        if (!targets.length) {
+            setMessage("没有可用账号，先登录。");
+            return;
+        }
+        setBusy("quota:all");
+        setMessage("");
+        let done = 0;
+        for (const account of targets) {
+            try {
+                const params = new URLSearchParams({ base, id: account.id! });
+                const response = await fetch(`/muse2api/quota?${params.toString()}`, { method: "POST" });
+                const data = (await response.json()) as { ok?: boolean; quota?: Quota };
+                if (data.ok && data.quota) {
+                    done += 1;
+                    setAccounts((current) => current.map((item) => (item.id === account.id ? { ...item, quota: data.quota } : item)));
+                }
+            } catch {
+                // 单个失败不影响后面的账号
+            }
+        }
+        setMessage(done ? `已刷新 ${done} 个账号的额度。` : "没读到额度，请稍后再试。");
+        setBusy("");
     };
 
     // 进面板时如果所有账号都没读过额度，自动补一次，省得用户不知道要点按钮
@@ -385,6 +428,8 @@ export function ConfigMuse2api() {
                     {accounts.length ? `${accounts.length} 个账号` : "还没有账号"}
                 </Tag>
                 {stats?.ready != null && accounts.length ? <Tag>{stats.ready} 个可用</Tag> : null}
+                {stats?.expiring ? <Tag color="warning">{stats.expiring} 个 7 天内到期</Tag> : null}
+                {stats?.error ? <Tag color="error">{stats.error} 个会话异常</Tag> : null}
                 {stats?.expired ? <Tag color="error">{stats.expired} 个已过期</Tag> : null}
             </div>
 
@@ -404,6 +449,11 @@ export function ConfigMuse2api() {
                 <Button icon={<RefreshCw className="size-3.5" />} onClick={() => void loadAccounts()}>
                     刷新
                 </Button>
+                {accounts.length ? (
+                    <Button loading={busy === "quota:all"} disabled={polling} onClick={() => void readAllQuota()}>
+                        全部查额度
+                    </Button>
+                ) : null}
             </div>
 
             <p className="text-xs opacity-55">点了会弹出一个独立浏览器窗口，在里面登录 muse.ai；登录完账号自动出现在下面，窗口可以关掉。</p>
@@ -473,34 +523,62 @@ export function ConfigMuse2api() {
             {accounts.length ? (
                 <div className="space-y-2">
                     {accounts.map((account) => (
-                        <div key={account.id} className="rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
+                        <div key={account.id} className="space-y-2 rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
                                 <StatusTag status={account.status} />
+                                {account.quota?.plan ? <Tag>{account.quota.plan}</Tag> : null}
                                 {account.useCount ? <span className="text-xs opacity-55">已用 {account.useCount} 次</span> : null}
+                                <span className="ml-auto text-xs opacity-45">ID {account.id?.slice(0, 8)}</span>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs opacity-70">
-                                <span>{expiryText(account)}</span>
-                                {account.quota?.plan ? <span>{account.quota.plan}</span> : null}
+
+                            <div className="flex flex-wrap gap-1.5">
                                 {account.quota?.weeklyUsedPct != null ? (
-                                    <span>
-                                        本周已用 {formatPct(account.quota.weeklyUsedPct)}
-                                        {account.quota.weeklyReset ? `（${account.quota.weeklyReset} 重置）` : ""}
+                                    <span className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs">
+                                        <span className="opacity-70">周限额已用</span>
+                                        <span className="font-medium">{formatPct(account.quota.weeklyUsedPct)}</span>
+                                        {account.quota.weeklyReset ? <span className="opacity-45">· {account.quota.weeklyReset} 重置</span> : null}
                                     </span>
                                 ) : null}
-                                {account.quota?.extraLeft ? <span>{account.quota.extraLeft}</span> : null}
-                                {!account.quota ? <span className="opacity-70">额度未读取</span> : null}
+                                {account.quota?.extraLeft ? (
+                                    <span className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs">
+                                        <span className="opacity-70">额外额度</span>
+                                        <span className="font-medium">{account.quota.extraLeft.replace(/^剩余\s*/, "")}</span>
+                                        {account.quota.extraExpires ? <span className="opacity-45">· {account.quota.extraExpires}</span> : null}
+                                    </span>
+                                ) : null}
+                                {!account.quota ? <span className="text-xs opacity-55">额度还没读过，点下面「查额度」</span> : null}
                             </div>
-                            <div className="mt-2 flex flex-wrap items-center gap-2">
+
+                            <div className="grid gap-x-4 gap-y-1 text-xs opacity-60 sm:grid-cols-2">
+                                <span>{expiryText(account)}</span>
+                                <span>登录于 {shortTime(account.createdAt)}</span>
+                                <span>最近使用 {relativeTime(account.lastUsed)}</span>
+                                <span>自动保活 {relativeTime(account.lastKeepalive)}</span>
+                                <span>
+                                    Cookie {account.cookieCount ?? "?"} 条
+                                    {account.essentialOk === false ? "（关键项缺失）" : account.essentialOk ? "（关键项齐全）" : ""}
+                                </span>
+                                <span>最近同步 {relativeTime(account.syncedAt ?? account.quota?.checkedAt)}</span>
+                            </div>
+
+                            {account.note ? (
+                                <div className="rounded-md border border-amber-300/50 bg-amber-50/40 px-2 py-1 text-xs text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/20 dark:text-amber-300">
+                                    最近一次异常：{account.note}
+                                </div>
+                            ) : null}
+
+                            <div className="flex flex-wrap items-center gap-2">
                                 <Button
                                     size="small"
                                     icon={<Gauge className="size-3.5" />}
                                     loading={busy === `quota:${account.id}`}
+                                    disabled={busy === "quota:all" || polling}
                                     onClick={() => void readQuota(account)}
                                 >
                                     查额度
                                 </Button>
-                                {account.quota?.checkedAt ? <span className="text-xs opacity-50">更新于 {timeText(account.quota.checkedAt)}</span> : null}
+                                {account.quota?.checkedAt ? <span className="text-xs opacity-45">额度更新于 {timeText(account.quota.checkedAt)}</span> : null}
                             </div>
                         </div>
                     ))}
@@ -583,6 +661,27 @@ function StatusTag({ status }: { status?: string }) {
 function formatPct(value: number) {
     const rounded = Math.round(value * 10) / 10;
     return `${rounded}%`;
+}
+
+function shortTime(seconds?: number | null) {
+    if (!seconds) return "未知";
+    const date = new Date(seconds * 1000);
+    if (Number.isNaN(date.getTime())) return "未知";
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 「最近使用 / 保活」这类时间看相对值更有用：3 分钟前比 11月29日 19:04 直观。 */
+function relativeTime(seconds?: number | null) {
+    if (!seconds) return "从未";
+    const diff = Date.now() - seconds * 1000;
+    if (!Number.isFinite(diff)) return "从未";
+    if (diff < 0) return shortTime(seconds);
+    if (diff < 60_000) return "刚刚";
+    if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+    if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+    const days = Math.floor(diff / 86_400_000);
+    return days < 30 ? `${days} 天前` : shortTime(seconds);
 }
 
 function timeText(seconds: number) {
