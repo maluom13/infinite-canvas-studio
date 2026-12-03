@@ -17,7 +17,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
@@ -111,46 +111,104 @@ type PrefetchState = {
 };
 let prefetch: PrefetchState = { version: "", state: "idle", bytes: 0, total: 0, error: "", path: "" };
 let prefetchTask: Promise<boolean> | null = null;
-let prefetchProgress: number[] = [];
 
 function updateAssetUrls(version: string) {
     const asset = `https://github.com/${REPO}/releases/download/${version}/lingjing-canvas-update-${version}.zip`;
     return [asset, `https://gh-proxy.com/${asset}`, `https://ghproxy.net/${asset}`];
 }
 
-async function downloadWorker(url: string, dest: string, controller: AbortController, index: number) {
-    const timeout = setTimeout(() => controller.abort(), 180000);
-    try {
-        const response = await fetch(url, { signal: controller.signal, redirect: "follow" });
-        if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-        const total = Number(response.headers.get("content-length") || 0);
-        if (total) prefetch.total = Math.max(prefetch.total, total);
-        const writer = createWriteStream(dest, { flags: "w" });
-        let received = 0;
-        try {
-            const reader = response.body.getReader();
-            for (;;) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (controller.signal.aborted) throw new Error("aborted");
-                received += value.byteLength;
-                prefetchProgress[index] = received;
-                prefetch.bytes = Math.max(...prefetchProgress.filter((item) => Number.isFinite(item)), 0);
-                if (!writer.write(Buffer.from(value))) await new Promise<void>((ok) => writer.once("drain", () => ok()));
-            }
-        } finally {
-            await new Promise<void>((ok) => writer.end(() => ok()));
-        }
-        const size = statSync(dest).size;
-        if (size < 200_000) throw new Error(`文件太小（${size} 字节）`);
-    } finally {
-        clearTimeout(timeout);
+/**
+ * 预下载必须走系统 curl。
+ *
+ * Node 的 fetch 不认系统代理（Clash 默认只设了系统代理，不设环境变量），国内直连
+ * github.com 会一直挂到超时 —— 用户看到的就是「检查到新版本、点了更新一直转圈」。
+ * curl 可以用 `--proxy` 明确走本地代理，而且在 Windows 上自带。
+ */
+const PROXY_CANDIDATES = ["http://127.0.0.1:7897", "http://127.0.0.1:7890", "http://127.0.0.1:10809", "http://127.0.0.1:1080"];
+
+function curlProbe(url: string, proxy?: string) {
+    return new Promise<boolean>((resolve) => {
+        const args = ["-s", "-o", process.platform === "win32" ? "NUL" : "/dev/null", "-m", "6", "-w", "%{http_code}"];
+        if (proxy) args.push("--proxy", proxy);
+        else args.push("--noproxy", "*");
+        args.push(url);
+        const child = spawn("curl", args, { windowsHide: true });
+        let out = "";
+        child.stdout?.on("data", (chunk) => (out += String(chunk)));
+        child.on("error", () => resolve(false));
+        child.on("exit", () => resolve(/^[23]/.test(out.trim())));
+    });
+}
+
+let cachedProxy: string | null = null;
+async function resolveDownloadProxy() {
+    if (cachedProxy !== null) return cachedProxy;
+    if (await curlProbe("https://github.com/")) {
+        cachedProxy = "";
+        return cachedProxy;
     }
+    const envProxy = [process.env.HTTPS_PROXY, process.env.https_proxy, process.env.ALL_PROXY, process.env.all_proxy].filter(
+        (value): value is string => Boolean(value && value.trim()),
+    );
+    for (const candidate of [...new Set([...envProxy, ...PROXY_CANDIDATES])]) {
+        if (await curlProbe("https://github.com/", candidate)) {
+            cachedProxy = candidate;
+            note(`预下载使用代理：${candidate}`);
+            return cachedProxy;
+        }
+    }
+    cachedProxy = "";
+    return cachedProxy;
+}
+
+function curlDownload(url: string, dest: string, proxy: string) {
+    return new Promise<boolean>((resolve) => {
+        const args = ["-L", "--fail", "--silent", "--show-error", "-o", dest, "--max-time", "120", "--connect-timeout", "15"];
+        if (proxy) args.push("--proxy", proxy);
+        args.push(url);
+        const child = spawn("curl", args, { windowsHide: true });
+        const timer = setInterval(() => {
+            try {
+                prefetch.bytes = statSync(dest).size;
+            } catch {
+                // 文件还没建出来
+            }
+        }, 400);
+        child.on("error", () => {
+            clearInterval(timer);
+            resolve(false);
+        });
+        child.on("exit", (code) => {
+            clearInterval(timer);
+            if (code !== 0) return resolve(false);
+            try {
+                resolve(statSync(dest).size > 200_000);
+            } catch {
+                resolve(false);
+            }
+        });
+    });
+}
+
+/** 问一次文件多大，好让界面显示百分比（拿不到就按 6.5 MB 估）。 */
+function curlContentLength(url: string, proxy: string) {
+    return new Promise<number>((resolve) => {
+        const args = ["-sIL", "-m", "10"];
+        if (proxy) args.push("--proxy", proxy);
+        args.push(url);
+        const child = spawn("curl", args, { windowsHide: true });
+        let out = "";
+        child.stdout?.on("data", (chunk) => (out += String(chunk)));
+        child.on("error", () => resolve(0));
+        child.on("exit", () => {
+            const matches = [...out.matchAll(/content-length:\s*(\d+)/gi)].map((match) => Number(match[1]));
+            resolve(matches.length ? Math.max(...matches) : 0);
+        });
+    });
 }
 
 async function prefetchVersion(version: string) {
     prefetch = { version, state: "downloading", bytes: 0, total: 0, error: "", path: "" };
-    prefetchProgress = [];
     const finalPath = resolve(prefetchDir, `update-${version}.zip`);
 
     try {
@@ -181,55 +239,33 @@ async function prefetchVersion(version: string) {
             }
         }
 
+        const proxy = await resolveDownloadProxy();
         const urls = updateAssetUrls(version);
-        const controllers = urls.map(() => new AbortController());
-        let winner = -1;
-        const tasks = urls.map((url, index) =>
-            (async () => {
-                // 官方先跑；3.5 秒后镜像才加入，避免白花流量
-                if (index > 0) await new Promise<void>((wait) => setTimeout(() => wait(), index * 3500));
-                if (winner >= 0) throw new Error("cancelled");
-                const part = `${finalPath}.${index}.part`;
+        prefetch.total = await curlContentLength(urls[0], proxy);
+        for (const url of urls) {
+            const part = `${finalPath}.part`;
+            prefetch.bytes = 0;
+            const ok = await curlDownload(url, part, proxy);
+            if (!ok) {
                 try {
-                    await downloadWorker(url, part, controllers[index], index);
-                    if (winner >= 0) throw new Error("cancelled");
-                    winner = index;
-                    controllers.forEach((controller, other) => {
-                        if (other !== index) controller.abort();
-                    });
-                    renameSync(part, finalPath);
-                    return true;
-                } catch (error) {
-                    try {
-                        unlinkSync(part);
-                    } catch {
-                        // 还没创建或已清理
-                    }
-                    throw error;
+                    unlinkSync(part);
+                } catch {
+                    // 没下下来或已清理
                 }
-            })(),
-        );
-
-        try {
-            await Promise.any(tasks);
-        } catch {
-            prefetch.state = "failed";
-            prefetch.error = "所有下载源都没成功（网络不通或被拦截）。";
-            return false;
+                continue;
+            }
+            renameSync(part, finalPath);
+            const size = statSync(finalPath).size;
+            prefetch.state = "ready";
+            prefetch.path = finalPath;
+            prefetch.bytes = size;
+            prefetch.total = size;
+            note(`预下载完成：${version}（${(size / 1048576).toFixed(1)} MB，${new URL(url).host}）`);
+            return true;
         }
-
-        if (winner < 0) {
-            prefetch.state = "failed";
-            prefetch.error = "下载没有完成。";
-            return false;
-        }
-        const size = statSync(finalPath).size;
-        prefetch.state = "ready";
-        prefetch.path = finalPath;
-        prefetch.bytes = size;
-        prefetch.total = size;
-        note(`预下载完成：${version}（${(size / 1048576).toFixed(1)} MB，源 ${winner + 1}）`);
-        return true;
+        prefetch.state = "failed";
+        prefetch.error = "所有下载源都没成功（网络不通或被拦截）。";
+        return false;
     } catch (error) {
         prefetch.state = "failed";
         prefetch.error = error instanceof Error ? error.message : String(error);
@@ -282,35 +318,43 @@ export function updateBridge(): Plugin {
                 if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
                 const version = (new URL(req.url || "/", "http://localhost").searchParams.get("version") || "").trim();
                 if (!VERSION_PATTERN.test(version)) return reply(res, 400, { error: "版本号不合法" });
-                if (prefetch.version === version && prefetch.state === "ready" && existsSync(prefetch.path)) {
+                const ready = prefetch.version === version && prefetch.state === "ready" && existsSync(prefetch.path);
+                if (ready) {
                     return reply(res, 200, { ok: true, started: false, ...prefetch });
                 }
-                if (!prefetchTask || prefetch.version !== version) {
-                    prefetchTask = prefetchVersion(version);
-                }
-                reply(res, 200, { ok: true, started: true, version, state: prefetch.state });
+                // 上次失败、或文件被清掉了：允许重来。
+                // 以前只看「有没有 prefetchTask」，同一版本失败一次就再也下不动，只能重启画布。
+                const running = prefetchTask !== null && prefetch.version === version && prefetch.state === "downloading";
+                if (!running) prefetchTask = prefetchVersion(version);
+                reply(res, 200, { ok: true, started: !running, version, state: "downloading" });
             });
 
-            // 更新跑到哪一步了：前端拿它显示「正在覆盖文件」这类真实进度，
-            // 而不是只让秒数一直跳。日志由 update.ps1 的包装脚本写到 logs/update-run.log。
+            // 更新跑到哪一步了：前端拿它显示「正在下载 2/5」「正在覆盖文件」这类真实进度。
+            //
+            // 以前读的是 update-run.log，但 PowerShell 的 Write-Host 不写标准输出，
+            // 那个文件里永远只有 start / exit 两行 —— 界面只能一直显示「正在更新 N 秒」。
+            // update.ps1 自己按 UTF-8 追加 logs/update.txt（每行带时间），这里按本次开始时间过滤。
             server.middlewares.use("/update/progress", (req, res) => {
                 if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
-                const file = resolve(projectRoot, "logs", "update-run.log");
-                let tail: string[] = [];
+                const file = resolve(projectRoot, "logs", "update.txt");
+                const since = applyStartedAt ? applyStartedAt - 30_000 : 0;
+                let entries: Array<{ time: number; level: string; text: string }> = [];
                 let idleSeconds = 0;
                 try {
-                    tail = readFileSync(file, "utf8").trim().split(/\r?\n/).slice(-20);
                     idleSeconds = Math.max(0, Math.round((Date.now() - statSync(file).mtimeMs) / 1000));
+                    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+                        const match = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) \[(\w+)\] (.*)$/.exec(line.trim());
+                        if (!match) continue;
+                        const time = Date.parse(`${match[1]}T${match[2]}`);
+                        if (!Number.isFinite(time) || time < since) continue;
+                        entries.push({ time, level: match[3], text: match[4] });
+                    }
                 } catch {
-                    tail = [];
+                    entries = [];
                 }
-                const meaningful = tail
-                    .map((line) => line.replace(/\^C/g, "").replace(/^[\s=*>]+|[\s=*>]+$/g, "").trim())
-                    .filter((line) => line && !/^(reset|start v|exit \d)/.test(line))
-                    .filter((line) => !/^powershell:|^update\.ps1:|^包装脚本|^已启动更新进程/.test(line));
-                const phase = meaningful.length ? meaningful[meaningful.length - 1] : "";
-                const failed = tail.some((line) => /所有下载源都失败|覆盖时有文件失败|更新没能启动|exit [1-9]\d*/.test(line));
-                const done = tail.some((line) => /更新完成：/.test(line));
+                const phase = entries.length ? entries[entries.length - 1].text : "";
+                const failed = entries.some((entry) => entry.level === "FAIL");
+                const done = entries.some((entry) => entry.text.includes("更新完成"));
                 reply(res, 200, {
                     running: applying,
                     phase,
@@ -319,7 +363,7 @@ export function updateBridge(): Plugin {
                     idleSeconds,
                     seconds: applyStartedAt ? Math.round((Date.now() - applyStartedAt) / 1000) : 0,
                     logPath: file,
-                    tail,
+                    tail: entries.slice(-20).map((entry) => entry.text),
                 });
             });
 

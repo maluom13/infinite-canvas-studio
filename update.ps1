@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.60',
+    [string]$Version = 'v0.21.61',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart
@@ -165,9 +165,19 @@ if ($current -eq $Version -and -not $Force) {
     exit 0
 }
 
+# 程序文件已经是目标版本（常见于：上次更新已经把文件换好，但服务没重启；
+# 或者用户点了「修复」）。这时再去下一遍 6 MB 完全没有意义 —— 正是「点了更新一直转圈」的来源。
+# 直接跳到停服务 / 起服务，几秒钟就能把新文件跑起来。
+$skipInstall = $false
+if ($current -eq $Version -and $Force) {
+    $skipInstall = $true
+    Write-Ok "程序文件已经是 $Version，跳过下载与覆盖，只重启服务"
+}
+
 # ---------------------------------------------------------------------------
 # 2. 下载
 # ---------------------------------------------------------------------------
+if (-not $skipInstall) {
 Write-Step '下载新版文件'
 
 $repo = 'maluom13/infinite-canvas-studio'
@@ -191,6 +201,43 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 $zip = Join-Path $work 'release.zip'
 $downloaded = $false
 
+# 国内直连 github.com 基本不通，Invoke-WebRequest 又不会自己走系统代理（Clash 默认只是系统代理，
+# 不是环境变量）。先找一个能通的本地代理，找不到再按直连试 —— 否则每次更新都卡在
+# 「尝试 1/5 github.com ...」直到超时，用户看到的就是一直转圈。
+function Find-DownloadProxy {
+    $candidates = @()
+    foreach ($name in @('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy')) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ($value) { $candidates += $value }
+    }
+    $candidates += @('http://127.0.0.1:7897', 'http://127.0.0.1:7890', 'http://127.0.0.1:10809', 'http://127.0.0.1:1080')
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        try {
+            $request = [System.Net.HttpWebRequest]::Create('https://github.com/')
+            $request.Proxy = New-Object System.Net.WebProxy($candidate)
+            $request.Method = 'HEAD'
+            $request.Timeout = 6000
+            $response = $request.GetResponse()
+            $response.Close()
+            return $candidate
+        } catch { }
+    }
+    return ''
+}
+
+$downloadProxy = ''
+if (-not $FromZip) {
+    Write-Host '  检测可用下载线路…' -NoNewline -ForegroundColor Gray
+    $downloadProxy = Find-DownloadProxy
+    if ($downloadProxy) {
+        Write-Host " 走代理 $downloadProxy" -ForegroundColor Green
+        Add-PlainLog 'OK' "下载使用代理：$downloadProxy"
+    } else {
+        Write-Host ' 直连' -ForegroundColor Gray
+        Add-PlainLog 'WARN' '没有找到可用代理，按直连下载'
+    }
+}
+
 if ($FromZip) {
     # 已经用 U 盘/聊天工具把 ZIP 传过来了，或者画布在打开版本弹窗时就提前下载好了，直接用，不联网
     if (-not (Test-Path -LiteralPath $FromZip)) {
@@ -213,9 +260,12 @@ foreach ($item in $urls) {
     $index++
     $hostName = ([Uri]$item.Url).Host
     Write-Host ("  尝试 {0}/{1}  {2} ..." -f $index, $urls.Count, $hostName) -NoNewline -ForegroundColor Gray
+    Add-PlainLog 'STEP' ("下载 {0}/{1}：{2}" -f $index, $urls.Count, $hostName)
     try {
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -Uri $item.Url -OutFile $zip -TimeoutSec $item.Timeout -UseBasicParsing
+        $params = @{ Uri = $item.Url; OutFile = $zip; TimeoutSec = $item.Timeout; UseBasicParsing = $true }
+        if ($downloadProxy) { $params.Proxy = $downloadProxy }
+        Invoke-WebRequest @params
         if ((Test-Path -LiteralPath $zip) -and ((Get-Item -LiteralPath $zip).Length -gt 200000)) {
             Write-Host ' 成功' -ForegroundColor Green
             $downloaded = $true
@@ -240,10 +290,12 @@ if (-not $downloaded) {
     exit 1
 }
 Write-Ok ("已下载 {0:N1} MB" -f ((Get-Item -LiteralPath $zip).Length / 1MB))
+}
 
 # ---------------------------------------------------------------------------
 # 3. 解压并核对版本
 # ---------------------------------------------------------------------------
+if (-not $skipInstall) {
 Write-Step '解压并核对版本'
 
 $unpack = Join-Path $work 'unpack'
@@ -275,6 +327,7 @@ if ($newVersion -ne $Version) {
     exit 1
 }
 Write-Ok "包内版本核对一致：$newVersion"
+}
 
 # ---------------------------------------------------------------------------
 # 4. 停止服务
@@ -349,6 +402,7 @@ if ($stopped -gt 0) { Write-Ok "已停止 $stopped 个服务进程" } else { Wri
 # 5. 覆盖程序文件
 # ---------------------------------------------------------------------------
 Write-Step '覆盖程序文件'
+if (-not $skipInstall) {
 
 # /XF 只保留用户配置和入口批处理。
 # update.ps1 必须一起覆盖：以前把它排除掉，导致更新器的修复永远到不了老用户机器上
@@ -375,6 +429,7 @@ if ($after -eq $Version) {
 } else {
     Write-Warn2 "程序目录的 VERSION 是 $after，与目标 $Version 不一致"
 }
+}
 
 # ---------------------------------------------------------------------------
 # 5.1 重建 canvas-agent
@@ -382,6 +437,7 @@ if ($after -eq $Version) {
 # 于是 canvas-agent 的修复永远到不了客户机器上——只有前端（web/local 插件）会生效。
 # 这里用客户机自己的 Node 跑 tsc，不依赖 npm 是否在 PATH 里。
 # ---------------------------------------------------------------------------
+if (-not $skipInstall) {
 Write-Step '重建本地 Agent'
 
 $agentRoot = Join-Path $Destination 'canvas-agent'
@@ -407,6 +463,7 @@ if (-not (Test-Path -LiteralPath $agentTsc)) {
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $agentDist)) { Write-Ok 'Agent 已按新源码重建' }
         else { Write-Warn2 "Agent 重建失败（tsc 退出码 $LASTEXITCODE），启动后可能仍是旧逻辑" }
     } finally { Pop-Location }
+}
 }
 
 # ---------------------------------------------------------------------------
