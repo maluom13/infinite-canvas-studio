@@ -462,6 +462,8 @@ export function updateBridge(): Plugin {
                         "-Force",
                         "-Version",
                         target,
+                        // 让脚本自己转成独立进程：它是本服务的子进程，停服务时会连坐退出
+                        "-Background",
                         ...(cached ? ["-FromZip", `"${cached}"`] : []),
                     ].join(" ");
                     try {

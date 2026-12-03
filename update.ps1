@@ -1,9 +1,13 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.63',
+    [string]$Version = 'v0.21.64',
     [string]$FromZip = '',
     [switch]$Force,
-    [switch]$NoStart
+    [switch]$NoStart,
+    # 由画布后台调用时加这个：脚本会把自己重新拉成独立进程再干活
+    [switch]$Background,
+    # 内部用：已经转成独立进程了，避免无限自我重启
+    [switch]$Detached
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,6 +51,31 @@ function Write-Step($text) { Write-Host ""; Write-Host "==> $text" -ForegroundCo
 function Write-Ok($text) { Write-Host "  [通过] $text" -ForegroundColor Green; Add-PlainLog 'OK' $text }
 function Write-Warn2($text) { Write-Host "  [注意] $text" -ForegroundColor Yellow; Add-PlainLog 'WARN' $text }
 function Write-Bad($text) { Write-Host "  [失败] $text" -ForegroundColor Red; Add-PlainLog 'FAIL' $text }
+
+# ---------------------------------------------------------------------------
+# 0. 先脱离画布进程树
+#
+# 更新要杀掉画布的服务进程，而本脚本是画布启动的子进程。父进程被 taskkill 时，
+# 共享同一控制台/作业对象的子进程会跟着退出 —— 日志就停在「停止正在运行的服务」，
+# 文件没覆盖、服务也没起来。这里用 WMI 把自己重新拉一遍：新进程的父进程是
+# WmiPrvSE，画布怎么死都影响不到它。WMI 不可用就退回当前进程继续跑（老行为）。
+# ---------------------------------------------------------------------------
+if ($Background -and -not $Detached) {
+    $self = (Get-Process -Id $PID).Path
+    if (-not $self) { $self = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' }
+    $childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Destination', "`"$Destination`"", '-Force', '-Version', $Version, '-Detached')
+    if ($NoStart) { $childArgs += '-NoStart' }
+    if ($FromZip) { $childArgs += @('-FromZip', "`"$FromZip`"") }
+    try {
+        $spawned = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "$self $($childArgs -join ' ')" }
+        if ($spawned.ReturnValue -eq 0) {
+            Write-Host "更新已在后台继续（PID $($spawned.ProcessId)），窗口可以关掉。" -ForegroundColor Gray
+            Add-PlainLog 'OK' "更新已转入独立进程 PID $($spawned.ProcessId)"
+            exit 0
+        }
+    } catch { }
+    Add-PlainLog 'WARN' '无法转独立进程（WMI 不可用），在当前进程里继续'
+}
 
 Write-Host ''
 Write-Host "无限画布 · 一键更新到 $Version" -ForegroundColor White
