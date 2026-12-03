@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$Destination,
     [string]$DataRoot = "",
     [string]$Proxy = "",
@@ -13,8 +13,11 @@ param(
 # 这个脚本做四件事：解压随包的源码 → 建 venv 装依赖 → 写 setting.toml（端口/密钥/代理）
 # → 写 flow-tools.json 给画布读。重复执行是安全的：已有配置不会被覆盖。
 
-$ErrorActionPreference = "Stop"
+# uv / pip 会往 stderr 打「已安装」这类正常提示，Stop 模式会把它当致命错误中断安装。
+# 所以这里用 Continue，靠 $LASTEXITCODE 与文件存在性判断成败。
+$ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 if (-not $DataRoot) {
     $DataRoot = if ($env:CANVAS_DATA_ROOT) { $env:CANVAS_DATA_ROOT } else { "D:\CodexData\.codex\infinite-canvas" }

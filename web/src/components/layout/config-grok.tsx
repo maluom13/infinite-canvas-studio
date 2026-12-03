@@ -166,6 +166,10 @@ export function ConfigGrok() {
                 </div>
             ) : null}
 
+            {loaded && !status.installed && !status.installing && status.setupLog?.length ? (
+                <Alert showIcon type="error" title="安装没有完成" description={<pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap text-xs">{status.setupLog.join("\n")}</pre>} />
+            ) : null}
+
             {message ? <Alert showIcon type="success" title={message} /> : null}
             {error ? <Alert showIcon type="error" title={error} /> : null}
 

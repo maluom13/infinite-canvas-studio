@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$Destination,
     [string]$DataRoot = "",
     [switch]$Quiet
@@ -10,8 +10,11 @@ param(
 # Python 3.13（装到 uv 自己的目录，不动系统 Python），再在项目里建 .venv。
 # 装完画布直接用 .venv\Scripts\python.exe 起服务，运行时不依赖 uv。
 
-$ErrorActionPreference = "Stop"
+# uv / pip 会往 stderr 打「已安装」这类正常提示，Stop 模式会把它当致命错误中断安装。
+# 所以这里用 Continue，靠 $LASTEXITCODE 与文件存在性判断成败。
+$ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 if (-not $DataRoot) {
     $DataRoot = if ($env:CANVAS_DATA_ROOT) { $env:CANVAS_DATA_ROOT } else { "D:\CodexData\.codex\infinite-canvas" }

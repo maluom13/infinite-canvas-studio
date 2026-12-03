@@ -485,7 +485,7 @@ export function flowBridge(): Plugin {
                             python: existsSync(flowPython()),
                             running,
                             installing,
-                            setupLog: installing ? await setupLog() : [],
+                            setupLog: await setupLog(),
                             port: setting?.port ?? DEFAULT_PORT,
                             accounts,
                             profile: profileDir(),

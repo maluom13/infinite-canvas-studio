@@ -260,7 +260,7 @@ export function grokBridge(): Plugin {
                             python: existsSync(grokPython()),
                             running,
                             installing,
-                            setupLog: installing ? await setupLog() : [],
+                            setupLog: await setupLog(),
                             port: DEFAULT_PORT,
                             accounts,
                             profile: profileDir(),
