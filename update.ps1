@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.21.68',
+    [string]$Version = 'v0.21.69',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart,
@@ -470,6 +470,32 @@ if ($after -eq $Version) {
     Write-Ok "程序目录的 VERSION 已是 $after"
 } else {
     Write-Warn2 "程序目录的 VERSION 是 $after，与目标 $Version 不一致"
+}
+
+# ---------------------------------------------------------------------------
+# 5.2 同步 Muse2API 程序文件
+# vendor\muse2api 会随版本更新，但运行目录 muse2api 只在首次安装 / 修复时被拷贝一次。
+# 结果：Muse 的修复（比如 /v1/videos 接受 multipart）到不了客户机器，拆段复刻提交一直 422。
+# 这里每次更新都同步一遍程序文件，只跳过 .env / data / venv / 日志。
+# ---------------------------------------------------------------------------
+$vendorMuse = Join-Path $Destination 'vendor\muse2api'
+$runtimeMuse = Join-Path $Destination 'muse2api'
+if ((Test-Path -LiteralPath (Join-Path $vendorMuse 'app.py')) -and (Test-Path -LiteralPath (Join-Path $runtimeMuse 'app.py'))) {
+    # 先停掉 Muse，否则它内存里还是旧代码
+    $musePidFile = Join-Path $stateDir 'muse.pid'
+    if (Test-Path -LiteralPath $musePidFile) {
+        $musePid = 0
+        try { $musePid = [int]((Get-Content -LiteralPath $musePidFile -Raw).Trim()) } catch { }
+        if ($musePid -gt 0) {
+            $museProc = Get-CimInstance Win32_Process -Filter "ProcessId=$musePid" -ErrorAction SilentlyContinue
+            if ($museProc -and $museProc.CommandLine -match 'uvicorn') {
+                & taskkill.exe /PID $musePid /T /F | Out-Null
+                Write-Ok '已停止 Muse 服务（程序文件有更新）'
+            }
+        }
+    }
+    & robocopy.exe $vendorMuse $runtimeMuse /E /NFL /NDL /NJH /NJS /NP /XF .env /XD data venv __pycache__ logs | Out-Null
+    Write-Ok 'Muse2API 程序文件已同步（数据与 venv 未动）'
 }
 }
 

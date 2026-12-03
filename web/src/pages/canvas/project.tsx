@@ -311,6 +311,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [characterName, setCharacterName] = useState("");
     const [characterDescription, setCharacterDescription] = useState("");
     const [editingCharacterId, setEditingCharacterId] = useState<string | null>(null);
+    // 角色库支持把图片直接拖进来（或点一下选文件），不用先放到画布再选中
+    const [characterDrop, setCharacterDrop] = useState(false);
+    const characterFileRef = useRef<HTMLInputElement | null>(null);
     const allAssets = useAssetStore((state) => state.assets);
     const characterAssets = useMemo(() => allAssets.filter((asset) => asset.kind === "image" && asset.metadata?.role === "character"), [allAssets]);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
@@ -1610,6 +1613,44 @@ const loadedProjectIdRef = useRef<string | null>(null);
             window.removeEventListener("pointermove", handleGlobalPointerMove);
         };
     }, [finishNodeDrag, handleGlobalMouseMove, handleGlobalMouseUp, handleGlobalPointerMove]);
+
+    /** 把拖进来 / 选中的图片存进角色库。和「保存选中人物」走同一套存储，刷新后还在。 */
+    const importCharacterImages = async (files: FileList | File[] | null) => {
+        const list = Array.from(files || []).filter((file) => file.type.startsWith("image/"));
+        if (!list.length) {
+            message.warning("只能拖入图片文件（png / jpg / webp）");
+            return;
+        }
+        const note = characterDescription.trim();
+        let added = 0;
+        for (const [index, file] of list.entries()) {
+            try {
+                const stored = await uploadImage(file);
+                const base = characterName.trim() || file.name.replace(/\.[^.]+$/, "") || "角色";
+                addAsset({
+                    kind: "image",
+                    title: list.length > 1 ? `${base} ${index + 1}` : base,
+                    coverUrl: stored.url,
+                    tags: ["角色"],
+                    source: "拖入",
+                    note,
+                    data: {
+                        dataUrl: stored.url,
+                        storageKey: stored.storageKey,
+                        width: stored.width,
+                        height: stored.height,
+                        bytes: stored.bytes,
+                        mimeType: stored.mimeType,
+                    },
+                    metadata: { role: "character", description: note },
+                });
+                added += 1;
+            } catch {
+                message.error(`「${file.name}」读取失败，换一张试试`);
+            }
+        }
+        if (added) message.success(`已加入角色库：${added} 张`);
+    };
 
     const createImageFileNode = useCallback(async (file: File, position: Position) => {
         const image = await uploadImage(file);
@@ -3704,7 +3745,27 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ) : null}
 
                 <Modal title="角色库" open={charactersOpen} onCancel={() => { setCharactersOpen(false); setEditingCharacterId(null); setCharacterName(""); setCharacterDescription(""); }} footer={null}>
-                    <p className="mb-3 text-xs opacity-60">在画布选中一张确认好的人物图，保存角色名和固定特征。放入画布后，可在 Agent 中引用这张角色图；实际一致性取决于生成模型。</p>
+                    <p className="mb-3 text-xs opacity-60">把人物图片直接拖进来，或在画布选中一张保存。角色会记住名字和固定特征，放入画布后可在 Agent 中引用；实际一致性取决于生成模型。</p>
+                    <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => characterFileRef.current?.click()}
+                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") characterFileRef.current?.click(); }}
+                        onDragOver={(event) => { event.preventDefault(); setCharacterDrop(true); }}
+                        onDragLeave={() => setCharacterDrop(false)}
+                        onDrop={(event) => { event.preventDefault(); setCharacterDrop(false); void importCharacterImages(event.dataTransfer.files); }}
+                        className={`mb-3 cursor-pointer rounded-lg border border-dashed px-4 py-6 text-center text-xs transition ${characterDrop ? "border-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300" : "border-stone-300 opacity-70 hover:border-amber-400 hover:opacity-100 dark:border-stone-700"}`}
+                    >
+                        {characterDrop ? "松手即可加入角色库" : "把人物图片拖到这里 · 也可以点一下选文件 · 支持多张"}
+                    </div>
+                    <input
+                        ref={characterFileRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        className="hidden"
+                        onChange={(event) => { void importCharacterImages(event.target.files); event.target.value = ""; }}
+                    />
                     <div className="space-y-2">
                         <Input placeholder="角色名称" value={characterName} onChange={(event) => setCharacterName(event.target.value)} />
                         <Input.TextArea placeholder="固定外貌、发型、服装及配件" value={characterDescription} onChange={(event) => setCharacterDescription(event.target.value)} />
