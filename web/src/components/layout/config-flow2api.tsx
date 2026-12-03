@@ -112,7 +112,7 @@ export function ConfigFlow2api() {
                 <Button icon={<RefreshCw className="size-3.5" />} onClick={() => void load()}>
                     刷新
                 </Button>
-                <Button icon={<ExternalLink className="size-3.5" />} href={`http://127.0.0.1:${status.port || 18620}`} target="_blank">
+                <Button icon={<ExternalLink className="size-3.5" />} href="/flow/admin" target="_blank">
                     打开 Flow 管理页
                 </Button>
             </div>
@@ -134,6 +134,9 @@ export function ConfigFlow2api() {
 
             <p className="text-xs opacity-55">
                 第一次生成可能要在打开的浏览器里过一次验证码；Flow 的额度是 Google AI 套餐自带的，用完为止。用自动化驱动自己的账号有被 Google 风控的可能，建议只用自己的号、别多号轮换。
+            </p>
+            <p className="text-xs opacity-55">
+                登录页打不开、或一直转圈，通常是网络到不了 flow.google.com：先在系统代理里打开它，或改 <code>flow2api\config\setting.toml</code> 的 <code>[proxy]</code>。
             </p>
         </section>
     );

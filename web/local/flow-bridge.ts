@@ -425,6 +425,22 @@ export function flowBridge(): Plugin {
                 const setting = await readSetting();
 
                 try {
+                    if (url.pathname === "/flow/admin") {
+                        // 管理页在 18620 上，服务没起时直接跳过去只有 ERR_CONNECTION_REFUSED。
+                        // 这里先把服务拉起来再跳，用户点一次就能到位。
+                        const current = await readSetting();
+                        if (!current || !(await healthy(current.port))) {
+                            const started = await startService();
+                            if (!started.ok || !current) {
+                                res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+                                res.end(`<!doctype html><meta charset="utf-8"><title>Flow 服务没起来</title><body style="font-family:system-ui,-apple-system,'Microsoft YaHei';padding:48px;line-height:1.7;color:#333"><h2 style="margin:0 0 12px">Flow 服务没起来</h2><p>${started.message}</p><p style="opacity:.7">回到画布 → 配置 → Flow，点「启动 Flow 服务」；还不行就看 <code>logs\\flow-setup.txt</code>。</p></body>`);
+                                return;
+                            }
+                        }
+                        res.writeHead(302, { Location: `http://127.0.0.1:${current.port}/` });
+                        res.end();
+                        return;
+                    }
                     if (url.pathname === "/flow/status") {
                         const installed = existsSync(path.join(flowHome(), "main.py"));
                         const running = setting ? await healthy(setting.port) : false;
