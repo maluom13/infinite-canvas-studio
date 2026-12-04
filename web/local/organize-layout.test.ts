@@ -15,53 +15,54 @@ function chain(count: number) {
     return { nodes, links };
 }
 
-test("一排固定 6 个，第 7 个折到下一行", () => {
+test("一条链按连线方向从左到右分列，不会折行", () => {
     const { nodes, links } = chain(8);
     const result = organizeLayout(nodes, links, new Set())!;
     const at = (id: string) => result.find((item) => item.id === id)!.position;
-    const firstRow = [0, 1, 2, 3, 4, 5].map((index) => at(`n${index}`));
-    // 前 6 个同一行
-    expect(Math.max(...firstRow.map((point) => point.y)) - Math.min(...firstRow.map((point) => point.y))).toBeLessThan(1);
-    // 第 7、8 个在下一行，且比第一行低
-    expect(Math.abs(at("n6").y - at("n7").y)).toBeLessThan(1);
-    expect(at("n6").y).toBeGreaterThan(at("n0").y + 200);
-    // 同一行内从左到右
-    for (let index = 1; index < 6; index += 1) expect(at(`n${index}`).x).toBeGreaterThan(at(`n${index - 1}`).x);
-});
-
-test("每列上下对齐，列宽按整列最大宽度算", () => {
-    const nodes = [
-        ...chain(6).nodes,
-        // 第二排第 0 列放一个更宽的节点，整列应该按它对齐
-        node("wide", CanvasNodeType.Image, 0, 2000, 480, 320),
-        node("tail", CanvasNodeType.Image, 400, 2000),
-    ];
-    const result = organizeLayout(nodes, chain(6).links, new Set())!;
-    const at = (id: string) => result.find((item) => item.id === id)!.position;
-    // 同列的中心点一致（宽节点居中后左右各伸出一部分）
-    const center = (id: string, width: number) => at(id).x + width / 2;
-    expect(Math.abs(center("n0", 340) - center("wide", 480))).toBeLessThan(1);
-});
-
-test("同一条链的节点按顺序连续铺，不会被别的流程插进来", () => {
-    const { nodes, links } = chain(4);
-    const other = [node("x1", CanvasNodeType.Image, 3000, 0), node("x2", CanvasNodeType.Image, 3400, 0)];
-    const result = organizeLayout([...nodes, ...other], [...links, link("x1", "x2")], new Set())!;
-    const order = ["n0", "n1", "n2", "n3"].map((id) => result.find((item) => item.id === id)!);
-    // 同一条链按 n0→n1→n2→n3 的顺序占格子（x 递增或换行后 x 回到最左）
-    for (let index = 1; index < order.length; index += 1) {
-        const prev = order[index - 1].position, current = order[index].position;
-        const sequential = current.x > prev.x || current.y > prev.y;
-        expect(sequential).toBe(true);
+    for (let index = 1; index < 8; index += 1) {
+        expect(at(`n${index}`).x).toBeGreaterThan(at(`n${index - 1}`).x + 300);
     }
+    // 同一列（这里每列只有一个节点）高度一致
+    expect(new Set([0, 1, 2, 3].map((index) => Math.round(at(`n${index}`).y))).size).toBe(1);
 });
 
-test("没有连线的散落素材也进网格，不会单独拉成一列", () => {
+test("同一列的节点居中对齐", () => {
+    const root = node("root", CanvasNodeType.Image, 0, 0, 480, 320);
+    const wide = node("wide", CanvasNodeType.Image, 400, 0, 480, 320);
+    const narrow = node("narrow", CanvasNodeType.Image, 0, 400, 240, 240);
+    const result = organizeLayout([root, wide, narrow], [link("root", "wide"), link("root", "narrow")], new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!;
+    const centerX = (item: CanvasNodeData) => item.position.x + (item.width || 0) / 2;
+    expect(Math.abs(centerX(at("wide")) - centerX(at("narrow")))).toBeLessThan(1);
+    expect(at("wide").position.x).toBeGreaterThan(at("root").position.x);
+});
+
+test("两条独立的链不会互相穿插", () => {
+    const first = chain(3).nodes, firstLinks = chain(3).links;
+    const second = [node("m0", CanvasNodeType.Image, 3000, 0), node("m1", CanvasNodeType.Image, 3400, 0), node("m2", CanvasNodeType.Image, 3800, 0)];
+    const result = organizeLayout([...first, ...second], [...firstLinks, link("m0", "m1"), link("m1", "m2")], new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!;
+    // 每条链内部 x 递增
+    for (const ids of [["n0", "n1", "n2"], ["m0", "m1", "m2"]]) {
+        for (let index = 1; index < ids.length; index += 1) expect(at(ids[index]).position.x).toBeGreaterThan(at(ids[index - 1]).position.x);
+    }
+    // 两条链整体不重叠
+    const box = (ids: string[]) => ({ left: Math.min(...ids.map((id) => at(id).position.x)), right: Math.max(...ids.map((id) => at(id).position.x + 340)), top: Math.min(...ids.map((id) => at(id).position.y)), bottom: Math.max(...ids.map((id) => at(id).position.y + 240)) });
+    const a = box(["n0", "n1", "n2"]), b = box(["m0", "m1", "m2"]);
+    const apart = a.right + 10 < b.left || b.right + 10 < a.left || a.bottom + 10 < b.top || b.bottom + 10 < a.top;
+    expect(apart).toBe(true);
+});
+
+test("没有连线的散落素材排在链的下方，不掺进流程里", () => {
     const nodes = [node("a", CanvasNodeType.Image, 0, 0), node("b", CanvasNodeType.Image, 400, 0), node("m1", CanvasNodeType.Image, 0, 900), node("m2", CanvasNodeType.Image, 400, 900), node("m3", CanvasNodeType.Image, 800, 900)];
     const result = organizeLayout(nodes, [link("a", "b")], new Set())!;
-    const ys = new Set(result.map((item) => Math.round(item.position.y)));
-    expect(ys.size).toBe(1);
-    expect(result.map((item) => item.position.x)).toEqual([...result.map((item) => item.position.x)].sort((left, right) => left - right));
+    const at = (id: string) => result.find((item) => item.id === id)!.position;
+    const chainBottom = at("b").y + 240;
+    for (const id of ["m1", "m2", "m3"]) expect(at(id).y).toBeGreaterThan(chainBottom);
+    // 孤立素材自己对齐成一行（高度一致），x 递增
+    expect(new Set(["m1", "m2", "m3"].map((id) => Math.round(at(id).y))).size).toBe(1);
+    expect(at("m2").x).toBeGreaterThan(at("m1").x);
+    expect(at("m3").x).toBeGreaterThan(at("m2").x);
 });
 
 test("没有显式连线时，按 prompt 里的 @[node:id] 引用确定先后", () => {
@@ -70,10 +71,9 @@ test("没有显式连线时，按 prompt 里的 @[node:id] 引用确定先后", 
     const config = { ...node("cfg", CanvasNodeType.Config, 900, 400, 340, 240), metadata: { prompt: "@[node:root]\n@[node:text]\n按参考图生成" } };
     const out = node("out", CanvasNodeType.Image, 1300, 400);
     const result = organizeLayout([out, config, text, root] as CanvasNodeData[], [link("cfg", "out")], new Set())!;
-    const sorted = [...result].sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
-    const rank = (id: string) => sorted.findIndex((item) => item.id === id);
-    // 两个参考节点在配置前面，结果在配置后面
-    expect(rank("cfg")).toBeGreaterThan(rank("root"));
-    expect(rank("cfg")).toBeGreaterThan(rank("text"));
-    expect(rank("out")).toBeGreaterThan(rank("cfg"));
+    const at = (id: string) => result.find((item) => item.id === id)!.position;
+    // 引用方在配置左边，结果在配置右边
+    expect(at("cfg").x).toBeGreaterThan(at("root").x);
+    expect(at("cfg").x).toBeGreaterThan(at("text").x);
+    expect(at("out").x).toBeGreaterThan(at("cfg").x);
 });
