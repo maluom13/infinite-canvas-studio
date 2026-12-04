@@ -26,7 +26,11 @@ export function codexLogin(): Plugin {
             if (req.url === "/local-codex/login" && req.method === "POST") {
                 if (!pending) {
                     pending = true; failure = "";
-                    const child = spawn(executable, [...cli, "login"], { env: { ...process.env, CODEX_HOME }, windowsHide: true, stdio: "ignore" });
+                    // 登录也要走代理：直连时 OpenAI 会回「地区不支持」，登录页打不开
+                    const proxy = [process.env.HTTPS_PROXY, process.env.https_proxy].find(Boolean) || "http://127.0.0.1:7897";
+                    const loginEnv: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME };
+                    if (proxy) { loginEnv.HTTPS_PROXY = proxy; loginEnv.HTTP_PROXY = proxy; loginEnv.https_proxy = proxy; loginEnv.http_proxy = proxy; }
+                    const child = spawn(executable, [...cli, "login"], { env: loginEnv, windowsHide: true, stdio: "ignore" });
                     child.once("error", () => { pending = false; failure = "无法启动 Codex 登录，请确认 Codex 已安装。"; });
                     child.once("exit", (code) => { pending = false; if (code !== 0) failure = "登录未完成，请重试。"; });
                 }
