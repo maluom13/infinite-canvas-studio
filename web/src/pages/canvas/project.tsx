@@ -1398,6 +1398,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     // It only selects; body onMouseDown still starts dragging, so text selection inside editors does not drag the node.
     // Cache the capture result for the following bubbling drag handler to avoid applying shift-selection twice.
     const pendingSelectionRef = useRef<Set<string> | null>(null);
+    const multiSelectHinted = useRef(false);
     const handleNodeSelectCapture = useCallback(
         (event: ReactMouseEvent, nodeId: string) => {
             if (event.button !== 0) return;
@@ -1406,8 +1407,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setSelectedConnectionId(null);
             const { nextSelected } = selectNodeByEvent(event, nodeId);
             pendingSelectionRef.current = nextSelected;
+            // 多选这件事没有可见入口，第一次选中第二个节点时提示一次，之后不再打扰
+            if ((event.ctrlKey || event.metaKey || event.shiftKey) && nextSelected.size > 1) {
+                // 多选时把焦点从节点内的输入框/正文里挪开，否则按 Delete 会去删文字而不是删节点
+                const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                if (active && active.closest("[contenteditable='true'],input,textarea")) active.blur();
+            }
+            if ((event.ctrlKey || event.metaKey || event.shiftKey) && nextSelected.size > 1 && !multiSelectHinted.current) {
+                multiSelectHinted.current = true;
+                message.info("已多选：按住 Ctrl / ⌘ 继续点可以加选，按 Delete 删除全部选中");
+            }
         },
-        [selectNodeByEvent],
+        [message, selectNodeByEvent],
     );
 
     const handleNodeMouseDown = useCallback((event: ReactMouseEvent, nodeId: string) => {
@@ -3634,6 +3645,32 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         onGroup={groupSelection}
                         onUngroup={ungroupSelection}
                     />
+                ) : null}
+
+                {selectedNodeIds.size > 1 ? (
+                    <div
+                        className="absolute bottom-24 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-lg backdrop-blur"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                    >
+                        <span className="font-medium">已选 {selectedNodeIds.size} 个节点</span>
+                        <span className="opacity-45">Ctrl / ⌘ + 点击可加选，Delete 直接删</span>
+                        <button
+                            type="button"
+                            className="rounded-full bg-red-500/90 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-red-600"
+                            onClick={() => deleteNodes(new Set(selectedNodeIds))}
+                        >
+                            删除
+                        </button>
+                        <button
+                            type="button"
+                            className="rounded-full px-2 py-1 text-[11px] opacity-60 transition hover:opacity-100"
+                            onClick={() => { setSelectedNodeIds(new Set()); setToolbarNodeId(null); }}
+                        >
+                            取消选择
+                        </button>
+                    </div>
                 ) : null}
 
                 <CanvasToolbar
