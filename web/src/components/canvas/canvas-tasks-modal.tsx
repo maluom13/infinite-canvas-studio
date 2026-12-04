@@ -11,6 +11,8 @@ import { AlertTriangle, CheckCircle2, Clock3, Film, Loader2, PauseCircle } from 
 
 export type CanvasTaskJob = {
     id: string;
+    /** 来源视频节点 id：用来显示「这条任务是哪个视频的」，不然所有卡片都叫「拆段复刻」 */
+    sourceId?: string;
     state?: string;
     model?: string;
     error?: string;
@@ -51,6 +53,14 @@ function jobState(state?: string) {
     return JOB_STATES[state || ""] || { text: state || "未知", color: "default", icon: <Clock3 className="size-3.5" /> };
 }
 
+function shortTime(value?: string | number) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function firstLine(text?: string) {
     if (!text) return "";
     const line = text.split(/\r?\n/).find((item) => item.trim()) || "";
@@ -85,11 +95,14 @@ export function CanvasTasksModal({ open, onClose, jobs, nodes, onResume, onFrame
                             const total = job.segments.length;
                             const done = job.segments.filter((segment) => segment.state === "completed").length;
                             const hasFailed = job.segments.some((segment) => segment.state === "failed");
+                            const source = job.sourceId ? nodes.find((node) => node.id === job.sourceId) : undefined;
                             const percent = total ? Math.round((done / total) * 100) : 0;
                             return (
                                 <div key={job.id} className="rounded-xl border border-stone-200 p-3 dark:border-stone-800">
                                     <div className="flex flex-wrap items-center gap-2">
-                                        <span className="text-sm font-medium">拆段复刻</span>
+                                        <span className="min-w-0 flex-1 truncate text-sm font-medium" title={source?.title || undefined}>
+                                            {source?.title || "拆段复刻"}
+                                        </span>
                                         <Tag color={state.color} className="m-0 inline-flex items-center gap-1">
                                             {state.icon}
                                             {state.text}
@@ -97,8 +110,19 @@ export function CanvasTasksModal({ open, onClose, jobs, nodes, onResume, onFrame
                                         <span className="text-xs opacity-60">
                                             {total ? `${done}/${total} 段` : "还没切出片段"}
                                         </span>
-                                        {job.model ? <span className="text-xs opacity-40">{job.model}</span> : null}
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] opacity-45">
+                                        <span>{shortTime(job.createdAt) || "时间未知"}</span>
+                                        <span>·</span>
+                                        <span className="font-mono">#{job.id.slice(0, 6)}</span>
+                                        {job.model ? <span>· {job.model}</span> : null}
+                                        {source ? <span>· 来自画布视频「{source.title || source.id.slice(0, 8)}」</span> : null}
                                         <div className="ml-auto flex gap-1.5">
+                                            {source ? (
+                                                <Button size="small" onClick={() => onLocate(source.id)}>
+                                                    定位视频
+                                                </Button>
+                                            ) : null}
                                             {total ? (
                                                 <Button size="small" onClick={() => onFrames(job)}>
                                                     抽帧验片
