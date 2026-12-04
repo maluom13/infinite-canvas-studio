@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { pipeline } from "node:stream/promises";
@@ -80,7 +80,7 @@ export function remakeBridge(): Plugin {
                     const payload = await buildFrames(dir, segmentIndex);
                     return json(200, { ...payload, start: segment.start, end: segment.end, state: segment.state, ratio: job.ratio });
                 }
-                const match = /^\/local-remake\/jobs\/([a-zA-Z0-9_-]+)\/(source|pause|resume|retry|asset\/((?:scene-\d+\.(?:mp4|jpg))|(?:result-\d+\.mp4)))$/.exec(url.pathname);
+                const match = /^\/local-remake\/jobs\/([a-zA-Z0-9_-]+)\/(source|pause|resume|retry|delete|asset\/((?:scene-\d+\.(?:mp4|jpg))|(?:result-\d+\.mp4)))$/.exec(url.pathname);
                 if (!match) return json(404, { error: "任务接口不存在" });
                 const [, id, action, asset] = match, dir = path.join(jobRoot, id), job = await load(id);
                 if (action === "source" && req.method === "PUT") {
@@ -97,6 +97,12 @@ export function remakeBridge(): Plugin {
                     return;
                 }
                 if (action === "pause" && req.method === "POST") { await writeFile(path.join(dir, "pause"), ""); return json(200, { ok: true }); }
+                if (action === "delete" && req.method === "POST") {
+                    // 只删任务记录（含片段/结果文件），源视频节点和画布其他内容不动
+                    if (isWorkerAlive(dir)) return json(409, { error: "任务还在运行，先暂停再删除。" });
+                    await rm(dir, { recursive: true, force: true });
+                    return json(200, { ok: true });
+                }
                 if ((action === "resume" || action === "retry") && req.method === "POST") {
                     if (job.state === "uploading") return json(409, { error: "原视频尚未上传完成，请重新上传。" });
                     if (job.segments.some((s) => s.state === "submitting" && !s.taskId)) return json(409, { error: "提交状态未知，请先在 Muse 核对；为避免重复扣费，不自动重提。" });

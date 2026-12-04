@@ -3841,6 +3841,33 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             .then(() => message.success("已恢复后台任务"))
                             .catch((error) => message.error(error.message));
                     }}
+                    onDelete={(job) => {
+                        modal.confirm({
+                            title: "删除这条任务？",
+                            content: "会删掉任务记录、它切出的分段/结果文件，以及画布上由它生成的节点；源视频节点保留。",
+                            okText: "删除",
+                            okButtonProps: { danger: true },
+                            cancelText: "取消",
+                            onOk: async () => {
+                                try {
+                                    await remakeCommand(job.id, "delete");
+                                    const prefix = `remake-${job.id}-`;
+                                    const removed = new Set(
+                                        nodes
+                                            .filter((node) => node.id.startsWith(prefix) || node.metadata?.backgroundRemakeId === job.id)
+                                            .map((node) => node.id),
+                                    );
+                                    if (removed.size) {
+                                        setNodes((prev) => prev.filter((node) => !removed.has(node.id)));
+                                        setConnections((prev) => prev.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)));
+                                    }
+                                    message.success("任务已删除");
+                                } catch (error) {
+                                    message.error(error instanceof Error ? error.message : "删除失败");
+                                }
+                            },
+                        });
+                    }}
                     onFrames={(job) => setRemakeFramesJob(job as unknown as Parameters<typeof setRemakeFramesJob>[0])}
                     onLocate={(nodeId) => { setTasksOpen(false); focusNode(nodeId); }}
                 />

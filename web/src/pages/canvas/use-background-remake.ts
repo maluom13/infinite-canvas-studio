@@ -3,7 +3,7 @@ import { CanvasNodeType, type CanvasNodeData, type CanvasConnection } from "@/ty
 import { nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { REMAKE_POLL_MS, type RemakeJob } from "../../../local/remake-types";
 
-export async function remakeCommand(id: string, action: "pause" | "resume" | "retry") {
+export async function remakeCommand(id: string, action: "pause" | "resume" | "retry" | "delete") {
     const response = await fetch(`/local-remake/jobs/${id}/${action}`, { method: "POST", headers: { "X-Canvas-Local": "1" } });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || "后台任务操作失败");
