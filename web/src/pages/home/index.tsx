@@ -1,4 +1,4 @@
-import { ArrowRight, FolderOpen, ImagePlus, Upload, Video } from "lucide-react";
+import { ArrowRight, ArrowUpRight, FolderOpen, ImagePlus, Sparkles, Upload, Video } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Button, Image, Tag } from "antd";
 import { useNavigate } from "react-router-dom";
@@ -15,11 +15,11 @@ function Highlighter({ action, color, children }: { action: "highlight" | "under
     return (
         <span className="relative inline-block px-1">
             {action === "highlight" ? (
-                <span className="absolute inset-x-0 bottom-0 top-1 rounded-sm opacity-45" style={{ backgroundColor: color }} />
+                <span className="absolute inset-x-0 bottom-0 top-1 rounded-sm opacity-30" style={{ backgroundColor: color }} />
             ) : (
-                <span className="absolute inset-x-0 bottom-0 h-1 rounded-full opacity-80" style={{ backgroundColor: color }} />
+                <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full opacity-80" style={{ backgroundColor: color }} />
             )}
-            <span className="relative font-medium text-stone-800 dark:text-stone-200">{children}</span>
+            <span className="relative font-medium text-stone-200">{children}</span>
         </span>
     );
 }
@@ -29,8 +29,43 @@ function projectCover(nodes: { type: string; metadata?: { content?: string } }[]
     return nodes.find((node) => node.type === CanvasNodeType.Image && node.metadata?.content)?.metadata?.content || "";
 }
 
-export default function IndexPage() {
+type ProjectLike = { id: string; title: string; updatedAt: string; nodes: { type: string; metadata?: { content?: string } }[] };
+
+function ProjectCard({ project, onOpen, large = false }: { project: ProjectLike; onOpen: () => void; large?: boolean }) {
     const { t, i18n } = useTranslation();
+    const cover = projectCover(project.nodes);
+    return (
+        <button
+            type="button"
+            onClick={onOpen}
+            className={cn(
+                "group relative w-full overflow-hidden rounded-2xl border border-white/10 bg-white/[0.03] text-left transition duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:bg-white/[0.06]",
+                large ? "aspect-[16/10]" : "aspect-[4/3]",
+            )}
+        >
+            {cover ? (
+                <img src={cover} alt={project.title} loading="lazy" className="absolute inset-0 size-full object-cover opacity-90 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-100" />
+            ) : (
+                <div className="absolute inset-0 grid place-items-center bg-gradient-to-br from-stone-800 to-stone-900">
+                    <FolderOpen className="size-7 text-stone-600" />
+                </div>
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
+            <div className="absolute inset-x-0 bottom-0 p-4">
+                <h3 className={cn("truncate font-medium text-white", large ? "text-lg" : "text-sm")}>{project.title}</h3>
+                <p className="mt-1 text-[11px] text-white/55">
+                    {t("home.projectStats", { nodes: project.nodes.length, date: new Date(project.updatedAt).toLocaleDateString(i18n.resolvedLanguage, { month: "2-digit", day: "2-digit" }) })}
+                </p>
+            </div>
+            <span className="absolute right-3 top-3 grid size-7 place-items-center rounded-full bg-white/10 text-white opacity-0 backdrop-blur transition group-hover:opacity-100">
+                <ArrowUpRight className="size-3.5" />
+            </span>
+        </button>
+    );
+}
+
+export default function IndexPage() {
+    const { t } = useTranslation();
     const navigate = useNavigate();
     const [primaryTool] = navigationTools;
     const projects = useCanvasStore((state) => state.projects);
@@ -46,7 +81,7 @@ export default function IndexPage() {
     }, []);
 
     const recent = useMemo(
-        () => [...projects].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 4),
+        () => [...projects].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 8),
         [projects],
     );
     const openProject = (id: string) => {
@@ -61,135 +96,170 @@ export default function IndexPage() {
     ];
 
     return (
-        <main className="relative h-full overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] text-stone-950 dark:bg-[radial-gradient(rgba(245,245,244,.18)_1px,transparent_1px)] dark:text-stone-100">
-            <section className="relative mx-auto max-w-7xl overflow-hidden px-6">
-                <div className="pointer-events-none absolute left-[15%] top-16 size-20 rounded-full border border-dashed border-stone-200 dark:border-stone-800" />
-                <div className="pointer-events-none absolute right-[23%] top-[55%] size-20 rounded-full border border-dashed border-stone-200 dark:border-stone-800" />
+        <main className="relative h-full overflow-y-auto bg-[#08080a] text-stone-100">
+            {/* 背景：一层极光 + 一层细网格，比原来那层点阵更安静 */}
+            <div className="pointer-events-none fixed inset-0 overflow-hidden">
+                <div className="absolute -left-40 -top-40 size-[520px] rounded-full bg-amber-500/10 blur-[120px]" />
+                <div className="absolute -right-32 top-1/3 size-[420px] rounded-full bg-indigo-500/10 blur-[120px]" />
+                <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,.035)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.035)_1px,transparent_1px)] [background-size:56px_56px] [mask-image:radial-gradient(ellipse_at_top,black,transparent_75%)]" />
+            </div>
 
-                <div className="relative flex min-h-[460px] flex-col items-center justify-center py-16 text-center">
-                    <h1 className="ai-title-aurora max-w-5xl text-balance text-5xl font-semibold tracking-normal sm:text-7xl lg:text-8xl">{t("meta.title")}</h1>
-                    <p className="mt-7 max-w-3xl text-balance text-lg leading-8 text-stone-500 dark:text-stone-400">
-                        <Trans i18nKey="home.description" components={{ canvas: <Highlighter action="underline" color="#FF9800" />, content: <Highlighter action="highlight" color="#87CEFA" /> }} />
-                    </p>
-                    <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
-                        <Button type="primary" size="large" onClick={() => navigate(`/${primaryTool.slug}`)} icon={<ArrowRight className="size-4" />} iconPlacement="end">
-                            {t("home.start")}
-                        </Button>
-                        <Button size="large" onClick={() => navigate("/canvas")}>
-                            {t("home.openCanvas")}
-                        </Button>
-                        <Button size="large" icon={<Upload className="size-4" />} onClick={() => navigate("/publish")}>
-                            {t("home.autoPublish")}
-                        </Button>
-                    </div>
-                    <div className="mt-8 flex flex-wrap items-center justify-center gap-2 text-xs text-stone-500 dark:text-stone-400">
-                        {[t("home.capabilityImage"), t("home.capabilityVideo"), t("home.capabilityEdit"), t("home.capabilityPublish"), t("home.capabilityLocal")].map((item) => (
-                            <span key={item} className="rounded-full border border-stone-200 bg-white/60 px-3 py-1 dark:border-stone-800 dark:bg-white/5">{item}</span>
-                        ))}
-                    </div>
-                </div>
+            <div className="relative mx-auto max-w-[1180px] px-6 pb-20 pt-10">
+                {/* 首屏：左边一句话说清楚，右边直接给最近的画布 */}
+                <section className="grid gap-10 lg:grid-cols-[1.15fr_0.85fr] lg:items-center">
+                    <div>
+                        <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[11px] text-stone-400">
+                            <Sparkles className="size-3 text-amber-400" />
+                            {t("home.capabilityLocal")}
+                        </span>
+                        <h1 className="mt-6 text-5xl font-semibold leading-[1.05] tracking-tight text-white sm:text-6xl">{t("meta.title")}</h1>
+                        <p className="mt-5 max-w-xl text-[15px] leading-7 text-stone-400">
+                            <Trans i18nKey="home.description" components={{ canvas: <Highlighter action="underline" color="#f59e0b" />, content: <Highlighter action="highlight" color="#6366f1" /> }} />
+                        </p>
 
-                <section className="relative mx-auto mb-16 max-w-6xl border-t border-stone-200 pt-10 dark:border-stone-800">
-                    <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-                        <div>
-                            <h2 className="text-2xl font-semibold text-stone-950 dark:text-stone-100">{recent.length ? t("home.recentTitle") : t("home.quickStartTitle")}</h2>
-                            <p className="mt-2 text-sm leading-6 text-stone-500 dark:text-stone-400">{recent.length ? t("home.recentDescription") : t("home.quickStartDescription")}</p>
+                        <div className="mt-8 flex flex-wrap items-center gap-3">
+                            <Button type="primary" size="large" onClick={() => navigate(`/${primaryTool.slug}`)} icon={<ArrowRight className="size-4" />} iconPlacement="end" className="shadow-[0_8px_30px_-8px_rgba(245,158,11,.55)]">
+                                {t("home.start")}
+                            </Button>
+                            <Button size="large" ghost onClick={() => navigate("/canvas")} className="border-white/15 text-stone-200 hover:border-white/30">
+                                {t("home.openCanvas")}
+                            </Button>
+                            <button type="button" onClick={() => navigate("/publish")} className="inline-flex items-center gap-1.5 px-1 text-sm text-stone-400 transition hover:text-white">
+                                <Upload className="size-4" />
+                                {t("home.autoPublish")}
+                            </button>
                         </div>
-                        <Button type="link" onClick={() => navigate("/canvas")} className="px-0" icon={<ArrowRight className="size-4" />} iconPlacement="end">
-                            {t("home.openAllProjects")}
-                        </Button>
-                    </div>
 
-                    {recent.length ? (
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                            {recent.map((project) => {
-                                const cover = projectCover(project.nodes);
-                                return (
-                                    <button key={project.id} type="button" onClick={() => openProject(project.id)} className="group overflow-hidden rounded-2xl border border-stone-200 bg-white/70 text-left transition hover:-translate-y-0.5 hover:shadow-lg dark:border-stone-800 dark:bg-white/5">
-                                        <div className="relative aspect-[4/3] overflow-hidden bg-gradient-to-br from-stone-200 to-stone-100 dark:from-stone-800 dark:to-stone-900">
-                                            {cover ? <img src={cover} alt={project.title} loading="lazy" className="size-full object-cover transition duration-500 group-hover:scale-[1.03]" /> : <div className="flex size-full items-center justify-center"><FolderOpen className="size-8 text-stone-400 dark:text-stone-600" /></div>}
-                                        </div>
-                                        <div className="p-4">
-                                            <h3 className="truncate text-sm font-medium">{project.title}</h3>
-                                            <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">{t("home.projectStats", { nodes: project.nodes.length, date: new Date(project.updatedAt).toLocaleDateString(i18n.resolvedLanguage, { month: "2-digit", day: "2-digit" }) })}</p>
-                                        </div>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    ) : (
-                        <div className="grid gap-4 sm:grid-cols-3">
-                            {quickStarts.map((item) => (
-                                <button key={item.title} type="button" onClick={item.onClick} className="group flex items-start gap-4 rounded-2xl border border-stone-200 bg-white/70 p-5 text-left transition hover:-translate-y-0.5 hover:shadow-lg dark:border-stone-800 dark:bg-white/5">
-                                    <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-stone-900 text-white dark:bg-white dark:text-stone-900">{item.icon}</span>
-                                    <span className="min-w-0">
-                                        <span className="block text-sm font-medium">{item.title}</span>
-                                        <span className="mt-1 block text-xs leading-5 text-stone-500 dark:text-stone-400">{item.description}</span>
-                                    </span>
-                                    <ArrowRight className="ml-auto size-4 shrink-0 text-stone-400 transition group-hover:translate-x-0.5" />
-                                </button>
+                        <div className="mt-8 flex flex-wrap items-center gap-2 text-[11px] text-stone-500">
+                            {[t("home.capabilityImage"), t("home.capabilityVideo"), t("home.capabilityEdit"), t("home.capabilityPublish")].map((item) => (
+                                <span key={item} className="rounded-full border border-white/[0.07] bg-white/[0.03] px-2.5 py-1">{item}</span>
                             ))}
                         </div>
-                    )}
+                    </div>
+
+                    <div className="relative">
+                        {recent.length ? (
+                            <div className="space-y-3">
+                                <div className="mb-1 flex items-end justify-between">
+                                    <h2 className="text-sm font-medium text-stone-300">{t("home.recentTitle")}</h2>
+                                    <button type="button" onClick={() => navigate("/canvas")} className="inline-flex items-center gap-1 text-xs text-stone-500 transition hover:text-white">
+                                        {t("home.openAllProjects")}
+                                        <ArrowRight className="size-3" />
+                                    </button>
+                                </div>
+                                <ProjectCard project={recent[0]} large onOpen={() => openProject(recent[0].id)} />
+                                {recent.length > 1 ? (
+                                    <div className="grid grid-cols-2 gap-3">
+                                        {recent.slice(1, 3).map((project) => (
+                                            <ProjectCard key={project.id} project={project} onOpen={() => openProject(project.id)} />
+                                        ))}
+                                    </div>
+                                ) : null}
+                            </div>
+                        ) : (
+                            <div className="grid gap-3">
+                                {quickStarts.map((item) => (
+                                    <button key={item.title} type="button" onClick={item.onClick} className="group flex items-center gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-left transition hover:border-white/20 hover:bg-white/[0.06]">
+                                        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-amber-400/90 to-orange-500/90 text-stone-900">{item.icon}</span>
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block text-sm font-medium text-stone-100">{item.title}</span>
+                                            <span className="mt-0.5 block truncate text-xs text-stone-500">{item.description}</span>
+                                        </span>
+                                        <ArrowRight className="size-4 shrink-0 text-stone-600 transition group-hover:translate-x-0.5 group-hover:text-stone-300" />
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
                 </section>
 
-                <section className="relative mx-auto mb-20 max-w-6xl border-t border-stone-200 pt-10 dark:border-stone-800">
-                    <h2 className="text-xl font-semibold">{t("home.workflowTitle")}</h2>
-                    <div className="mt-5 grid gap-4 sm:grid-cols-3">
+                {/* 快捷入口 */}
+                <section className="mt-16">
+                    <div className="grid gap-3 sm:grid-cols-3">
+                        {quickStarts.map((item) => (
+                            <button key={item.title} type="button" onClick={item.onClick} className="group relative overflow-hidden rounded-2xl border border-white/10 bg-white/[0.03] p-5 text-left transition hover:-translate-y-0.5 hover:border-white/20 hover:bg-white/[0.06]">
+                                <span className="grid size-9 place-items-center rounded-lg border border-white/10 bg-white/[0.06] text-stone-200">{item.icon}</span>
+                                <span className="mt-4 block text-sm font-medium text-stone-100">{item.title}</span>
+                                <span className="mt-1 block text-xs leading-5 text-stone-500">{item.description}</span>
+                                <ArrowUpRight className="absolute right-4 top-4 size-4 text-stone-600 transition group-hover:text-amber-400" />
+                            </button>
+                        ))}
+                    </div>
+                </section>
+
+                {/* 更多画布：紧凑网格，只在超过 3 个时出现，避免和右上重复太多 */}
+                {recent.length > 3 ? (
+                    <section className="mt-14">
+                        <div className="mb-4 flex items-end justify-between">
+                            <div>
+                                <h2 className="text-base font-medium text-stone-200">{t("home.openAllProjects")}</h2>
+                                <p className="mt-1 text-xs text-stone-500">{t("home.recentDescription")}</p>
+                            </div>
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                            {recent.slice(3).map((project) => (
+                                <ProjectCard key={project.id} project={project} onOpen={() => openProject(project.id)} />
+                            ))}
+                        </div>
+                    </section>
+                ) : null}
+
+                {/* 工作流：一行三个，虚线框 */}
+                <section className="mt-14">
+                    <div className="grid gap-3 sm:grid-cols-3">
                         {[
                             { step: "01", title: t("home.workflowStep1"), description: t("home.workflowStep1Description") },
                             { step: "02", title: t("home.workflowStep2"), description: t("home.workflowStep2Description") },
                             { step: "03", title: t("home.workflowStep3"), description: t("home.workflowStep3Description") },
                         ].map((item) => (
-                            <div key={item.step} className="rounded-2xl border border-stone-200 bg-white/60 p-5 dark:border-stone-800 dark:bg-white/5">
-                                <div className="font-mono text-xs text-stone-400 dark:text-stone-500">{item.step}</div>
-                                <div className="mt-2 text-sm font-medium">{item.title}</div>
-                                <p className="mt-1.5 text-xs leading-5 text-stone-500 dark:text-stone-400">{item.description}</p>
+                            <div key={item.step} className="rounded-2xl border border-dashed border-white/10 p-4">
+                                <div className="font-mono text-[11px] text-amber-400/80">{item.step}</div>
+                                <div className="mt-2 text-sm font-medium text-stone-200">{item.title}</div>
+                                <p className="mt-1 text-xs leading-5 text-stone-500">{item.description}</p>
                             </div>
                         ))}
                     </div>
                 </section>
 
+                {/* 提示词灵感 */}
                 {promptShowcase.length ? (
-                    <section className="relative mx-auto mb-20 max-w-6xl border-t border-stone-200 pt-12 dark:border-stone-800">
-                        <div className="mb-8 grid gap-4 md:grid-cols-[1fr_auto_1fr] md:items-start">
-                            <div />
-                            <div className="max-w-2xl text-center">
-                                <h2 className="text-3xl font-semibold text-stone-950 dark:text-stone-100">{t("home.showcaseTitle")}</h2>
-                                <p className="mt-3 text-base leading-7 text-stone-500 dark:text-stone-400">{t("home.showcaseDescription")}</p>
+                    <section className="mt-14">
+                        <div className="mb-4 flex items-end justify-between gap-4">
+                            <div>
+                                <h2 className="text-base font-medium text-stone-200">{t("home.showcaseTitle")}</h2>
+                                <p className="mt-1 text-xs text-stone-500">{t("home.showcaseDescription")}</p>
                             </div>
-                            <Button type="link" onClick={() => navigate("/prompts")} className="justify-self-center md:justify-self-end" icon={<ArrowRight className="size-4" />} iconPlacement="end">
+                            <button type="button" onClick={() => navigate("/prompts")} className="inline-flex shrink-0 items-center gap-1 text-xs text-stone-500 transition hover:text-white">
                                 {t("home.viewPrompts")}
-                            </Button>
+                                <ArrowRight className="size-3" />
+                            </button>
                         </div>
-                        <div className="grid auto-rows-[210px] gap-4 md:grid-cols-4">
-                            {promptShowcase.map((item, index) => (
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                            {promptShowcase.slice(0, 4).map((item, index) => (
                                 <button
                                     key={item.id}
                                     type="button"
                                     onClick={() => { setPreviewIndex(index); setPreviewOpen(true); }}
-                                    className={cn(
-                                        "group relative cursor-pointer overflow-hidden border border-stone-200 bg-stone-100 text-left dark:border-stone-800 dark:bg-stone-900",
-                                        index === 0 && "md:col-span-2 md:row-span-2",
-                                        index === 3 && "md:col-span-2",
-                                    )}
+                                    className="group relative aspect-[4/3] overflow-hidden rounded-2xl border border-white/10 bg-white/[0.03] text-left"
                                 >
-                                    <img src={item.coverUrl} alt={item.title} className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]" />
-                                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/35 to-transparent p-4 text-white">
-                                        <div className="mb-2 flex flex-wrap gap-1.5">
+                                    <img src={item.coverUrl} alt={item.title} loading="lazy" className="size-full object-cover opacity-90 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-100" />
+                                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+                                    <div className="absolute inset-x-0 bottom-0 p-3">
+                                        <div className="mb-1.5 flex flex-wrap gap-1">
                                             {item.tags.slice(0, 2).map((tag) => (
-                                                <Tag key={tag} variant="filled" className="m-0 bg-white/15 text-[11px] text-white backdrop-blur">{tag}</Tag>
+                                                <Tag key={tag} variant="filled" className="m-0 border-0 bg-white/15 text-[10px] text-white backdrop-blur">{tag}</Tag>
                                             ))}
                                         </div>
-                                        <h3 className="text-sm font-medium">{item.title}</h3>
-                                        <p className="mt-1 line-clamp-2 text-xs leading-5 text-white/75">{item.prompt}</p>
+                                        <h3 className="truncate text-xs font-medium text-white">{item.title}</h3>
+                                        <p className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-white/60">{item.prompt}</p>
                                     </div>
                                 </button>
                             ))}
                         </div>
                     </section>
                 ) : null}
-            </section>
+            </div>
+
             <Image.PreviewGroup preview={{ open: previewOpen, current: previewIndex, onOpenChange: setPreviewOpen, onChange: setPreviewIndex }}>
                 <div className="hidden">
                     {promptShowcase.map((item) => <Image key={item.id} src={item.coverUrl} alt={item.title} />)}
