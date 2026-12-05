@@ -15,61 +15,63 @@ function chain(count: number) {
     return { nodes, links };
 }
 
-test("同一排的节点按左右顺序等距排开，y 对齐", () => {
-    const nodes = [node("a", CanvasNodeType.Image, 500, 40), node("b", CanvasNodeType.Image, 100, 10), node("c", CanvasNodeType.Image, 900, 60)];
-    const result = organizeLayout(nodes, [], new Set())!;
-    const at = (id: string) => result.find((item) => item.id === id)!.position;
-    expect(Math.round(at("a").y)).toBe(Math.round(at("b").y));
-    expect(Math.round(at("c").y)).toBe(Math.round(at("b").y));
-    // b（原来最左）排第一，其次 a，再 c
-    expect(at("b").x).toBeLessThan(at("a").x);
-    expect(at("a").x).toBeLessThan(at("c").x);
-    // 间距 = 340 + 56
-    expect(Math.round(at("a").x - at("b").x)).toBe(396);
+test("两张参考图、配置、结果排成一条链，同一行从左到右", () => {
+    const nodes = [
+        node("ref1", CanvasNodeType.Image, 100, 0), node("ref2", CanvasNodeType.Image, 300, 20),
+        node("cfg", CanvasNodeType.Config, 600, 80, 340, 140), node("out", CanvasNodeType.Image, 900, 0),
+    ];
+    const result = organizeLayout(nodes, [link("ref1", "cfg"), link("ref2", "cfg"), link("cfg", "out")], new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!;
+    const ys = ["ref1", "ref2", "cfg", "out"].map((id) => Math.round(at(id).position.y));
+    expect(new Set(ys).size).toBe(1);
+    const cfgX = at("cfg").position.x;
+    expect(at("ref1").position.x).toBeLessThan(cfgX);
+    expect(at("ref2").position.x).toBeLessThan(cfgX);
+    expect(at("out").position.x).toBeGreaterThan(cfgX);
 });
 
-test("两排保持原来的上下顺序，不会重叠", () => {
+test("两条链分成两行，互不重叠", () => {
     const nodes = [
-        node("a1", CanvasNodeType.Image, 100, 0), node("a2", CanvasNodeType.Image, 400, 0),
-        node("b1", CanvasNodeType.Image, 100, 420), node("b2", CanvasNodeType.Image, 400, 420),
+        node("a1", CanvasNodeType.Image, 100, 0), node("a2", CanvasNodeType.Image, 500, 0),
+        node("b1", CanvasNodeType.Image, 100, 600), node("b2", CanvasNodeType.Image, 500, 600),
     ];
     const result = organizeLayout(nodes, [link("a1", "a2"), link("b1", "b2")], new Set())!;
     const at = (id: string) => result.find((item) => item.id === id)!.position;
     expect(Math.round(at("a1").y)).toBe(Math.round(at("a2").y));
+    expect(Math.round(at("b1").y)).toBe(Math.round(at("b2").y));
     expect(at("b1").y).toBeGreaterThan(at("a1").y + 200);
     expect(at("a2").x).toBeGreaterThan(at("a1").x);
 });
 
-test("排里夹着配置节点也保持同一排", () => {
-    const nodes = [
-        node("img1", CanvasNodeType.Image, 0, 0), node("img2", CanvasNodeType.Image, 200, 0),
-        node("cfg", CanvasNodeType.Config, 420, 90, 340, 140), node("out", CanvasNodeType.Image, 800, 0),
-    ];
-    const result = organizeLayout(nodes, [link("img2", "cfg"), link("cfg", "out")], new Set())!;
-    const at = (id: string) => result.find((item) => item.id === id)!.position;
-    const ys = ["img1", "img2", "cfg", "out"].map((id) => Math.round(at(id).y));
-    expect(new Set(ys).size).toBe(1);
-    expect(at("cfg").x).toBeGreaterThan(at("img2").x);
-    expect(at("out").x).toBeGreaterThan(at("cfg").x);
-});
-
-test("散图留在自己那一排，不会被搬到底部", () => {
+test("散图原地不动，链会避开它们", () => {
     const nodes = [
         node("a1", CanvasNodeType.Image, 100, 0), node("a2", CanvasNodeType.Image, 400, 0),
-        node("s1", CanvasNodeType.Image, 700, 20), node("s2", CanvasNodeType.Image, 1000, 10),
-        node("b1", CanvasNodeType.Image, 100, 500),
+        node("loose", CanvasNodeType.Image, 700, 0),
     ];
     const result = organizeLayout(nodes, [link("a1", "a2")], new Set())!;
     const at = (id: string) => result.find((item) => item.id === id)!.position;
-    // 三张散图仍在第一排（和 a1 同一 y），b1 单独一排
-    expect(Math.round(at("s1").y)).toBe(Math.round(at("a1").y));
-    expect(Math.round(at("s2").y)).toBe(Math.round(at("a1").y));
-    expect(at("b1").y).toBeGreaterThan(at("a1").y + 200);
+    expect(at("loose")).toEqual({ x: 700, y: 0 });
+    // 链不能被压在散图下面
+    const chainRight = Math.max(at("a1").x + 340, at("a2").x + 340);
+    expect(chainRight <= 700 || Math.min(at("a1").x, at("a2").x) >= 700 + 340).toBe(true);
+});
+
+test("整块画布都没有连线时，仍然按网格整理", () => {
+    const nodes = Array.from({ length: 8 }, (_, index) => node(`m${index}`, CanvasNodeType.Image, (index % 4) * 380, Math.floor(index / 4) * 700));
+    const result = organizeLayout(nodes, [], new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!.position;
+    expect(Math.round(at("m0").y)).toBe(Math.round(at("m5").y));
+    expect(at("m1").x).toBeGreaterThan(at("m0").x);
+    expect(at("m6").y).toBeGreaterThan(at("m0").y);
 });
 
 test("整理后整体不重叠", () => {
-    const nodes = Array.from({ length: 9 }, (_, index) => node(`n${index}`, CanvasNodeType.Image, (index % 3) * 400, Math.floor(index / 3) * 380));
-    const result = organizeLayout(nodes, [], new Set())!;
+    const nodes = [
+        node("a1", CanvasNodeType.Image, 0, 0), node("a2", CanvasNodeType.Image, 300, 0), node("ac", CanvasNodeType.Config, 600, 40, 340, 140),
+        node("b1", CanvasNodeType.Image, 0, 500), node("b2", CanvasNodeType.Image, 300, 500),
+        node("loose", CanvasNodeType.Image, 1200, 200),
+    ];
+    const result = organizeLayout(nodes, [link("a1", "ac"), link("ac", "a2"), link("b1", "b2")], new Set())!;
     for (let i = 0; i < result.length; i += 1) {
         for (let j = i + 1; j < result.length; j += 1) {
             const a = result[i], b = result[j];
