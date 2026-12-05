@@ -42,163 +42,61 @@ const SHELF_MAX_WIDTH = 2600;
 
 type Block = { width: number; height: number; cells: Map<string, { x: number; y: number }> };
 
-function layeredBlock(members: CanvasNodeData[], byId: Map<string, CanvasNodeData>, parents: Map<string, string[]>, children: Map<string, string[]>): Block {
-    const memberIds = new Set(members.map((node) => node.id));
-    const inside = (ids: string[] | undefined) => (ids || []).filter((id) => memberIds.has(id));
-
-    // 1) 深度：最长路径（Kahn 拓扑），有环时退回「父节点最大深度 + 1」
-    const indegree = new Map<string, number>();
-    for (const node of members) indegree.set(node.id, inside(parents.get(node.id)).length);
-    const depth = new Map<string, number>();
-    const queue = members.filter((node) => (indegree.get(node.id) || 0) === 0).map((node) => node.id);
-    if (!queue.length) {
-        const seed = [...members].sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0))[0];
-        queue.push(seed.id);
+/**
+ * 一条链一行：每个「根」自己占一行，子节点顺着连线往右排。
+ *
+ * 之前按「最长路径深度」分列，问题是：一堆参考图都没有父节点，全挤在第 0 列纵向堆成一摞，
+ * 整理完整块画布像被打翻（用户截图里那种重叠、错位）。
+ * 现在按根分行：根按原来的上下顺序排，每行的子节点依次往右，行高取该行最高的节点。
+ */
+/**
+ * 按「原来的行」整理：先按 y 把节点分成人眼看到的几排，每排内按 x 排序、等距铺开，
+ * 排与排之间保持原有上下顺序。
+ *
+ * 为什么不用图论分层（试过两版都不行）：
+ * - 按深度分列 + 从顶部堆叠 → 一堆参考图全挤成一列竖条，整理后像被打翻；
+ * - 每个根一行 → 一个配置有两张参考图时链被劈成两行。
+ * 用户要的其实是「把我已经摆好的东西排整齐」，不是「重新算一遍拓扑」。
+ */
+function rowsBlock(members: CanvasNodeData[], byId: Map<string, CanvasNodeData>): Block {
+    const rows: CanvasNodeData[][] = [];
+    const sorted = [...members].sort((a, b) => a.position.y - b.position.y);
+    for (const node of sorted) {
+        const row = rows[rows.length - 1];
+        // 纵向中心落在上一排的范围里（或紧邻）就算同一排
+        const center = node.position.y + (node.height || 0) / 2;
+        const sameRow = row && row.some((other) => {
+            const top = other.position.y, bottom = other.position.y + (other.height || 0);
+            return center > top - ROW_GAP && center < bottom + ROW_GAP;
+        });
+        if (sameRow) row.push(node);
+        else rows.push([node]);
     }
-    for (const id of queue) if (!depth.has(id)) depth.set(id, 0);
-    const pending = [...queue];
-    while (pending.length) {
-        const id = pending.shift()!;
-        const level = depth.get(id) || 0;
-        for (const next of inside(children.get(id))) {
-            depth.set(next, Math.max(depth.get(next) ?? 0, level + 1));
-            const left = (indegree.get(next) || 1) - 1;
-            indegree.set(next, left);
-            if (left <= 0) pending.push(next);
-        }
-    }
-    for (const node of members) {
-        if (depth.has(node.id)) continue;
-        const levels = inside(parents.get(node.id)).map((id) => depth.get(id) ?? 0);
-        depth.set(node.id, levels.length ? Math.max(...levels) + 1 : 0);
-    }
 
-    // 2) 分列 + 同列排序（父节点越靠上越靠上）
-    const maxDepth = Math.max(0, ...members.map((node) => depth.get(node.id)!));
-    const columns: string[][] = Array.from({ length: maxDepth + 1 }, () => []);
-    for (const node of members) columns[depth.get(node.id)!].push(node.id);
-    const orderIndex = new Map<string, number>();
-    columns.forEach((column, level) => {
-        if (level === 0) {
-            column.sort((a, b) => (byId.get(a)!.position.y || 0) - (byId.get(b)!.position.y || 0));
-        } else {
-            const barycenter = (id: string) => {
-                const levels = inside(parents.get(id)).map((parent) => orderIndex.get(parent) ?? 0);
-                return levels.length ? levels.reduce((sum, value) => sum + value, 0) / levels.length : 0;
-            };
-            column.sort((a, b) => barycenter(a) - barycenter(b));
-        }
-        column.forEach((id, index) => orderIndex.set(id, index));
-    });
-
-    // 3) 列宽取该列最大节点宽；列内纵向堆叠，最后整列上下居中
-    const columnWidth = columns.map((column) => Math.max(0, ...column.map((id) => byId.get(id)!.width || 0)));
-    const columnHeight = (column: string[]) => column.reduce((sum, id) => sum + (byId.get(id)!.height || 0), 0) + Math.max(0, column.length - 1) * ROW_GAP;
-    const height = Math.max(0, ...columns.map(columnHeight));
     const cells = new Map<string, { x: number; y: number }>();
-    let x = 0;
-    columns.forEach((column, level) => {
-        const offset = (height - columnHeight(column)) / 2;
-        let y = offset;
-        for (const id of column) {
-            const node = byId.get(id)!;
-            cells.set(id, { x: x + (columnWidth[level] - (node.width || 0)) / 2, y });
-            y += (node.height || 0) + ROW_GAP;
+    let y = 0, width = 0;
+    for (const row of rows) {
+        row.sort((a, b) => a.position.x - b.position.x);
+        let x = 0, rowHeight = 0;
+        for (const node of row) {
+            cells.set(node.id, { x, y });
+            x += (node.width || 0) + COLUMN_GAP;
+            rowHeight = Math.max(rowHeight, node.height || 0);
         }
-        x += columnWidth[level] + COLUMN_GAP;
-    });
-    return { width: Math.max(0, x - COLUMN_GAP), height, cells };
+        width = Math.max(width, x - COLUMN_GAP);
+        y += rowHeight + ROW_GAP;
+    }
+    return { width, height: Math.max(0, y - ROW_GAP), cells };
 }
 
-function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
+function organizeLooseLayout(nodes: CanvasNodeData[], _connections: CanvasConnection[], selected: Set<string>) {
     const chosen = nodes.filter((node) => (selected.size ? selected.has(node.id) : true) && node.type !== CanvasNodeType.Group && !node.metadata?.groupId);
     if (chosen.length < 2) return null;
-    const ids = new Set(chosen.map((node) => node.id));
     const byId = new Map(chosen.map((node) => [node.id, node]));
 
-    const children = new Map<string, string[]>(), parents = new Map<string, string[]>();
-    const adjacent = new Map<string, Set<string>>();
-    const linked = new Set<string>();
-    const link = (from: string, to: string) => {
-        if (from === to || !ids.has(from) || !ids.has(to)) return;
-        const key = `${from}\0${to}`;
-        if (linked.has(key)) return;
-        linked.add(key);
-        children.set(from, [...(children.get(from) || []), to]);
-        parents.set(to, [...(parents.get(to) || []), from]);
-        if (!adjacent.has(from)) adjacent.set(from, new Set());
-        if (!adjacent.has(to)) adjacent.set(to, new Set());
-        adjacent.get(from)!.add(to);
-        adjacent.get(to)!.add(from);
-    };
-    for (const edge of connections) link(edge.fromNodeId, edge.toNodeId);
-    // 很多项目只有 @[node:id] 引用、没有真正的边，不认这个顺序全乱。
-    // 文本节点的正文在 metadata.content，引用也可能写在里面，一起读。
-    for (const node of chosen) {
-        const text = [
-            node.metadata?.prompt,
-            node.metadata?.composerContent,
-            node.type === CanvasNodeType.Text ? node.metadata?.content : "",
-        ].filter(Boolean).join("\n");
-        for (const match of text.matchAll(/@\[node:([A-Za-z0-9_-]+)\]/g)) link(match[1], node.id);
-    }
-
-    // 连通分量：有关联的算一条链，完全孤立的单独收
-    const seen = new Set<string>();
-    const chains: CanvasNodeData[][] = [], singles: CanvasNodeData[] = [];
-    for (const node of chosen) {
-        if (seen.has(node.id)) continue;
-        seen.add(node.id);
-        const queue = [node.id];
-        const members: CanvasNodeData[] = [];
-        while (queue.length) {
-            const id = queue.pop()!;
-            const current = byId.get(id);
-            if (current) members.push(current);
-            for (const next of adjacent.get(id) || []) {
-                if (!seen.has(next)) { seen.add(next); queue.push(next); }
-            }
-        }
-        if (members.length > 1) chains.push(members);
-        else singles.push(members[0] ?? node);
-    }
-    const weight = (members: CanvasNodeData[]) => members.reduce((sum, node) => sum + Math.max(1, (node.width || 1) * (node.height || 1)), 0);
-    chains.sort((a, b) => weight(b) - weight(a));
-
     const positions = new Map<string, { x: number; y: number }>();
-
-    if (!chains.length) {
-        // 整块画布没有连线，全是散图：还是按网格排一遍，否则「自动整理」什么都不会发生
-        const columns = Math.min(6, singles.length);
-        const columnWidth = Array.from({ length: columns }, (_, column) => Math.max(0, ...singles.filter((_, index) => index % columns === column).map((node) => node.width || 0)));
-        let y = 0;
-        for (let index = 0; index < singles.length; index += columns) {
-            const row = singles.slice(index, index + columns);
-            const rowHeight = Math.max(0, ...row.map((node) => node.height || 0));
-            let x = 0;
-            row.forEach((node, column) => {
-                positions.set(node.id, { x: x + (columnWidth[column] - (node.width || 0)) / 2, y });
-                x += columnWidth[column] + COLUMN_GAP;
-            });
-            y += rowHeight + ROW_GAP;
-        }
-    } else {
-        // 货架式摆放：从左往右，放不下换行；同一行高度取最高的一条链
-        let cursorX = 0, cursorY = 0, shelfHeight = 0;
-        for (const members of chains) {
-            const block = layeredBlock(members, byId, parents, children);
-            if (cursorX > 0 && cursorX + block.width > SHELF_MAX_WIDTH) {
-                cursorX = 0;
-                cursorY += shelfHeight + ROW_GAP * 2;
-                shelfHeight = 0;
-            }
-            for (const [id, cell] of block.cells) positions.set(id, { x: cursorX + cell.x, y: cursorY + cell.y });
-            cursorX += block.width + COLUMN_GAP * 2;
-            shelfHeight = Math.max(shelfHeight, block.height);
-        }
-        // 没连线的节点保持原位：以前会把它们收到底部网格，用户会觉得「我的图被搬走了」。
-        // 它们不参与下面的整体平移，视图也会以被排过的连线块为准。
-    }
+    const block = rowsBlock(chosen, byId);
+    for (const [id, cell] of block.cells) positions.set(id, { x: cell.x, y: cell.y });
 
     const placedNodes = chosen.filter((node) => positions.has(node.id));
     if (!placedNodes.length) return null;
