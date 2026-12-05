@@ -106,7 +106,7 @@ export default function IndexPage() {
 
             <div className="relative mx-auto max-w-[1180px] px-6 pb-20 pt-10">
                 {/* 首屏：左边一句话说清楚，右边直接给最近的画布 */}
-                <section className="grid gap-10 lg:grid-cols-[1.15fr_0.85fr] lg:items-center">
+                <section className={cn("grid gap-10 lg:items-center", recent.length ? "lg:grid-cols-[1.15fr_0.85fr]" : "max-w-3xl")}>
                     <div>
                         <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[11px] text-stone-400">
                             <Sparkles className="size-3 text-amber-400" />
@@ -121,7 +121,7 @@ export default function IndexPage() {
                             <Button type="primary" size="large" onClick={() => navigate(`/${primaryTool.slug}`)} icon={<ArrowRight className="size-4" />} iconPlacement="end" className="shadow-[0_8px_30px_-8px_rgba(245,158,11,.55)]">
                                 {t("home.start")}
                             </Button>
-                            <Button size="large" ghost onClick={() => navigate("/canvas")} className="border-white/15 text-stone-200 hover:border-white/30">
+                            <Button size="large" onClick={() => navigate("/canvas")} className="border-white/20 bg-white/[0.06] text-stone-100 hover:border-white/35 hover:bg-white/[0.1]">
                                 {t("home.openCanvas")}
                             </Button>
                             <button type="button" onClick={() => navigate("/publish")} className="inline-flex items-center gap-1.5 px-1 text-sm text-stone-400 transition hover:text-white">
@@ -137,9 +137,9 @@ export default function IndexPage() {
                         </div>
                     </div>
 
+                    {recent.length ? (
                     <div className="relative">
-                        {recent.length ? (
-                            <div className="space-y-3">
+                        <div className="space-y-3">
                                 <div className="mb-1 flex items-end justify-between">
                                     <h2 className="text-sm font-medium text-stone-300">{t("home.recentTitle")}</h2>
                                     <button type="button" onClick={() => navigate("/canvas")} className="inline-flex items-center gap-1 text-xs text-stone-500 transition hover:text-white">
@@ -155,25 +155,12 @@ export default function IndexPage() {
                                         ))}
                                     </div>
                                 ) : null}
-                            </div>
-                        ) : (
-                            <div className="grid gap-3">
-                                {quickStarts.map((item) => (
-                                    <button key={item.title} type="button" onClick={item.onClick} className="group flex items-center gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-left transition hover:border-white/20 hover:bg-white/[0.06]">
-                                        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-amber-400/90 to-orange-500/90 text-stone-900">{item.icon}</span>
-                                        <span className="min-w-0 flex-1">
-                                            <span className="block text-sm font-medium text-stone-100">{item.title}</span>
-                                            <span className="mt-0.5 block truncate text-xs text-stone-500">{item.description}</span>
-                                        </span>
-                                        <ArrowRight className="size-4 shrink-0 text-stone-600 transition group-hover:translate-x-0.5 group-hover:text-stone-300" />
-                                    </button>
-                                ))}
-                            </div>
-                        )}
+                        </div>
                     </div>
+                    ) : null}
                 </section>
 
-                {/* 快捷入口 */}
+                {/* 快捷入口：始终显示；有最近画布时右侧是大图，这里是功能入口，不算重复 */}
                 <section className="mt-16">
                     <div className="grid gap-3 sm:grid-cols-3">
                         {quickStarts.map((item) => (
