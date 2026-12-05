@@ -53,16 +53,25 @@ test("两条独立的链不会互相穿插", () => {
     expect(apart).toBe(true);
 });
 
-test("没有连线的散落素材排在链的下方，不掺进流程里", () => {
+test("没有连线的散落素材保持原位，不会被搬到别处", () => {
     const nodes = [node("a", CanvasNodeType.Image, 0, 0), node("b", CanvasNodeType.Image, 400, 0), node("m1", CanvasNodeType.Image, 0, 900), node("m2", CanvasNodeType.Image, 400, 900), node("m3", CanvasNodeType.Image, 800, 900)];
     const result = organizeLayout(nodes, [link("a", "b")], new Set())!;
     const at = (id: string) => result.find((item) => item.id === id)!.position;
-    const chainBottom = at("b").y + 240;
-    for (const id of ["m1", "m2", "m3"]) expect(at(id).y).toBeGreaterThan(chainBottom);
-    // 孤立素材自己对齐成一行（高度一致），x 递增
-    expect(new Set(["m1", "m2", "m3"].map((id) => Math.round(at(id).y))).size).toBe(1);
-    expect(at("m2").x).toBeGreaterThan(at("m1").x);
-    expect(at("m3").x).toBeGreaterThan(at("m2").x);
+    // 有连线的两个被重排（位置变了），没连线的三张原地不动
+    expect(at("m1")).toEqual({ x: 0, y: 900 });
+    expect(at("m2")).toEqual({ x: 400, y: 900 });
+    expect(at("m3")).toEqual({ x: 800, y: 900 });
+});
+
+test("整块画布都没有连线时，仍然按网格整理", () => {
+    // 8 张散图：一行 6 个，第 7、8 个换行
+    const nodes = Array.from({ length: 8 }, (_, index) => node(`m${index}`, CanvasNodeType.Image, (index % 4) * 380, Math.floor(index / 4) * 700));
+    const result = organizeLayout(nodes, [], new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!.position;
+    expect(Math.round(at("m0").y)).toBe(Math.round(at("m5").y));
+    expect(at("m1").x).toBeGreaterThan(at("m0").x);
+    expect(at("m6").y).toBeGreaterThan(at("m0").y);
+    expect(Math.round(at("m6").y)).toBe(Math.round(at("m7").y));
 });
 
 test("没有显式连线时，按 prompt 里的 @[node:id] 引用确定先后", () => {

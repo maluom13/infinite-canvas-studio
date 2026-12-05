@@ -166,35 +166,38 @@ function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnect
     chains.sort((a, b) => weight(b) - weight(a));
 
     const positions = new Map<string, { x: number; y: number }>();
-    // 货架式摆放：从左往右，放不下换行；同一行高度取最高的一条链
-    let cursorX = 0, cursorY = 0, shelfHeight = 0;
-    for (const members of chains) {
-        const block = layeredBlock(members, byId, parents, children);
-        if (cursorX > 0 && cursorX + block.width > SHELF_MAX_WIDTH) {
-            cursorX = 0;
-            cursorY += shelfHeight + ROW_GAP * 2;
-            shelfHeight = 0;
-        }
-        for (const [id, cell] of block.cells) positions.set(id, { x: cursorX + cell.x, y: cursorY + cell.y });
-        cursorX += block.width + COLUMN_GAP * 2;
-        shelfHeight = Math.max(shelfHeight, block.height);
-    }
-    let bottom = chains.length ? cursorY + shelfHeight + ROW_GAP * 2 : 0;
 
-    // 孤立节点：6 列网格，列宽对齐，放在所有链下方
-    if (singles.length) {
+    if (!chains.length) {
+        // 整块画布没有连线，全是散图：还是按网格排一遍，否则「自动整理」什么都不会发生
         const columns = Math.min(6, singles.length);
         const columnWidth = Array.from({ length: columns }, (_, column) => Math.max(0, ...singles.filter((_, index) => index % columns === column).map((node) => node.width || 0)));
+        let y = 0;
         for (let index = 0; index < singles.length; index += columns) {
             const row = singles.slice(index, index + columns);
             const rowHeight = Math.max(0, ...row.map((node) => node.height || 0));
             let x = 0;
             row.forEach((node, column) => {
-                positions.set(node.id, { x: x + (columnWidth[column] - (node.width || 0)) / 2, y: bottom });
+                positions.set(node.id, { x: x + (columnWidth[column] - (node.width || 0)) / 2, y });
                 x += columnWidth[column] + COLUMN_GAP;
             });
-            bottom += rowHeight + ROW_GAP;
+            y += rowHeight + ROW_GAP;
         }
+    } else {
+        // 货架式摆放：从左往右，放不下换行；同一行高度取最高的一条链
+        let cursorX = 0, cursorY = 0, shelfHeight = 0;
+        for (const members of chains) {
+            const block = layeredBlock(members, byId, parents, children);
+            if (cursorX > 0 && cursorX + block.width > SHELF_MAX_WIDTH) {
+                cursorX = 0;
+                cursorY += shelfHeight + ROW_GAP * 2;
+                shelfHeight = 0;
+            }
+            for (const [id, cell] of block.cells) positions.set(id, { x: cursorX + cell.x, y: cursorY + cell.y });
+            cursorX += block.width + COLUMN_GAP * 2;
+            shelfHeight = Math.max(shelfHeight, block.height);
+        }
+        // 没连线的节点保持原位：以前会把它们收到底部网格，用户会觉得「我的图被搬走了」。
+        // 它们不参与下面的整体平移，视图也会以被排过的连线块为准。
     }
 
     const placedNodes = chosen.filter((node) => positions.has(node.id));
