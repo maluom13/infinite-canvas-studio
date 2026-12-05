@@ -67,8 +67,11 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
         finally { setBusy(false); }
     };
     const publish = async () => {
-        const targets = draft.selected.filter((platform) => (draft.copies.find((copy) => copy.platform === platform)?.title || "").trim());
-        if (!targets.length) { message.warning("所选平台还没有标题"); return; }
+        const targets = draft.selected.filter((platform) => publishStates[platform] !== "done");
+        if (!targets.length) return;
+        if (targets.some((platform) => !draft.copies.find((copy) => copy.platform === platform)?.title.trim())) {
+            message.warning("请给每个待发布平台填写标题"); return;
+        }
         const content = node.metadata?.content;
         if (!content) { message.error("这个节点没有可发布的视频文件"); return; }
         setBusy(true);
@@ -96,8 +99,8 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
         if (failed.length) message.warning(`有 ${failed.length} 个平台发布失败，请查看对应标签页`);
         else message.success("发布完成");
     };
-    const selectedCopies = draft.copies.filter((copy) => draft.selected.includes(copy.platform));
-    const canPublish = loaded && !busy && selectedCopies.some((copy) => copy.title.trim());
+    const pendingCopies = draft.copies.filter((copy) => draft.selected.includes(copy.platform) && publishStates[copy.platform] !== "done");
+    const canPublish = loaded && !busy && pendingCopies.length > 0 && pendingCopies.every((copy) => copy.title.trim());
     return <Modal title="作品发布预览" open width="85vw" onCancel={onClose} footer={null}>
         <div className="grid gap-6 md:grid-cols-2">
             <div className="space-y-3"><video src={node.metadata?.content} controls preload="metadata" className="max-h-[60vh] w-full rounded-lg" /><p className="text-sm">{node.title}</p><div className="text-xs opacity-60">请完整预览成片。文案只参考下面的作品说明生成，发布前请核对标题、简介和标签。</div><Input.TextArea aria-label="作品说明" rows={4} value={draft.context} disabled={!loaded || busy} placeholder="补充剧情、看点、作品类型，帮助生成准确的标题与标签" onChange={(event) => setDraft({ ...draft, context: event.target.value })} /><Button loading={busy} disabled={!loaded} onClick={() => void generate()}>用 WorkBuddy 生成标题、简介和标签</Button><div className="rounded-lg border px-3 py-2 text-xs leading-5 opacity-70" style={{ borderColor: "rgba(120,113,108,.25)" }}><div className="font-medium opacity-90">怎么写更容易有流量</div><ul className="mt-1 list-disc space-y-0.5 pl-4"><li>前 3 秒给冲突、悬念或结果，别做铺垫</li><li>标题给点击理由：人群/场景 + 收益、反差或数字</li><li>标签 1 个大类 + 2 个精准 + 1 个场景，别用「原片素材」这类泛词</li><li>简介结尾留一句提问或收藏引导，评论和收藏比点赞更值钱</li></ul></div></div>

@@ -1399,7 +1399,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     // Cache the capture result for the following bubbling drag handler to avoid applying shift-selection twice.
     const pendingSelectionRef = useRef<Set<string> | null>(null);
     /** 整理前的位置快照，用于消息里的「撤销」 */
-    const organizeUndoRef = useRef<Map<string, { x: number; y: number }> | null>(null);
+    const organizeUndoRef = useRef<Map<string, Pick<CanvasNodeData, "position" | "width" | "height">> | null>(null);
     const multiSelectHinted = useRef(false);
     const handleNodeSelectCapture = useCallback(
         (event: ReactMouseEvent, nodeId: string) => {
@@ -3681,7 +3681,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onFocusSelected={focusSelectedNode}
                     onOrganize={() => {
                         const selectedGroups = new Set(nodesRef.current.filter((node) => node.type === CanvasNodeType.Group && selectedNodeIds.has(node.id)).map((node) => node.id));
-                        const before = new Map(nodesRef.current.map((node) => [node.id, { ...node.position }]));
+                        const beforeViewport = { ...viewportRef.current };
+                        const before = new Map(nodesRef.current.map((node) => [node.id, { position: { ...node.position }, width: node.width, height: node.height }]));
                         const next = organizeLayout(nodesRef.current, connectionsRef.current, selectedGroups);
                         if (!next) { message.info("至少需要两个可整理节点（支持组内节点）。"); return; }
                         setNodes(next);
@@ -3707,6 +3708,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         organizeUndoRef.current = before;
                         message.open({
                             type: "success",
+                            key: "canvas-organize",
                             content: (
                                 <span>
                                     已整理并按全貌缩放。
@@ -3715,12 +3717,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         className="ml-2 underline"
                                         onClick={() => {
                                             const snapshot = organizeUndoRef.current;
-                                            if (!snapshot) return;
+                                            if (snapshot !== before) return;
                                             organizeUndoRef.current = null;
                                             setNodes((previous) => previous.map((node) => {
-                                                const position = snapshot.get(node.id);
-                                                return position ? { ...node, position } : node;
+                                                const geometry = snapshot.get(node.id);
+                                                return geometry ? { ...node, ...geometry } : node;
                                             }));
+                                            setViewport(beforeViewport);
                                             message.success("已撤销整理");
                                         }}
                                     >

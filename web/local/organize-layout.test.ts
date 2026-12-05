@@ -15,6 +15,16 @@ function chain(count: number) {
     return { nodes, links };
 }
 
+test("连续整理不会把远离原点的节点或纯散图网格移走", () => {
+    const nodes = [node("a", CanvasNodeType.Image, -2500, 4100), node("b", CanvasNodeType.Image, -1600, 4500)];
+    for (const edges of [[], [link("a", "b")]]) {
+        const result = organizeLayout(nodes, edges, new Set())!;
+        const centerX = (result[0].position.x + result[1].position.x + 340) / 2;
+        expect(centerX).toBe(-1880);
+        expect(organizeLayout(result, edges, new Set())).toEqual(result);
+    }
+});
+
 test("两张参考图、配置、结果排成一条链，同一行从左到右", () => {
     const nodes = [
         node("ref1", CanvasNodeType.Image, 100, 0), node("ref2", CanvasNodeType.Image, 300, 20),

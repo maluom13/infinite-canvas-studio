@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
+import { mkdir, readFile, rm, stat, writeFile, rename } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import type { Plugin } from "vite";
@@ -52,17 +53,26 @@ type PublishRecord = {
 const historyFile = path.join(root, "history.json");
 
 /** 发布记录只保留最近 100 条，够页面展示又不至于越滚越大。 */
-async function appendHistory(record: PublishRecord) {
+let historyWrite: Promise<void> = Promise.resolve();
+function appendHistory(record: PublishRecord) {
+    const write = historyWrite.then(() => persistHistory(record));
+    historyWrite = write.catch(() => {});
+    return write;
+}
+
+async function persistHistory(record: PublishRecord) {
     let list: PublishRecord[] = [];
     try {
         const data = JSON.parse(await readFile(historyFile, "utf8")) as PublishRecord[];
-        if (Array.isArray(data)) list = data;
-    } catch {
-        list = [];
+        if (!Array.isArray(data)) throw new Error("发布记录格式异常");
+        list = data;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     list.unshift(record);
     await mkdir(root, { recursive: true });
-    await writeFile(historyFile, JSON.stringify(list.slice(0, 100)), "utf8");
+    await writeFile(`${historyFile}.tmp`, JSON.stringify(list.slice(0, 100)), "utf8");
+    await rename(`${historyFile}.tmp`, historyFile);
 }
 
 async function readHistory(): Promise<PublishRecord[]> {
@@ -88,23 +98,31 @@ async function readStatus(platform: Platform) {
     } catch {
         login = {};
     }
-    const cookies = await readFile(cookieFile(platform), "utf8")
+    return accountStatus(platform, login, await hasSession(platform));
+}
+
+function hasSession(platform: Platform) {
+    return readFile(cookieFile(platform), "utf8")
         .then((text) => {
             try {
                 const data = JSON.parse(text) as unknown;
                 // SAU 的 cookie 文件是数组；空数组说明还没登录成功
-                return Array.isArray(data) ? data.length > 0 : Boolean(data && typeof data === "object" && Object.keys(data as object).length);
+                const entries = Array.isArray(data) ? data : (data as { cookies?: unknown } | null)?.cookies;
+                return Array.isArray(entries) && entries.some((item) => typeof item?.name === "string" && Boolean(item.value));
             } catch {
                 return false;
             }
         })
         .catch(() => false);
+}
+
+export function accountStatus(platform: Platform, login: { state?: string; message?: string }, cookies: boolean) {
     if (login.state === "expired") {
         return { platform, state: "expired", message: login.message || "登录已失效，请重新扫码", connected: false, publishingReady: false, expired: true };
     }
+    if (login.state === "waiting" || login.state === "error") return { platform, state: login.state, message: login.message || "请在登录窗口中扫码", connected: false, publishingReady: false, expired: false };
     if (cookies) return { platform, state: "connected", message: `${platformNames[platform]}账号已连接`, connected: true, publishingReady: true, expired: false };
-    if (login.state === "waiting") return { platform, state: "waiting", message: login.message || "请在登录窗口中扫码", connected: false, publishingReady: false, expired: false };
-    return { platform, state: login.state || "unconnected", message: login.message || "尚未登录", connected: false, publishingReady: false, expired: false };
+    return { platform, state: "unconnected", message: "尚未登录", connected: false, publishingReady: false, expired: false };
 }
 
 type Attempt = { code: number; output: string; timedOut: boolean; durationMs: number };
@@ -148,7 +166,7 @@ export function classifyFailure(code: number, output: string, timedOut: boolean)
         return { kind: "expired", hint: "登录已失效，点「扫码登录」重新扫一次再发。" };
     }
     if (/timeout|timed out|连接超时|网络|ECONNRESET|ETIMEDOUT/i.test(output)) {
-        return { kind: "transient", hint: "网络波动，已自动重试仍然失败，稍后再发一次。" };
+        return { kind: "transient", hint: "网络中断，发布结果未知，请先到创作者后台核对作品。" };
     }
     const lastLine = output.split("\n").map((line) => line.trim()).filter(Boolean).pop();
     return { kind: "unknown", hint: lastLine ? lastLine.slice(0, 160) : `发布进程异常退出（退出码 ${code}）` };
@@ -157,19 +175,14 @@ export function classifyFailure(code: number, output: string, timedOut: boolean)
 /** 视频流写入临时文件；中途失败要顺手清理，避免残留大文件。 */
 async function saveUpload(req: IncomingMessage, file: string) {
     let size = 0;
-    const out = createWriteStream(file);
-    try {
+    async function* chunks() {
         for await (const chunk of req) {
             size += chunk.length;
-            if (size > MAX_VIDEO_BYTES) throw new Error("视频超过 300MB，暂不支持发布");
-            if (!out.write(chunk)) await new Promise<void>((resolve) => { out.once("drain", () => resolve()); });
+            if (size > MAX_VIDEO_BYTES) throw new RangeError("视频超过 300MB，暂不支持发布");
+            yield chunk;
         }
-    } catch (error) {
-        out.destroy();
-        await rm(file, { force: true });
-        throw error;
     }
-    await new Promise<void>((resolve) => out.end(() => resolve()));
+    await pipeline(chunks(), createWriteStream(file));
     return size;
 }
 
@@ -216,7 +229,7 @@ async function executePublish(input: PublishInput): Promise<PublishOutcome> {
     let failure: Failure | null = first.code === 0 ? null : classifyFailure(first.code, first.output, first.timedOut);
 
     // 快速失败才自动再试一次：超时和登录失效重试只会让人多等
-    if (failure && failure.kind === "transient" && Date.now() - startedAt < RETRY_WINDOW) {
+    if (failure && first.code === -1 && /spawn .* (ENOENT|EAGAIN)\b/i.test(first.output) && Date.now() - startedAt < RETRY_WINDOW) {
         await writeStatus(input.platform, "publishing", "第一次发布失败，5 秒后自动重试…");
         await sleep(5000);
         const retryStartedAt = Date.now();
@@ -287,7 +300,7 @@ export function publicationAccountBridge(): Plugin {
                         const platform = loginRoute[1] as Platform;
                         if (running.has(platform)) return json(409, { error: "该平台登录窗口已打开，请先完成登录。" });
                         running.add(platform);
-                        const loginStartedAt = Date.now();
+                        const previousMtime = await stat(cookieFile(platform)).then((info) => info.mtimeMs).catch(() => null);
                         await writeStatus(platform, "waiting", "请在打开的浏览器窗口扫码登录，完成后点「刷新账号状态」。");
                         const child = spawn(sauExe, [platform, "login", "--account", account, "--headed"], { cwd: sauRoot, windowsHide: false, detached: true, stdio: "ignore", env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
                         child.once("error", () => { running.delete(platform); void writeStatus(platform, "error", "无法启动登录窗口，请确认发布环境已安装。"); });
@@ -295,11 +308,10 @@ export function publicationAccountBridge(): Plugin {
                             running.delete(platform);
                             // 只有 Cookie 在这次登录期间被刷新过，才算真的登录成功；
                             // 否则用户中途关窗时，旧 Cookie 会把「已失效」又改回「已连接」。
-                            const refreshed = await stat(cookieFile(platform)).then((info) => info.mtimeMs >= loginStartedAt - 2000).catch(() => false);
-                            const status = await readStatus(platform);
-                            if (refreshed && status.connected) await writeStatus(platform, "connected", `${platformNames[platform]}账号已连接`);
+                            const refreshed = await stat(cookieFile(platform)).then((info) => info.mtimeMs !== previousMtime).catch(() => false);
+                            if (code === 0 && refreshed && await hasSession(platform)) await writeStatus(platform, "connected", `${platformNames[platform]}账号已连接`);
                             else if (code !== 0) await writeStatus(platform, "error", "登录窗口已关闭，未检测到新登录，请重试。");
-                            else await writeStatus(platform, status.state === "expired" ? "expired" : "error", `${platformNames[platform]}登录未完成，请重新扫码。`);
+                            else await writeStatus(platform, "error", `${platformNames[platform]}登录未完成，请重新扫码。`);
                         });
                         child.unref();
                         return json(202, { ok: true });
@@ -325,22 +337,19 @@ export function publicationAccountBridge(): Plugin {
                         if (publishing.has(platform)) return json(409, { error: `${platformNames[platform]}正在发布另一个作品，等这次完成再发` });
 
                         const jobDir = path.join(root, "jobs");
-                        await mkdir(jobDir, { recursive: true });
                         const file = path.join(jobDir, `${platform}-${Date.now()}.mp4`);
-                        let size = 0;
-                        try {
-                            size = await saveUpload(req, file);
-                        } catch (error) {
-                            return json(413, { error: error instanceof Error ? error.message : "视频写入失败" });
-                        }
-                        if (!size) { await rm(file, { force: true }); return json(400, { error: "没有收到视频内容" }); }
-
-                        const desc = String(url.searchParams.get("desc") || "").trim();
-                        const tags = String(url.searchParams.get("tags") || "").split(",").map((tag) => tag.replace(/^#+/, "").trim()).filter(Boolean).slice(0, 8);
-                        const projectTitle = String(url.searchParams.get("projectTitle") || "").slice(0, 60);
-                        const id = `${Date.now()}-${platform}`;
                         publishing.add(platform);
                         try {
+                            await mkdir(jobDir, { recursive: true });
+                            let size: number;
+                            try { size = await saveUpload(req, file); }
+                            catch (error) { return json(error instanceof RangeError ? 413 : 500, { error: error instanceof Error ? error.message : "视频写入失败" }); }
+                            if (!size) return json(400, { error: "没有收到视频内容" });
+
+                            const desc = String(url.searchParams.get("desc") || "").trim();
+                            const tags = String(url.searchParams.get("tags") || "").split(",").map((tag) => tag.replace(/^#+/, "").trim()).filter(Boolean).slice(0, 8);
+                            const projectTitle = String(url.searchParams.get("projectTitle") || "").slice(0, 60);
+                            const id = `${Date.now()}-${platform}`;
                             const outcome = await executePublish({ id, platform, title, desc, tags, projectTitle, file, schedule });
                             if (outcome.ok) return json(200, { ok: true, platform, attempts: outcome.attempts, durationMs: outcome.durationMs, logId: outcome.logId, scheduled: outcome.scheduled, scheduledAt: schedule?.getTime() });
                             return json(502, {
@@ -354,8 +363,8 @@ export function publicationAccountBridge(): Plugin {
                                 logId: outcome.logId,
                             });
                         } finally {
-                            publishing.delete(platform);
-                            await rm(file, { force: true });
+                            try { await rm(file, { force: true }); }
+                            finally { publishing.delete(platform); }
                         }
                     }
                     json(405, { error: "不支持此操作" });
