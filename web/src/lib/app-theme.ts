@@ -28,6 +28,13 @@ const neutral = {
     },
 };
 
+/** 主按钮统一用琥珀色：深色底上比纯白更"产品色"，也和首页强调色一致。 */
+const accent = {
+    primary: "#f59e0b",
+    hover: "#fbbf24",
+    text: "#1c1917",
+};
+
 export function getAntThemeConfig(dark: boolean): ThemeConfig {
     const color = dark ? neutral.dark : neutral.light;
 
@@ -35,12 +42,14 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
         algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
         cssVar: { key: dark ? "infinite-canvas-dark" : "infinite-canvas-light" },
         token: {
-            colorPrimary: color.primary,
-            colorInfo: color.primary,
+            colorPrimary: accent.primary,
+            colorInfo: accent.primary,
+            // 链接保持原来的中性色：满屏琥珀色链接太吵
             colorLink: color.primary,
             colorLinkHover: color.primaryHover,
             colorLinkActive: color.primary,
-            colorTextLightSolid: color.primaryText,
+            // 琥珀底上用深色字
+            colorTextLightSolid: dark ? accent.text : color.primaryText,
             colorBgElevated: color.elevatedBg,
             controlItemBgHover: color.itemHoverBg,
             controlItemBgActive: color.itemSelectedBg,

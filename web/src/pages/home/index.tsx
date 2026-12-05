@@ -34,19 +34,27 @@ type ProjectLike = { id: string; title: string; updatedAt: string; nodes: { type
 function ProjectCard({ project, onOpen, large = false }: { project: ProjectLike; onOpen: () => void; large?: boolean }) {
     const { t, i18n } = useTranslation();
     const cover = projectCover(project.nodes);
+    // 封面可能是已失效的 blob/本地地址，加载失败就退回占位，别显示破图
+    const [broken, setBroken] = useState(false);
     return (
         <button
             type="button"
             onClick={onOpen}
             className={cn(
-                "group relative w-full overflow-hidden rounded-2xl border border-white/10 bg-white/[0.03] text-left transition duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:bg-white/[0.06]",
+                "group relative w-full overflow-hidden rounded-2xl border border-white/[0.09] bg-[#131315] text-left transition duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:bg-[#191a1d]",
                 large ? "aspect-[16/10]" : "aspect-[4/3]",
             )}
         >
-            {cover ? (
-                <img src={cover} alt={project.title} loading="lazy" className="absolute inset-0 size-full object-cover opacity-90 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-100" />
+            {cover && !broken ? (
+                <img
+                    src={cover}
+                    alt={project.title}
+                    loading="lazy"
+                    onError={() => setBroken(true)}
+                    className="absolute inset-0 size-full object-cover opacity-90 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-100"
+                />
             ) : (
-                <div className="absolute inset-0 grid place-items-center bg-gradient-to-br from-stone-800 to-stone-900">
+                <div className="absolute inset-0 grid place-items-center bg-gradient-to-br from-[#1d1e22] to-[#131315]">
                     <FolderOpen className="size-7 text-stone-600" />
                 </div>
             )}
@@ -118,7 +126,7 @@ export default function IndexPage() {
                         </p>
 
                         <div className="mt-8 flex flex-wrap items-center gap-3">
-                            <Button type="primary" size="large" onClick={() => navigate(`/${primaryTool.slug}`)} icon={<ArrowRight className="size-4" />} iconPlacement="end" className="shadow-[0_8px_30px_-8px_rgba(245,158,11,.55)]">
+                            <Button type="primary" size="large" onClick={() => navigate(`/${primaryTool.slug}`)} icon={<ArrowRight className="size-4" />} iconPlacement="end" className="shadow-[0_6px_24px_-10px_rgba(245,158,11,.45)]">
                                 {t("home.start")}
                             </Button>
                             <Button size="large" onClick={() => navigate("/canvas")} className="border-white/20 bg-white/[0.06] text-stone-100 hover:border-white/35 hover:bg-white/[0.1]">
@@ -147,14 +155,22 @@ export default function IndexPage() {
                                         <ArrowRight className="size-3" />
                                     </button>
                                 </div>
-                                <ProjectCard project={recent[0]} large onOpen={() => openProject(recent[0].id)} />
-                                {recent.length > 1 ? (
-                                    <div className="grid grid-cols-2 gap-3">
-                                        {recent.slice(1, 3).map((project) => (
-                                            <ProjectCard key={project.id} project={project} onOpen={() => openProject(project.id)} />
+                                {recent.length >= 3 ? (
+                                    <>
+                                        <ProjectCard project={recent[0]} large onOpen={() => openProject(recent[0].id)} />
+                                        <div className="grid grid-cols-2 gap-3">
+                                            {recent.slice(1, 3).map((project) => (
+                                                <ProjectCard key={project.id} project={project} onOpen={() => openProject(project.id)} />
+                                            ))}
+                                        </div>
+                                    </>
+                                ) : (
+                                    <div className={cn("grid gap-3", recent.length > 1 && "grid-cols-2")}>
+                                        {recent.slice(0, 2).map((project) => (
+                                            <ProjectCard key={project.id} project={project} large={recent.length === 1} onOpen={() => openProject(project.id)} />
                                         ))}
                                     </div>
-                                ) : null}
+                                )}
                         </div>
                     </div>
                     ) : null}
