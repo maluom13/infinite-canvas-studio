@@ -1398,6 +1398,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     // It only selects; body onMouseDown still starts dragging, so text selection inside editors does not drag the node.
     // Cache the capture result for the following bubbling drag handler to avoid applying shift-selection twice.
     const pendingSelectionRef = useRef<Set<string> | null>(null);
+    /** 整理前的位置快照，用于消息里的「撤销」 */
+    const organizeUndoRef = useRef<Map<string, { x: number; y: number }> | null>(null);
     const multiSelectHinted = useRef(false);
     const handleNodeSelectCapture = useCallback(
         (event: ReactMouseEvent, nodeId: string) => {
@@ -3679,23 +3681,21 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onFocusSelected={focusSelectedNode}
                     onOrganize={() => {
                         const selectedGroups = new Set(nodesRef.current.filter((node) => node.type === CanvasNodeType.Group && selectedNodeIds.has(node.id)).map((node) => node.id));
-                        const before = new Map(nodesRef.current.map((node) => [node.id, node.position]));
+                        const before = new Map(nodesRef.current.map((node) => [node.id, { ...node.position }]));
                         const next = organizeLayout(nodesRef.current, connectionsRef.current, selectedGroups);
                         if (!next) { message.info("至少需要两个可整理节点（支持组内节点）。"); return; }
                         setNodes(next);
-                        // 整理后把视图套到这块内容上，省得还要手动缩小找全貌
-                        const moved = next.filter((node) => {
-                            const prev = before.get(node.id);
-                            return prev && (prev.x !== node.position.x || prev.y !== node.position.y);
-                        });
-                        if (moved.length) {
-                            const left = Math.min(...moved.map((node) => node.position.x));
-                            const right = Math.max(...moved.map((node) => node.position.x + (node.width || 0)));
-                            const top = Math.min(...moved.map((node) => node.position.y));
-                            const bottom = Math.max(...moved.map((node) => node.position.y + (node.height || 0)));
+                        // 视图按"整块画布"取全貌：只按被移动的节点取景，没动的节点会被挤出屏幕，
+                        // 看上去就像"东西都没了"。
+                        const all = next.filter((node) => typeof node.position?.x === "number" && typeof node.position?.y === "number");
+                        if (all.length) {
+                            const left = Math.min(...all.map((node) => node.position.x));
+                            const right = Math.max(...all.map((node) => node.position.x + (node.width || 0)));
+                            const top = Math.min(...all.map((node) => node.position.y));
+                            const bottom = Math.max(...all.map((node) => node.position.y + (node.height || 0)));
                             const padding = 80;
                             const fit = Math.min(size.width / Math.max(1, right - left + padding * 2), size.height / Math.max(1, bottom - top + padding * 2), 1);
-                            const scale = Math.max(0.15, fit);
+                            const scale = Math.max(0.1, fit);
                             // viewport.x/y 是平移量：screen = canvas * k + viewport，所以要让内容中心落在屏幕中心，得反着算
                             setViewport({
                                 x: size.width / 2 - ((left + right) / 2) * scale,
@@ -3703,7 +3703,32 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 k: scale,
                             });
                         }
-                        message.success("已整理：按连线从左到右排列，并已缩放到全貌。");
+                        // 整理可以直接撤销：把整理前的位置存下来，消息里给一个「撤销」按钮
+                        organizeUndoRef.current = before;
+                        message.open({
+                            type: "success",
+                            content: (
+                                <span>
+                                    已整理并按全貌缩放。
+                                    <button
+                                        type="button"
+                                        className="ml-2 underline"
+                                        onClick={() => {
+                                            const snapshot = organizeUndoRef.current;
+                                            if (!snapshot) return;
+                                            organizeUndoRef.current = null;
+                                            setNodes((previous) => previous.map((node) => {
+                                                const position = snapshot.get(node.id);
+                                                return position ? { ...node, position } : node;
+                                            }));
+                                            message.success("已撤销整理");
+                                        }}
+                                    >
+                                        撤销
+                                    </button>
+                                </span>
+                            ),
+                        });
                     }}
                     onTasks={() => setTasksOpen(true)}
                     taskCount={
