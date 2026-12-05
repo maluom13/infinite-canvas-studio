@@ -2183,6 +2183,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             if (!node.metadata?.content) return;
             const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image"), count: "1", size: node.metadata?.size || "auto" };
             if (payload.generate && !isAiConfigReady(generationConfig, generationConfig.model)) {
+                message.warning(t("canvas.projectPage.aiConfigMissing"));
                 openConfigDialog(true);
                 return;
             }
@@ -2277,6 +2278,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             if (!node.metadata?.content) return;
             const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image"), count: "1" };
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+                message.warning(t("canvas.projectPage.aiConfigMissing"));
                 openConfigDialog(true);
                 return;
             }
@@ -2526,6 +2528,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+                // 以前这里只打开配置弹窗就 return：用户和 Agent 都只看到「点了没反应」，
+                // 以为生成发出去了，其实一个请求都没发。现在明确提示，并在节点上留下原因。
+                const reason = t("canvas.projectPage.aiConfigMissing");
+                message.warning(reason);
+                setNodes((prev) => prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, errorDetails: reason } } : item)));
                 openConfigDialog(true);
                 return;
             }
@@ -3030,7 +3037,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                       }
                     : { ...buildGenerationConfig(effectiveConfig, sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
-                openConfigDialog(true);
+                message.warning(t("canvas.projectPage.aiConfigMissing"));
                 return;
             }
 
@@ -3994,7 +4001,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const count = Number(continueVideoCount);
                     if (!Number.isSafeInteger(count) || count < 1) { message.warning("请输入有效的续接段数"); return; }
                     const generationConfig = { ...buildGenerationConfig(effectiveConfig, undefined, "video"), videoMode: "frames", videoSeconds: "10" };
-                    if (!isAiConfigReady(generationConfig, generationConfig.model)) { openConfigDialog(true); return; }
+                    if (!isAiConfigReady(generationConfig, generationConfig.model)) { message.warning(t("canvas.projectPage.aiConfigMissing")); openConfigDialog(true); return; }
                     const story = continueVideoStory, scripts = [...continueVideoScripts];
                     const sourceContent = node.metadata?.content;
                     if (!sourceContent) return;
