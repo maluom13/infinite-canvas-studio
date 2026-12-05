@@ -161,6 +161,10 @@ export const productionDependencies: WorkerDependencies = {
         const form = new FormData();
         for (const [key, value] of Object.entries({ model: job.model, prompt: job.segments[index].generationPrompt!, seconds: clampVideoSeconds(String(job.segments[index].end - job.segments[index].start)), size: job.size, ratio: job.ratio, resolution_name: job.resolution, generate_audio: String(job.generateAudio), watermark: String(job.watermark), mode: "reference" })) form.append(key, value);
         form.append("video[]", new Blob([await readFile(path.join(dir, `scene-${String(index).padStart(5, "0")}.mp4`))], { type: "video/mp4" }), "reference.mp4");
+        // 服装/人物以图为准：模型对「参考图」的还原度明显高于只靠文字或整段视频。
+        // 首帧就是这一段的服装基准，单独作为 image 参考一起提交。
+        const frame = path.join(dir, `scene-${String(index).padStart(5, "0")}.jpg`);
+        if (existsSync(frame)) form.append("image[]", new Blob([await readFile(frame)], { type: "image/jpeg" }), "first-frame.jpg");
         const result = await payload(await museRequest("/videos", { method: "POST", body: form }));
         const id = result.id || result.task_id;
         if (typeof id !== "string" || !id) throw new Error("Muse 未返回任务编号，提交状态未知，请核对后处理。");

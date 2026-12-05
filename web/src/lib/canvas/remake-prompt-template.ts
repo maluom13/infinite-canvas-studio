@@ -7,6 +7,17 @@
  * 所以每段都强调对齐原片而不是自由发挥；人物描述要求全片逐字复用。
  */
 export const REMAKE_VIDEO_PROMPT = `逐镜头复刻参考视频的这一段，输出与原片同构的实拍级画面。本段时长与切片一致，不延长、不压缩。
+【服装锁定】衣服以参考视频和随附的首帧参考图为准，文字只用来盯住最容易画错的地方：逐项对齐上衣（款式、领口、袖长、颜色、印花/图案、材质与光泽）、下装（版型、长度、腰线、颜色）、外套（是否穿、敞开或披挂、颜色与材质）、鞋袜（鞋型、鞋色、鞋跟高度、袜子长度与颜色）、配饰（包、腰带、首饰、眼镜、帽子、手表）与整体廓形。不换装、不改色、不改图案、不改材质、不增减配饰、不改鞋型；衣物的褶皱走向、垂坠感、反光与污渍按原片保留。原片换装或脱外套时，按原片的时间点发生，不提前也不省略。
+【场景】地点、时间、天气、背景元素、前景遮挡与原片一致；场景布局不挪动，不新增建筑、招牌、路人或家具。
+【人物】外观、发型、服装、配饰、道具全片沿用同一段描述并逐字复用，不换人、不改装、不增减配饰；原片打码、模糊、头套或面罩时保留相同遮挡，不还原被遮挡的五官。脸部与服装分别锁定，不能因为遮挡处理而改变服装。
+【节拍】按本段实际时长分四拍：起（动作起点与站位）→ 承（过程与移动方向）→ 转（转折或动作高点）→ 收（结尾定格姿态）；每拍的动作幅度、朝向、视线与时间点对齐原片，不提前也不拖后。
+【镜头】机位高度与角度、景别、焦段感、构图与原片一致；运镜方式（推、拉、摇、移、跟、升降、固定）及其速度、方向、幅度照原片；本段内不新增剪辑点、转场、变速或抽帧。
+【声音】环境音与拟音按原片氛围还原；原片有台词、对白或旁白时内容照原片说，用标准普通话，发音自然清楚，不带地方口音或方言腔，语气情绪与原片一致，不要播音腔。
+【光影】光源方向、明暗反差、色温色调、饱和度、景深虚化与画面质感与原片一致，保持真实摄影质感。
+【禁止】不添加原片没有的人物、物品、文字、字幕、贴纸、水印、特效或情节；不把参考视频里的人物换成"相似但不同"的穿搭；不面部漂移、不换脸、不比例变形、不手指畸形、不穿模、不磨皮美颜、不过度锐化；画面不出现黑边、拉伸、镜像或裁切。`;
+
+/** v0.21.46–v0.21.86 的默认提示词（没有「服装锁定」段），同样视为"没改过"，可自动升级。 */
+export const LEGACY_V2_REMAKE_VIDEO_PROMPT = `逐镜头复刻参考视频的这一段，输出与原片同构的实拍级画面。本段时长与切片一致，不延长、不压缩。
 【场景】地点、时间、天气、背景元素、前景遮挡与原片一致；场景布局不挪动，不新增建筑、招牌、路人或家具。
 【人物】外观、发型、服装、配饰、道具全片沿用同一段描述并逐字复用，不换人、不改装、不增减配饰；原片打码、模糊、头套或面罩时保留相同遮挡，不还原被遮挡的五官。
 【节拍】按本段实际时长分四拍：起（动作起点与站位）→ 承（过程与移动方向）→ 转（转折或动作高点）→ 收（结尾定格姿态）；每拍的动作幅度、朝向、视线与时间点对齐原片，不提前也不拖后。
@@ -30,7 +41,7 @@ export const LEGACY_REMAKE_VIDEO_PROMPT = `逐镜头精准复刻参考视频的�
 【对白】原片里如有台词、对白或旁白，内容照原片说，统一用标准普通话：发音自然清楚，不带任何地方口音或方言腔调，语气和情绪跟原片一致，也不要播音腔。`;
 
 /** 模板改版编号；只用于本地存储的迁移判断，不参与接口请求。 */
-export const REMAKE_PROMPT_VERSION = 2;
+export const REMAKE_PROMPT_VERSION = 3;
 export const REMAKE_PROMPT_STORAGE_KEY = "canvas-remake-video-prompt";
 
 const normalize = (text: string) => text.replace(/\r\n/g, "\n").trim();
@@ -44,6 +55,8 @@ const normalize = (text: string) => text.replace(/\r\n/g, "\n").trim();
 export function resolveRemakePrompt(stored: string | null | undefined): { prompt: string; outdated: boolean; upgraded: boolean } {
     const text = normalize(stored || "");
     if (!text) return { prompt: REMAKE_VIDEO_PROMPT, outdated: false, upgraded: false };
-    if (text === normalize(LEGACY_REMAKE_VIDEO_PROMPT)) return { prompt: REMAKE_VIDEO_PROMPT, outdated: false, upgraded: true };
+    if (text === normalize(LEGACY_REMAKE_VIDEO_PROMPT) || text === normalize(LEGACY_V2_REMAKE_VIDEO_PROMPT)) {
+        return { prompt: REMAKE_VIDEO_PROMPT, outdated: false, upgraded: true };
+    }
     return { prompt: text, outdated: text !== normalize(REMAKE_VIDEO_PROMPT), upgraded: false };
 }
