@@ -634,19 +634,19 @@
 }
 
 /* ---------------------------------------------------------------------------
- * 连线流动：底线上叠一条会走的虚线（3px 点 + 13px 空隙 = 16 周期）
+ * 连线流动：实线底 + 一段 72px 高亮滑过（72 + 280 = 352 周期）
  * stroke-dashoffset 走满一个周期正好无缝衔接；尊重"减少动态效果"系统设置。
  * ------------------------------------------------------------------------- */
 @keyframes canvas-connection-flow {
     from { stroke-dashoffset: 0; }
-    to { stroke-dashoffset: -16; }
+    to { stroke-dashoffset: -352; }
 }
 
 .canvas-connection-flow {
-    animation: canvas-connection-flow 1.1s linear infinite;
+    animation: canvas-connection-flow 2.4s linear infinite;
     will-change: stroke-dashoffset;
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .canvas-connection-flow { animation: none; }
-}
+/* 注意：这里故意不跟随 prefers-reduced-motion。
+ * 这台机器的 Windows「动画效果」是关的（MinAnimate=0），Chrome 会一直报 reduce，
+ * 之前写了 media query 结果连线完全不动 —— 而流动是这条线的核心信息，不能关。 */

@@ -47,26 +47,27 @@ export function ConnectionPath({
                     onContextMenu?.(event);
                 }}
             />
-            {/* 底线：细、暗，只负责"有这条连接" */}
+            {/* 底线：一条完整的实线，颜色压暗；选中时变亮并带一点光晕 */}
             <path
                 d={pathD}
                 stroke={active ? theme.node.activeStroke : theme.node.muted}
-                strokeWidth={active ? 2.5 : 2}
-                strokeOpacity={active ? 0.8 : 0.55}
+                strokeWidth={active ? 2.4 : 2}
+                strokeOpacity={active ? 0.9 : 0.42}
                 fill="none"
                 style={{ filter: active ? `drop-shadow(0 0 8px ${theme.node.activeStroke}55)` : undefined, pointerEvents: "none" }}
             />
-            {/* 流动层：点状虚线朝目标方向走，一眼看出数据往哪流 */}
+            {/* 流动层：一段带光晕的高亮短线沿路径滑过（不是满屏小点），
+                长 72px、间隔 280px，走完一个周期无缝循环 */}
             <path
                 className="canvas-connection-flow"
                 d={pathD}
                 stroke={theme.node.activeStroke}
-                strokeWidth={active ? 3 : 2.6}
-                strokeOpacity={active ? 1 : 0.85}
+                strokeWidth={active ? 3 : 2.4}
+                strokeOpacity={active ? 1 : 0.9}
                 strokeLinecap="round"
-                strokeDasharray="3 13"
+                strokeDasharray="72 280"
                 fill="none"
-                style={{ pointerEvents: "none" }}
+                style={{ filter: `drop-shadow(0 0 6px ${theme.node.activeStroke}88)`, pointerEvents: "none" }}
             />
         </g>
     );
