@@ -2,6 +2,9 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/ty
 
 import { getGroupWrapRect } from "./canvas-node-geometry";
 
+/** 一行里最多摆几张并行参考图，多的折到下一行。 */
+const MAX_REFS_PER_ROW = 5;
+
 /** 横向留出连线空间，纵向留白让每排分开。 */
 const COLUMN_GAP = 56;
 const ROW_GAP = 48;
@@ -110,31 +113,46 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
         .sort((a, b) => sizeOf(b.id) - sizeOf(a.id) || a.position.y - b.position.y || a.position.x - b.position.x);
     if (!roots.length) roots.push([...members].sort((a, b) => a.position.y - b.position.y)[0]);
 
+    const nextRow = () => { const row = rowCount; rowCount += 1; return row; };
+    // 同一个配置的参考图最多 5 张一行，超出的折到下一行；记住这个配置的"折行行号"
+    const spill = new Map<string, number>();
+    const parallelCount = (row: number, childId: string) => (rows[row] || []).filter((id) => inside(children.get(id)).includes(childId)).length;
+
     for (const root of roots) {
         if (xOf.has(root.id)) continue;
         // 它的孩子已经在某一行：插到孩子左边，保持"参考图 → 配置"的读法
         const childPlaced = inside(children.get(root.id)).find((id) => xOf.has(id));
         if (childPlaced) {
             const row = rowOf.get(childPlaced) ?? 0;
+            if (parallelCount(row, childPlaced) >= MAX_REFS_PER_ROW) {
+                // 这一行放满 5 张参考图：折到下一行（同一个配置继续用这一行）
+                let target = spill.get(childPlaced);
+                if (target === undefined || parallelCount(target, childPlaced) >= MAX_REFS_PER_ROW) {
+                    target = nextRow();
+                    spill.set(childPlaced, target);
+                }
+                const used = rows[target] || [];
+                const x = used.length ? Math.max(...used.map((id) => (xOf.get(id) ?? 0) + widthOf(id) + COLUMN_GAP)) : 0;
+                place(root.id, target, x);
+                continue;
+            }
             const childX = xOf.get(childPlaced) ?? 0;
             let insertX = childX - widthOf(root.id) - COLUMN_GAP;
             if (insertX < 0) { shiftRow(row, 0, -insertX); insertX = 0; }
             shiftRow(row, insertX, widthOf(root.id) + COLUMN_GAP);
             place(root.id, row, insertX);
         } else {
-            rowCount = Math.max(rowCount, rowOf.size ? rowCount : 0);
-            walk(root.id, rowCount, 0);
-            rowCount += 1;
+            const fresh = nextRow();
+            walk(root.id, fresh, 0);
         }
     }
 
     // 环里 / 走不到的节点补到新行
     const leftovers = members.filter((node) => !xOf.has(node.id));
     if (leftovers.length) {
-        const row = Math.max(rowCount, ...Object.keys(rows).map(Number).map((n) => n + 1), 0);
+        const row = nextRow();
         let x = 0;
         for (const node of leftovers) { place(node.id, row, x); x += widthOf(node.id) + COLUMN_GAP; }
-        rowCount = row + 1;
     }
 
     // 归一化 x（整体左移）并按行高堆叠

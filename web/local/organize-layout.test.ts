@@ -98,3 +98,18 @@ test("一条源视频分叉成两条链时，分成两行且列对齐", () => {
     // 源视频在最左列
     expect(at("src").x).toBeLessThan(at("i1").x);
 });
+
+test("一个配置挂 7 张参考图时，每行最多 5 张，多的折到下一行", () => {
+    const nodes = Array.from({ length: 7 }, (_, index) => node(`r${index}`, CanvasNodeType.Image, index * 220, 0));
+    nodes.push(node("cfg", CanvasNodeType.Config, 1600, 0, 240, 150), node("out", CanvasNodeType.Video, 1900, 0));
+    const links = [...Array.from({ length: 7 }, (_, index) => link(`r${index}`, "cfg")), link("cfg", "out")];
+    const result = organizeLayout(nodes, links, new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!.position;
+    const firstRow = ["r0", "r1", "r2", "r3", "r4"].map((id) => Math.round(at(id).y));
+    expect(new Set(firstRow).size).toBe(1);
+    // 第 6、7 张折到下一行
+    expect(Math.round(at("r5").y)).toBe(Math.round(at("r6").y));
+    expect(at("r5").y).not.toBe(firstRow[0]);
+    // 配置和结果仍在第一行
+    expect(Math.round(at("cfg").y)).toBe(firstRow[0]);
+});
