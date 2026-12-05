@@ -4,6 +4,8 @@ import { getGroupWrapRect } from "./canvas-node-geometry";
 
 /** 一行里最多摆几张并行参考图，多的折到下一行。 */
 const MAX_REFS_PER_ROW = 5;
+/** 一列最多堆几排，超过就往右边再开一列，避免一直往下翻。 */
+const MAX_ROWS_PER_COLUMN = 12;
 
 /** 横向留出连线空间，纵向留白让每排分开。 */
 const COLUMN_GAP = 56;
@@ -43,7 +45,7 @@ export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConne
  */
 const SHELF_MAX_WIDTH = 2600;
 
-type Block = { width: number; height: number; cells: Map<string, { x: number; y: number }> };
+type Block = { width: number; height: number; rows: number; cells: Map<string, { x: number; y: number }> };
 
 /**
  * 一条链一行：每个「根」自己占一行，子节点顺着连线往右排。
@@ -177,7 +179,7 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
         y += height + ROW_GAP;
     }
     const width = Math.max(0, ...members.map((node) => (xOf.get(node.id) ?? 0) - minX + widthOf(node.id)));
-    return { width, height: Math.max(0, y - ROW_GAP), cells: positions };
+    return { width, height: Math.max(0, y - ROW_GAP), rows: rowIndices.length, cells: positions };
 }
 
 function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
@@ -236,11 +238,20 @@ function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnect
     chains.sort((a, b) => topOf(a) - topOf(b) || b.length - a.length);
 
     const positions = new Map<string, { x: number; y: number }>();
-    let offsetY = 0;
+    // 每条链是一个块；块从上往下堆，一列最多 12 排，超过就往右边开新的一列
+    let cursorX = 0, cursorY = 0, columnWidth = 0, rowsUsed = 0;
     for (const members of chains) {
         const block = chainLayout(members, byId, parents, children);
-        for (const [id, cell] of block.cells) positions.set(id, { x: cell.x, y: offsetY + cell.y });
-        offsetY += block.height + ROW_GAP * 2;
+        if (rowsUsed > 0 && rowsUsed + block.rows > MAX_ROWS_PER_COLUMN) {
+            cursorX += columnWidth + COLUMN_GAP * 2;
+            cursorY = 0;
+            columnWidth = 0;
+            rowsUsed = 0;
+        }
+        for (const [id, cell] of block.cells) positions.set(id, { x: cursorX + cell.x, y: cursorY + cell.y });
+        cursorY += block.height + ROW_GAP * 2;
+        rowsUsed += block.rows;
+        columnWidth = Math.max(columnWidth, block.width);
     }
 
     // 整块画布都没有连线时，退化成网格整理（否则点了像没反应）
