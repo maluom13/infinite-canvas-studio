@@ -63,24 +63,28 @@ async function run() {
         apiFormat: "openai",
         models,
     };
+    const channels = existing ? config.channels.map((item) => (item.id === targetId ? channel : item)) : [...config.channels, channel];
+    // 渠道没变、但用户当前选的模型根本发不出去时，仍然要继续往下走（把默认模型切到 Muse）
     const unchanged =
         existing &&
         existing.baseUrl === channel.baseUrl &&
         existing.apiKey === channel.apiKey &&
         existing.apiFormat === channel.apiFormat &&
         existing.name === channel.name &&
-        existing.models.length === channel.models.length;
+        existing.models.length === channel.models.length &&
+        usableSelection(config.imageModel, channels) &&
+        usableSelection(config.videoModel, channels);
     if (unchanged) return false;
 
-    const channels = existing ? config.channels.map((item) => (item.id === targetId ? channel : item)) : [...config.channels, channel];
     useConfigStore.setState({
         config: {
             ...config,
             channels,
             models: modelOptionsFromChannels(channels),
-            // 只在用户还没选过、或者原来那个模型已经不在了的时候才替他选，别抢已有选择
-            ...(normalizeModelOptionValue(config.imageModel, channels) ? {} : { imageModel: encodeChannelModel(channel.id, "muse-image") }),
-            ...(normalizeModelOptionValue(config.videoModel, channels) ? {} : { videoModel: encodeChannelModel(channel.id, "muse-video") }),
+            // 只在"用户没得选"的时候才替他选：没选过、选中的模型不在了、或者选中的渠道根本没有 Key。
+            // 最后那条是关键：内置「默认渠道」的占位模型看着有效但发不出去，会一路卡在「模型还没配好」。
+            ...(usableSelection(config.imageModel, channels) ? {} : { imageModel: encodeChannelModel(channel.id, "muse-image") }),
+            ...(usableSelection(config.videoModel, channels) ? {} : { videoModel: encodeChannelModel(channel.id, "muse-video") }),
         },
     });
     return true;
@@ -92,4 +96,14 @@ function mergeModels(current: ChannelModel[]) {
         if (!merged.some((item) => item.name === model.name)) merged.push({ ...model });
     }
     return merged;
+}
+
+/** 选中的模型是否真能发出去：模型还在、渠道在，而且渠道带 Key（Muse 渠道的 Key 由本地服务补，算可用）。 */
+function usableSelection(value: string | undefined, channels: ModelChannel[]) {
+    if (!normalizeModelOptionValue(value, channels)) return false;
+    const channelId = (value || "").split("::")[0];
+    const channel = channels.find((item) => item.id === channelId);
+    if (!channel) return false;
+    if (channel.id === MUSE2API_CHANNEL_ID) return true;
+    return Boolean(channel.apiKey && channel.apiKey.trim());
 }

@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import { requestEdit, requestGeneration, requestImageQuestion, resumeImageTask } from "@/services/api/image";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
-import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig } from "@/stores/use-config-store";
+import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig, modelCapabilityOf } from "@/stores/use-config-store";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
@@ -2531,9 +2531,37 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 // 以前这里只打开配置弹窗就 return：用户和 Agent 都只看到「点了没反应」，
                 // 以为生成发出去了，其实一个请求都没发。现在明确提示，并在节点上留下原因。
                 const reason = t("canvas.projectPage.aiConfigMissing");
-                message.warning(reason);
+                // 这个节点的模型失效了（比如老节点存着没配 Key 的渠道），但配置里有同能力的可用模型
+                // （接上 Muse 之后一般就是 muse-image / muse-video）：给一个一键切换，别让用户自己去翻配置。
+                const capability = mode === "video" ? "video" : mode === "audio" ? "audio" : mode === "text" ? "text" : "image";
+                const fallbackModel = capability === "video" ? effectiveConfig.videoModel : capability === "audio" ? effectiveConfig.audioModel : capability === "text" ? effectiveConfig.textModel : effectiveConfig.imageModel;
+                // 只认"确实能用"的模型：能力匹配还不够，渠道里没有 Key 的模型一样发不出去
+                const canFallback = Boolean(fallbackModel) && fallbackModel !== generationConfig.model && modelCapabilityOf(effectiveConfig, fallbackModel || "") === capability && isAiConfigReady(effectiveConfig, fallbackModel || "");
                 setNodes((prev) => prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, errorDetails: reason } } : item)));
-                openConfigDialog(true);
+                if (!canFallback) {
+                    message.warning(reason);
+                    openConfigDialog(true);
+                    return;
+                }
+                const fallbackName = (fallbackModel || "").split("::").pop() || fallbackModel || "";
+                message.warning({
+                    content: (
+                        <span>
+                            {reason}
+                            <button
+                                type="button"
+                                className="ml-2 underline"
+                                onClick={() => {
+                                    setNodes((prev) => prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, model: fallbackModel, errorDetails: undefined } } : item)));
+                                    void generateNodeRef.current?.(nodeId, mode, prompt);
+                                }}
+                            >
+                                改用 {fallbackName}
+                            </button>
+                        </span>
+                    ),
+                    duration: 15,
+                });
                 return;
             }
 
