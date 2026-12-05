@@ -33,6 +33,7 @@ import { RemakeFramesModal } from "@/components/canvas/remake-frames-modal";
 import type { RemakeJob } from "../../../local/remake-types";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CHARACTER_REFERENCE_TIPS, buildCharacterLockPrompt } from "@/lib/canvas/character-lock-prompt";
+import { expandCharacterMentions } from "@/lib/canvas/character-mentions";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
 import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
@@ -2511,6 +2512,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     const handleGenerateNode = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
+            // 提示词里写 @角色名，就在这里展开成角色锁定段（角色库里有同名卡才生效）
+            const characterMentions = expandCharacterMentions(prompt, characterAssets.map((asset) => ({ name: asset.title, description: asset.note || "" })));
+            if (characterMentions.matched.length) prompt = characterMentions.prompt;
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             // 同一节点已在生成中就直接忽略：Muse 是串行处理的，重复提交会让后面所有任务多等一轮
             // （前端 abort 只停掉本次请求，Muse 已经接单的任务照样会跑完，白白占一个槽位）。
@@ -2991,7 +2995,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setRunningNodeId((current) => (current === nodeId ? null : current));
             }
         },
-        [completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
+        [characterAssets, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
     );
     useEffect(() => {
         generateNodeRef.current = handleGenerateNode;
