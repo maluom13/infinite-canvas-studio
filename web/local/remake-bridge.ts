@@ -119,22 +119,25 @@ export function remakeBridge(): Plugin {
                     else {
                         // 交叉溶解：段与段之间 0.3 秒淡接（视频 xfade + 音频 acrossfade），失败就退回硬接
                         try {
+                            const fade = 0.3;
                             const durations = await Promise.all(files.map(async (file) => {
                                 const value = await runCommand(FFPROBE, ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", file]);
                                 return Number(value.trim());
                             }));
-                            const fade = 0.3;
-                            const filters: string[] = [];
-                            let prevVideo = "[0:v]", prevAudio = "[0:a]", elapsed = durations[0];
+                            // 各段分辨率可能不一样（如 704x1248 / 720x1280），xfade 要求尺寸一致，先统一到第一段
+                            const [width, height] = (await runCommand(FFPROBE, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", files[0]])).trim().split(",").map(Number);
+                            const filters: string[] = files.map((_, index) => `[${index}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1[v${index}]`);
+                            const audios = files.map((_, index) => `[${index}:a]aformat=sample_rates=48000:channel_layouts=stereo[a${index}]`);
+                            let prevVideo = "[v0]", prevAudio = "[a0]", elapsed = durations[0];
                             for (let index = 1; index < files.length; index += 1) {
                                 const offset = Math.max(0, elapsed - fade);
-                                filters.push(`${prevVideo}[${index}:v]xfade=transition=fade:duration=${fade}:offset=${offset.toFixed(3)}[v${index}]`);
-                                filters.push(`${prevAudio}[${index}:a]acrossfade=d=${fade}[a${index}]`);
-                                prevVideo = `[v${index}]`;
-                                prevAudio = `[a${index}]`;
+                                filters.push(`${prevVideo}[v${index}]xfade=transition=fade:duration=${fade}:offset=${offset.toFixed(3)}[x${index}]`);
+                                filters.push(`${prevAudio}[a${index}]acrossfade=d=${fade}[y${index}]`);
+                                prevVideo = `[x${index}]`;
+                                prevAudio = `[y${index}]`;
                                 elapsed = offset + durations[index];
                             }
-                            await runCommand(FFMPEG, ["-y", "-loglevel", "error", ...files.flatMap((file) => ["-i", file]), "-filter_complex", filters.join(";"), "-map", prevVideo, "-map", prevAudio, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", output]);
+                            await runCommand(FFMPEG, ["-y", "-loglevel", "error", ...files.flatMap((file) => ["-i", file]), "-filter_complex", [...filters, ...audios].join(";"), "-map", prevVideo, "-map", prevAudio, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", output]);
                         } catch {
                             await concat();
                         }
