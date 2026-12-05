@@ -28,11 +28,11 @@ const neutral = {
     },
 };
 
-/** 主按钮统一用琥珀色：深色底上比纯白更"产品色"，也和首页强调色一致。 */
+/** 主按钮统一用蓝色（具体渐变在 globals.css 里画）：深色底上比纯白更有产品感。 */
 const accent = {
-    primary: "#f59e0b",
-    hover: "#fbbf24",
-    text: "#1c1917",
+    primary: "#3b82f6",
+    hover: "#60a5fa",
+    text: "#ffffff",
 };
 
 export function getAntThemeConfig(dark: boolean): ThemeConfig {
@@ -48,7 +48,6 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
             colorLink: color.primary,
             colorLinkHover: color.primaryHover,
             colorLinkActive: color.primary,
-            // 琥珀底上用深色字
             colorTextLightSolid: dark ? accent.text : color.primaryText,
             colorBgElevated: color.elevatedBg,
             controlItemBgHover: color.itemHoverBg,

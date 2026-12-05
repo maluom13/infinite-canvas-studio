@@ -107,7 +107,7 @@ export default function IndexPage() {
         <main className="relative h-full overflow-y-auto bg-[#08080a] text-stone-100">
             {/* 背景：一层极光 + 一层细网格，比原来那层点阵更安静 */}
             <div className="pointer-events-none fixed inset-0 overflow-hidden">
-                <div className="absolute -left-40 -top-40 size-[520px] rounded-full bg-amber-500/10 blur-[120px]" />
+                <div className="absolute -left-40 -top-40 size-[520px] rounded-full bg-blue-500/10 blur-[120px]" />
                 <div className="absolute -right-32 top-1/3 size-[420px] rounded-full bg-indigo-500/10 blur-[120px]" />
                 <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,.035)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.035)_1px,transparent_1px)] [background-size:56px_56px] [mask-image:radial-gradient(ellipse_at_top,black,transparent_75%)]" />
             </div>
@@ -117,16 +117,16 @@ export default function IndexPage() {
                 <section className={cn("grid gap-10 lg:items-center", recent.length ? "lg:grid-cols-[1.15fr_0.85fr]" : "max-w-3xl")}>
                     <div>
                         <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[11px] text-stone-400">
-                            <Sparkles className="size-3 text-amber-400" />
+                            <Sparkles className="size-3 text-blue-400" />
                             {t("home.capabilityLocal")}
                         </span>
                         <h1 className="mt-6 text-5xl font-semibold leading-[1.05] tracking-tight text-white sm:text-6xl">{t("meta.title")}</h1>
                         <p className="mt-5 max-w-xl text-[15px] leading-7 text-stone-400">
-                            <Trans i18nKey="home.description" components={{ canvas: <Highlighter action="underline" color="#f59e0b" />, content: <Highlighter action="highlight" color="#6366f1" /> }} />
+                            <Trans i18nKey="home.description" components={{ canvas: <Highlighter action="underline" color="#3b82f6" />, content: <Highlighter action="highlight" color="#6366f1" /> }} />
                         </p>
 
                         <div className="mt-8 flex flex-wrap items-center gap-3">
-                            <Button type="primary" size="large" onClick={() => navigate(`/${primaryTool.slug}`)} icon={<ArrowRight className="size-4" />} iconPlacement="end" className="shadow-[0_6px_24px_-10px_rgba(245,158,11,.45)]">
+                            <Button type="primary" size="large" onClick={() => navigate(`/${primaryTool.slug}`)} icon={<ArrowRight className="size-4" />} iconPlacement="end" className="shadow-[0_6px_24px_-10px_rgba(37,99,235,.6)]">
                                 {t("home.start")}
                             </Button>
                             <Button size="large" onClick={() => navigate("/canvas")} className="border-white/20 bg-white/[0.06] text-stone-100 hover:border-white/35 hover:bg-white/[0.1]">
@@ -184,7 +184,7 @@ export default function IndexPage() {
                                 <span className="grid size-9 place-items-center rounded-lg border border-white/10 bg-white/[0.06] text-stone-200">{item.icon}</span>
                                 <span className="mt-4 block text-sm font-medium text-stone-100">{item.title}</span>
                                 <span className="mt-1 block text-xs leading-5 text-stone-500">{item.description}</span>
-                                <ArrowUpRight className="absolute right-4 top-4 size-4 text-stone-600 transition group-hover:text-amber-400" />
+                                <ArrowUpRight className="absolute right-4 top-4 size-4 text-stone-600 transition group-hover:text-blue-400" />
                             </button>
                         ))}
                     </div>
@@ -216,7 +216,7 @@ export default function IndexPage() {
                             { step: "03", title: t("home.workflowStep3"), description: t("home.workflowStep3Description") },
                         ].map((item) => (
                             <div key={item.step} className="rounded-2xl border border-dashed border-white/10 p-4">
-                                <div className="font-mono text-[11px] text-amber-400/80">{item.step}</div>
+                                <div className="font-mono text-[11px] text-blue-400/80">{item.step}</div>
                                 <div className="mt-2 text-sm font-medium text-stone-200">{item.title}</div>
                                 <p className="mt-1 text-xs leading-5 text-stone-500">{item.description}</p>
                             </div>

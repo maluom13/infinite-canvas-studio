@@ -200,9 +200,9 @@ export function CanvasToolbar({
                     onClick={onTasks}
                     className="relative flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-sm transition hover:brightness-105"
                     style={{
-                        background: colorTheme === "dark" ? "rgba(245,158,11,.18)" : "rgba(245,158,11,.16)",
-                        borderColor: "rgba(217,119,6,.45)",
-                        color: colorTheme === "dark" ? "#fbbf24" : "#b45309",
+                        background: colorTheme === "dark" ? "linear-gradient(135deg,#3b82f6,#2563eb)" : "linear-gradient(135deg,#60a5fa,#2563eb)",
+                        borderColor: "transparent",
+                        color: "#ffffff",
                     }}
                 >
                     <ListChecks className="size-4" />
