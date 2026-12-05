@@ -3681,8 +3681,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onFocusSelected={focusSelectedNode}
                     onOrganize={() => {
                         const selectedGroups = new Set(nodesRef.current.filter((node) => node.type === CanvasNodeType.Group && selectedNodeIds.has(node.id)).map((node) => node.id));
-                        const beforeViewport = { ...viewportRef.current };
-                        const before = new Map(nodesRef.current.map((node) => [node.id, { position: { ...node.position }, width: node.width, height: node.height }]));
                         const next = organizeLayout(nodesRef.current, connectionsRef.current, selectedGroups);
                         if (!next) { message.info("至少需要两个可整理节点（支持组内节点）。"); return; }
                         setNodes(next);
@@ -3704,34 +3702,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 k: scale,
                             });
                         }
-                        // 整理可以直接撤销：把整理前的位置存下来，消息里给一个「撤销」按钮
-                        organizeUndoRef.current = before;
-                        message.open({
-                            type: "success",
-                            key: "canvas-organize",
-                            content: (
-                                <span>
-                                    已整理并按全貌缩放。
-                                    <button
-                                        type="button"
-                                        className="ml-2 underline"
-                                        onClick={() => {
-                                            const snapshot = organizeUndoRef.current;
-                                            if (snapshot !== before) return;
-                                            organizeUndoRef.current = null;
-                                            setNodes((previous) => previous.map((node) => {
-                                                const geometry = snapshot.get(node.id);
-                                                return geometry ? { ...node, ...geometry } : node;
-                                            }));
-                                            setViewport(beforeViewport);
-                                            message.success("已撤销整理");
-                                        }}
-                                    >
-                                        撤销
-                                    </button>
-                                </span>
-                            ),
-                        });
+                        // 撤销走画布自带的撤销栈（工具条 ↶ / Ctrl+Z），实测能回到整理前：
+                        // 之前在这里塞过提示条里的「撤销」按钮，点了不生效，已经去掉，避免给假按钮。
+                        message.open({ type: "success", key: "canvas-organize", content: "已整理并按全貌缩放（Ctrl+Z 可撤销）" });
                     }}
                     onTasks={() => setTasksOpen(true)}
                     taskCount={
