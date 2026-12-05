@@ -47,13 +47,26 @@ export function ConnectionPath({
                     onContextMenu?.(event);
                 }}
             />
+            {/* 底线：细、暗，只负责"有这条连接" */}
             <path
                 d={pathD}
                 stroke={active ? theme.node.activeStroke : theme.node.muted}
-                strokeWidth={active ? 3 : 2}
-                strokeOpacity={active ? 1 : 0.82}
+                strokeWidth={active ? 2.5 : 2}
+                strokeOpacity={active ? 0.75 : 0.5}
                 fill="none"
-                style={{ filter: active ? `drop-shadow(0 0 8px ${theme.node.activeStroke}66)` : undefined, pointerEvents: "none" }}
+                style={{ filter: active ? `drop-shadow(0 0 8px ${theme.node.activeStroke}55)` : undefined, pointerEvents: "none" }}
+            />
+            {/* 流动层：点状虚线朝目标方向走，一眼看出数据往哪流 */}
+            <path
+                className="canvas-connection-flow"
+                d={pathD}
+                stroke={theme.node.activeStroke}
+                strokeWidth={active ? 3 : 2.5}
+                strokeOpacity={active ? 1 : 0.85}
+                strokeLinecap="round"
+                strokeDasharray="2 16"
+                fill="none"
+                style={{ pointerEvents: "none" }}
             />
         </g>
     );

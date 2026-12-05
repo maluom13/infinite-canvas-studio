@@ -632,3 +632,21 @@
     background: linear-gradient(135deg, #3b4a63 0%, #334155 100%);
     color: rgba(255, 255, 255, 0.55);
 }
+
+/* ---------------------------------------------------------------------------
+ * 连线流动：底线上叠一条会走的虚线（2px 点 + 16px 空隙 = 18 周期）
+ * stroke-dashoffset 走满一个周期正好无缝衔接；尊重"减少动态效果"系统设置。
+ * ------------------------------------------------------------------------- */
+@keyframes canvas-connection-flow {
+    from { stroke-dashoffset: 0; }
+    to { stroke-dashoffset: -18; }
+}
+
+.canvas-connection-flow {
+    animation: canvas-connection-flow 1.1s linear infinite;
+    will-change: stroke-dashoffset;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .canvas-connection-flow { animation: none; }
+}
