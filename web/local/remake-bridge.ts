@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { pipeline } from "node:stream/promises";
 import type { Plugin } from "vite";
-import { jobRoot, isWorkerAlive, saveJob, validId } from "./remake-worker";
+import { jobRoot, isWorkerAlive, runCommand, saveJob, validId } from "./remake-worker";
 import { buildFrames } from "./remake-frames";
+import { FFMPEG } from "./runtime-paths";
 import type { RemakeJob } from "./remake-types";
 
 /** 按当前文件位置解析同目录的 worker 与 tsx loader，换机器不用改路径。 */
@@ -80,7 +81,7 @@ export function remakeBridge(): Plugin {
                     const payload = await buildFrames(dir, segmentIndex);
                     return json(200, { ...payload, start: segment.start, end: segment.end, state: segment.state, ratio: job.ratio });
                 }
-                const match = /^\/local-remake\/jobs\/([a-zA-Z0-9_-]+)\/(source|pause|resume|retry|delete|asset\/((?:scene-\d+\.(?:mp4|jpg))|(?:result-\d+\.mp4)))$/.exec(url.pathname);
+                const match = /^\/local-remake\/jobs\/([a-zA-Z0-9_-]+)\/(source|pause|resume|retry|delete|film|asset\/((?:scene-\d+\.(?:mp4|jpg))|(?:result-\d+\.mp4)|film\.mp4))$/.exec(url.pathname);
                 if (!match) return json(404, { error: "任务接口不存在" });
                 const [, id, action, asset] = match, dir = path.join(jobRoot, id), job = await load(id);
                 if (action === "source" && req.method === "PUT") {
@@ -97,6 +98,22 @@ export function remakeBridge(): Plugin {
                     return;
                 }
                 if (action === "pause" && req.method === "POST") { await writeFile(path.join(dir, "pause"), ""); return json(200, { ok: true }); }
+                if (action === "film" && req.method === "POST") {
+                    // 把所有结果段按顺序无损拼接成一条长片（参考 Muse-animated-short-film 的 Match Cut 收尾）
+                    if (job.segments.some((segment) => segment.state !== "completed")) return json(409, { error: "还有片段没生成完，先补齐再拼成片。" });
+                    const files = job.segments.map((_, index) => path.join(dir, `result-${index}.mp4`));
+                    if (files.some((file) => !existsSync(file))) return json(409, { error: "有片段文件缺失，先重新生成。" });
+                    const list = path.join(dir, "film.txt");
+                    await writeFile(list, files.map((file) => `file '${file.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"));
+                    const output = path.join(dir, "film.mp4");
+                    try {
+                        await runCommand(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", output]);
+                    } catch {
+                        // 各段编码参数不一致时 copy 会失败，退回统一重编码一次
+                        await runCommand(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", output]);
+                    }
+                    return json(200, { url: `/local-remake/jobs/${id}/asset/film.mp4`, seconds: job.segments.reduce((sum, segment) => sum + (segment.end - segment.start), 0) });
+                }
                 if (action === "delete" && req.method === "POST") {
                     // 只删任务记录（含片段/结果文件），源视频节点和画布其他内容不动
                     if (isWorkerAlive(dir)) return json(409, { error: "任务还在运行，先暂停再删除。" });

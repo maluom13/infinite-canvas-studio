@@ -1,6 +1,6 @@
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
-import { useBackgroundRemake, remakeCommand } from "./use-background-remake";
+import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
 import { computeVideoSize } from "@/lib/media-size";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
@@ -3892,6 +3892,40 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     message.success("任务已删除");
                                 } catch (error) {
                                     message.error(error instanceof Error ? error.message : "删除失败");
+                                }
+                            },
+                        });
+                    }}
+                    onFilm={(task) => {
+                        const job = backgroundRemake.jobs.find((item) => item.id === task.id);
+                        if (!job) return;
+                        modal.confirm({
+                            title: "拼成一条成片？",
+                            content: "把这条任务的所有片段按顺序无损拼接成一条长片，输出到画布上。",
+                            okText: "拼接",
+                            cancelText: "取消",
+                            onOk: async () => {
+                                try {
+                                    const film = await remakeFilm(job.id);
+                                    // 放在这条任务结果列的右边，尺寸按第一条结果的比例推算
+                                    const segments = nodes.filter((node) => node.id.startsWith(`remake-${job.id}-`) && node.type === CanvasNodeType.Video);
+                                    const source = segments[segments.length - 1];
+                                    const size = source ? nodeSizeFromRatio(job.ratio, source.width, source.height) : { width: 720, height: 1280 };
+                                    const id = `remake-${job.id}-film`;
+                                    if (!nodes.some((node) => node.id === id)) {
+                                        setNodes((previous) => [...previous, {
+                                            id,
+                                            type: CanvasNodeType.Video,
+                                            title: "成片",
+                                            position: source ? { x: source.position.x + source.width + 96, y: source.position.y } : { x: job.x, y: job.y },
+                                            ...(size || { width: 720, height: 1280 }),
+                                            metadata: { content: film.url, mimeType: "video/mp4", status: "success", prompt: job.prompt, seconds: String(Math.round(film.seconds)) },
+                                        }]);
+                                        setSelectedNodeIds(new Set([id]));
+                                    }
+                                    message.success("已拼成成片");
+                                } catch (error) {
+                                    message.error(error instanceof Error ? error.message : "拼接失败");
                                 }
                             },
                         });

@@ -39,6 +39,7 @@ type Props = {
     nodes: CanvasTaskNode[];
     onResume: (job: CanvasTaskJob) => void;
     onDelete: (job: CanvasTaskJob) => void;
+    onFilm: (job: CanvasTaskJob) => void;
     onFrames: (job: CanvasTaskJob) => void;
     onLocate: (nodeId: string) => void;
 };
@@ -68,7 +69,7 @@ function firstLine(text?: string) {
     return line.length > 120 ? `${line.slice(0, 120)}…` : line;
 }
 
-export function CanvasTasksModal({ open, onClose, jobs, nodes, onResume, onDelete, onFrames, onLocate }: Props) {
+export function CanvasTasksModal({ open, onClose, jobs, nodes, onResume, onDelete, onFilm, onFrames, onLocate }: Props) {
     const activeNodes = nodes.filter(
         (node) => node.metadata?.status === "loading" || node.metadata?.status === "error" || node.metadata?.videoTaskId || node.metadata?.images?.some((image) => image.taskId),
     );
@@ -132,6 +133,11 @@ export function CanvasTasksModal({ open, onClose, jobs, nodes, onResume, onDelet
                                             {job.state === "paused" ? (
                                                 <Button size="small" type="primary" onClick={() => onResume(job)}>
                                                     {hasFailed ? "重试失败段" : "继续"}
+                                                </Button>
+                                            ) : null}
+                                            {job.segments.length > 0 && job.segments.every((segment) => segment.state === "completed") ? (
+                                                <Button size="small" onClick={() => onFilm(job)}>
+                                                    拼成成片
                                                 </Button>
                                             ) : null}
                                             <Button size="small" danger onClick={() => onDelete(job)}>

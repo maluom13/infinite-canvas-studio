@@ -72,3 +72,11 @@ export function useBackgroundRemake(projectId: string, loaded: boolean, setNodes
     }, [projectId, loaded, setNodes, setConnections]);
     return { jobs, error };
 }
+
+/** 把所有已完成的片段拼成一条长片，返回可播放地址（ffmpeg concat，优先无损）。 */
+export async function remakeFilm(id: string) {
+    const response = await fetch(`/local-remake/jobs/${id}/film`, { method: "POST", headers: { "X-Canvas-Local": "1" } });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || "拼接失败");
+    return body as { url: string; seconds: number };
+}
