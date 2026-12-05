@@ -27,7 +27,11 @@ export function remakeNodes(job: RemakeJob): { nodes: CanvasNodeData[]; connecti
             errorDetails: segment.state !== "completed" && job.state === "paused" ? job.error || "后台任务已暂停，可在任务中心继续。" : undefined,
             prompt: segment.generationPrompt || job.prompt, model: job.modelOption, size: job.ratio, seconds: String(segment.end - segment.start), videoMode: "reference", references: [video],
         } });
-        for (const [fromNodeId, toNodeId] of [[job.sourceId, videoId], [videoId, configId], [configId, resultId]]) connections.push({ id: `${fromNodeId}-${toNodeId}`, fromNodeId, toNodeId });
+        // 首帧以前不连线，整理时会被当成孤立节点"抠"在一边；现在把 片段 → 首帧 → 配置 连上，
+        // 整条链（片段 / 首帧 / 配置 / 结果）在画布上是一条完整流程。
+        // 首帧以前没有连线，整理时会被当成孤立节点"抠"在一边。只加「首帧 → 配置」这一条：
+        // 首帧进入同一条链，又不会影响「重试时找源节点」的连线回溯。
+        for (const [fromNodeId, toNodeId] of [[job.sourceId, videoId], [videoId, `${prefix}-frame`], [`${prefix}-frame`, configId], [videoId, configId], [configId, resultId]]) connections.push({ id: `${fromNodeId}-${toNodeId}`, fromNodeId, toNodeId });
     });
     return { nodes, connections };
 }

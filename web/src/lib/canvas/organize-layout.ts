@@ -86,9 +86,19 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
         place(id, row, x);
         let cursor = x + widthOf(id) + COLUMN_GAP;
         const kids = inside(children.get(id)).filter((child) => !xOf.has(child));
+        // 只有当"后面的孩子"不是第一个孩子的下游时，才算真分叉、需要换行；
+        // 否则（比如 片段 → 首帧 → 配置，同时 片段 → 配置）配置会重复换行，把链劈开。
+        const reachable = (from: string, target: string, seen = new Set<string>()): boolean => {
+            if (from === target) return true;
+            if (seen.has(from)) return false;
+            seen.add(from);
+            return inside(children.get(from)).some((child) => reachable(child, target, seen));
+        };
         kids.forEach((child, index) => {
             if (index === 0) {
                 cursor = walk(child, row, cursor);
+            } else if (reachable(kids[0], child)) {
+                // 它会被第一个孩子的链带出来，不用另起一行
             } else {
                 rowCount += 1;
                 walk(child, rowCount, x + widthOf(id) + COLUMN_GAP);

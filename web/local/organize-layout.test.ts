@@ -113,3 +113,17 @@ test("一个配置挂 7 张参考图时，每行最多 5 张，多的折到下�
     // 配置和结果仍在第一行
     expect(Math.round(at("cfg").y)).toBe(firstRow[0]);
 });
+
+test("拆段复刻的首帧不会被甩出去：片段 → 首帧 → 配置 同一行", () => {
+    const nodes = [
+        node("src", CanvasNodeType.Video, 0, 0), node("clip", CanvasNodeType.Video, 250, 0),
+        node("frame", CanvasNodeType.Image, 450, 0), node("cfg", CanvasNodeType.Config, 650, 0, 340, 150), node("out", CanvasNodeType.Video, 950, 0),
+    ];
+    const links = [link("src", "clip"), link("clip", "frame"), link("frame", "cfg"), link("clip", "cfg"), link("cfg", "out")];
+    const result = organizeLayout(nodes, links, new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!.position;
+    const ys = ["src", "clip", "frame", "cfg", "out"].map((id) => Math.round(at(id).y));
+    expect(new Set(ys).size).toBe(1);
+    expect(at("frame").x).toBeGreaterThan(at("clip").x);
+    expect(at("cfg").x).toBeGreaterThan(at("frame").x);
+});
