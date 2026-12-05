@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { clampVideoSeconds } from "../src/lib/media-size";
+import { FFMPEG } from "./runtime-paths";
 import { REMAKE_POLL_MS, type RemakeJob } from "./remake-types";
 import { analyzeRemakeFaces } from "./remake-face-analysis";
 import { buildRemakePrompt, type FaceAnalysis } from "./remake-face-prompt";
@@ -165,6 +166,16 @@ export const productionDependencies: WorkerDependencies = {
         // 首帧就是这一段的服装基准，单独作为 image 参考一起提交。
         const frame = path.join(dir, `scene-${String(index).padStart(5, "0")}.jpg`);
         if (existsSync(frame)) form.append("image[]", new Blob([await readFile(frame)], { type: "image/jpeg" }), "first-frame.jpg");
+        // 段间衔接（snapshot chaining）：把上一段的最后一帧作为额外参考，
+        // 让人物/服装/光线在切点处接得上，避免每段都"重新起范"。
+        if (index > 0) {
+            const previous = path.join(dir, `scene-${String(index - 1).padStart(5, "0")}.mp4`);
+            const bridge = path.join(dir, `bridge-${String(index).padStart(5, "0")}.jpg`);
+            if (!existsSync(bridge) && existsSync(previous)) {
+                await runCommand(FFMPEG, ["-y", "-loglevel", "error", "-sseof", "-0.2", "-i", previous, "-frames:v", "1", "-q:v", "3", bridge]).catch(() => {});
+            }
+            if (existsSync(bridge)) form.append("image[]", new Blob([await readFile(bridge)], { type: "image/jpeg" }), "previous-last-frame.jpg");
+        }
         const result = await payload(await museRequest("/videos", { method: "POST", body: form }));
         const id = result.id || result.task_id;
         if (typeof id !== "string" || !id) throw new Error("Muse 未返回任务编号，提交状态未知，请核对后处理。");
