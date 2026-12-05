@@ -634,12 +634,12 @@
 }
 
 /* ---------------------------------------------------------------------------
- * 连线流动：底线上叠一条会走的虚线（2px 点 + 16px 空隙 = 18 周期）
+ * 连线流动：底线上叠一条会走的虚线（3px 点 + 13px 空隙 = 16 周期）
  * stroke-dashoffset 走满一个周期正好无缝衔接；尊重"减少动态效果"系统设置。
  * ------------------------------------------------------------------------- */
 @keyframes canvas-connection-flow {
     from { stroke-dashoffset: 0; }
-    to { stroke-dashoffset: -18; }
+    to { stroke-dashoffset: -16; }
 }
 
 .canvas-connection-flow {

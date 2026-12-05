@@ -52,7 +52,7 @@ export function ConnectionPath({
                 d={pathD}
                 stroke={active ? theme.node.activeStroke : theme.node.muted}
                 strokeWidth={active ? 2.5 : 2}
-                strokeOpacity={active ? 0.75 : 0.5}
+                strokeOpacity={active ? 0.8 : 0.55}
                 fill="none"
                 style={{ filter: active ? `drop-shadow(0 0 8px ${theme.node.activeStroke}55)` : undefined, pointerEvents: "none" }}
             />
@@ -61,10 +61,10 @@ export function ConnectionPath({
                 className="canvas-connection-flow"
                 d={pathD}
                 stroke={theme.node.activeStroke}
-                strokeWidth={active ? 3 : 2.5}
+                strokeWidth={active ? 3 : 2.6}
                 strokeOpacity={active ? 1 : 0.85}
                 strokeLinecap="round"
-                strokeDasharray="2 16"
+                strokeDasharray="3 13"
                 fill="none"
                 style={{ pointerEvents: "none" }}
             />
