@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import type { Plugin } from "vite";
 import { jobRoot, isWorkerAlive, runCommand, saveJob, validId } from "./remake-worker";
 import { buildFrames } from "./remake-frames";
-import { FFMPEG } from "./runtime-paths";
+import { FFMPEG, FFPROBE } from "./runtime-paths";
 import type { RemakeJob } from "./remake-types";
 
 /** 按当前文件位置解析同目录的 worker 与 tsx loader，换机器不用改路径。 */
@@ -106,11 +106,38 @@ export function remakeBridge(): Plugin {
                     const list = path.join(dir, "film.txt");
                     await writeFile(list, files.map((file) => `file '${file.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"));
                     const output = path.join(dir, "film.mp4");
-                    try {
-                        await runCommand(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", output]);
-                    } catch {
-                        // 各段编码参数不一致时 copy 会失败，退回统一重编码一次
-                        await runCommand(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", output]);
+                    const crossfade = url.searchParams.get("transition") === "crossfade" && files.length > 1;
+                    const concat = async () => {
+                        try {
+                            await runCommand(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", output]);
+                        } catch {
+                            // 各段编码参数不一致时 copy 会失败，退回统一重编码一次
+                            await runCommand(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", output]);
+                        }
+                    };
+                    if (!crossfade) await concat();
+                    else {
+                        // 交叉溶解：段与段之间 0.3 秒淡接（视频 xfade + 音频 acrossfade），失败就退回硬接
+                        try {
+                            const durations = await Promise.all(files.map(async (file) => {
+                                const value = await runCommand(FFPROBE, ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", file]);
+                                return Number(value.trim());
+                            }));
+                            const fade = 0.3;
+                            const filters: string[] = [];
+                            let prevVideo = "[0:v]", prevAudio = "[0:a]", elapsed = durations[0];
+                            for (let index = 1; index < files.length; index += 1) {
+                                const offset = Math.max(0, elapsed - fade);
+                                filters.push(`${prevVideo}[${index}:v]xfade=transition=fade:duration=${fade}:offset=${offset.toFixed(3)}[v${index}]`);
+                                filters.push(`${prevAudio}[${index}:a]acrossfade=d=${fade}[a${index}]`);
+                                prevVideo = `[v${index}]`;
+                                prevAudio = `[a${index}]`;
+                                elapsed = offset + durations[index];
+                            }
+                            await runCommand(FFMPEG, ["-y", "-loglevel", "error", ...files.flatMap((file) => ["-i", file]), "-filter_complex", filters.join(";"), "-map", prevVideo, "-map", prevAudio, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", output]);
+                        } catch {
+                            await concat();
+                        }
                     }
                     return json(200, { url: `/local-remake/jobs/${id}/asset/film.mp4`, seconds: job.segments.reduce((sum, segment) => sum + (segment.end - segment.start), 0) });
                 }

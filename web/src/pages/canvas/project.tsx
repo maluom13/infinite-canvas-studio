@@ -3899,14 +3899,28 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onFilm={(task) => {
                         const job = backgroundRemake.jobs.find((item) => item.id === task.id);
                         if (!job) return;
+                        let transition: "crossfade" | "none" = "crossfade";
                         modal.confirm({
                             title: "拼成一条成片？",
-                            content: "把这条任务的所有片段按顺序无损拼接成一条长片，输出到画布上。",
+                            content: (
+                                <div className="space-y-2 pt-1">
+                                    <div className="text-xs opacity-60">段与段之间怎么接：</div>
+                                    <Select
+                                        defaultValue="crossfade"
+                                        style={{ width: "100%" }}
+                                        onChange={(value: "crossfade" | "none") => { transition = value; }}
+                                        options={[
+                                            { value: "crossfade", label: "交叉溶解 0.3 秒（衔接更顺，总时长略短）" },
+                                            { value: "none", label: "直接拼接（保留原时长）" },
+                                        ]}
+                                    />
+                                </div>
+                            ),
                             okText: "拼接",
                             cancelText: "取消",
                             onOk: async () => {
                                 try {
-                                    const film = await remakeFilm(job.id);
+                                    const film = await remakeFilm(job.id, transition);
                                     // 放在这条任务结果列的右边，尺寸按第一条结果的比例推算
                                     const segments = nodes.filter((node) => node.id.startsWith(`remake-${job.id}-`) && node.type === CanvasNodeType.Video);
                                     const source = segments[segments.length - 1];
