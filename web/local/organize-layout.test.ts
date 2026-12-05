@@ -80,3 +80,21 @@ test("整理后整体不重叠", () => {
         }
     }
 });
+
+test("一条源视频分叉成两条链时，分成两行且列对齐", () => {
+    const nodes = [
+        node("src", CanvasNodeType.Video, 0, 300, 200, 340),
+        node("i1", CanvasNodeType.Image, 300, 100), node("c1", CanvasNodeType.Config, 600, 100, 240, 150), node("o1", CanvasNodeType.Video, 900, 100),
+        node("i2", CanvasNodeType.Image, 300, 500), node("c2", CanvasNodeType.Config, 600, 500, 240, 150), node("o2", CanvasNodeType.Video, 900, 500),
+    ];
+    const result = organizeLayout(nodes, [link("src", "i1"), link("i1", "c1"), link("c1", "o1"), link("src", "i2"), link("i2", "c2"), link("c2", "o2")], new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!.position;
+    // 两条分支各一行
+    expect(at("i1").y).toBeLessThan(at("i2").y - 100);
+    // 同列 x 对齐（i1/i2、c1/c2、o1/o2）
+    expect(Math.round(at("i1").x)).toBe(Math.round(at("i2").x));
+    expect(Math.round(at("c1").x)).toBe(Math.round(at("c2").x));
+    expect(Math.round(at("o1").x)).toBe(Math.round(at("o2").x));
+    // 源视频在最左列
+    expect(at("src").x).toBeLessThan(at("i1").x);
+});

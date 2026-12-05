@@ -50,13 +50,11 @@ type Block = { width: number; height: number; cells: Map<string, { x: number; y:
  * 现在按根分行：根按原来的上下顺序排，每行的子节点依次往右，行高取该行最高的节点。
  */
 /**
- * 按连线排成链：一条链一行，从左到右。
- *
- * 关键处理（前几版踩过的坑）：
- * 1. 一个配置挂多张参考图时，这些参考图都算同一行 —— 第二张参考图会「插到」它孩子左边，
- *    而不是自己另起一行把链劈开；
- * 2. 链与链之间按原来的上下顺序堆叠，绝不重叠；
- * 3. 没有任何连线的散图不动（用户明确说过「我的图被搬走了」）。
+ * 按连线排成"一行一条链"，分叉换行：
+ * - 一条链从左往右排在同一行；
+ * - 一个节点有多个下游（分叉，比如一条源视频喂两条链）时，第一个下游接着本行，其余各起一行，
+ *   新行从分叉点的右边开始，看起来是"分叉"而不是交叉；
+ * - 多个参考图共用一个配置时，后来的参考图插到配置左边（同一行），不会各占一行。
  */
 function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData>, parents: Map<string, string[]>, children: Map<string, string[]>): Block {
     const memberIds = new Set(members.map((node) => node.id));
@@ -64,80 +62,94 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
     const widthOf = (id: string) => byId.get(id)?.width || 0;
     const heightOf = (id: string) => byId.get(id)?.height || 0;
 
-    const placed = new Map<string, { row: number; x: number }>();
-    const rowIds: string[][] = [];
+    const xOf = new Map<string, number>();
+    const rowOf = new Map<string, number>();
+    const rows: string[][] = [];
+    let rowCount = 0;
 
+    const place = (id: string, row: number, x: number) => {
+        rowOf.set(id, row);
+        xOf.set(id, x);
+        if (!rows[row]) rows[row] = [];
+        rows[row].push(id);
+    };
     const shiftRow = (row: number, fromX: number, delta: number) => {
-        for (const [id, point] of placed) if (point.row === row && point.x >= fromX) point.x += delta;
+        for (const id of rows[row] || []) if ((xOf.get(id) ?? 0) >= fromX) xOf.set(id, (xOf.get(id) ?? 0) + delta);
     };
 
-    const placeChain = (rootId: string) => {
-        const row = rowIds.length;
-        rowIds.push([]);
-        let x = 0;
-        const queue = [rootId];
-        while (queue.length) {
-            const id = queue.shift()!;
-            if (placed.has(id)) continue;
-            placed.set(id, { row, x });
-            rowIds[row].push(id);
-            x += widthOf(id) + COLUMN_GAP;
-            for (const child of inside(children.get(id))) if (!placed.has(child)) queue.push(child);
-        }
+    // 返回这一段的右边界
+    const walk = (id: string, row: number, x: number): number => {
+        if (xOf.has(id)) return (xOf.get(id) ?? 0) + widthOf(id) + COLUMN_GAP;
+        place(id, row, x);
+        let cursor = x + widthOf(id) + COLUMN_GAP;
+        const kids = inside(children.get(id)).filter((child) => !xOf.has(child));
+        kids.forEach((child, index) => {
+            if (index === 0) {
+                cursor = walk(child, row, cursor);
+            } else {
+                rowCount += 1;
+                walk(child, rowCount, x + widthOf(id) + COLUMN_GAP);
+            }
+        });
+        return cursor;
     };
 
+    // 先排"子树最大"的根：这样主干占住第一行，后面的小根（并行参考图）插到它左边，
+    // 而不是反过来把主干挤到第二行。
+    const subtree = new Map<string, number>();
+    const sizeOf = (id: string, seen = new Set<string>()): number => {
+        if (subtree.has(id)) return subtree.get(id)!;
+        if (seen.has(id)) return 0;
+        seen.add(id);
+        const total = 1 + inside(children.get(id)).reduce((sum, child) => sum + sizeOf(child, seen), 0);
+        subtree.set(id, total);
+        return total;
+    };
     const roots = members
         .filter((node) => inside(parents.get(node.id)).length === 0)
-        .sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
+        .sort((a, b) => sizeOf(b.id) - sizeOf(a.id) || a.position.y - b.position.y || a.position.x - b.position.x);
+    if (!roots.length) roots.push([...members].sort((a, b) => a.position.y - b.position.y)[0]);
 
     for (const root of roots) {
-        if (placed.has(root.id)) continue;
-        // 它的孩子已经被排进某一行：插到孩子左边，保持"参考图 → 配置"的读法
-        const childPlaced = inside(children.get(root.id)).find((id) => placed.has(id));
+        if (xOf.has(root.id)) continue;
+        // 它的孩子已经在某一行：插到孩子左边，保持"参考图 → 配置"的读法
+        const childPlaced = inside(children.get(root.id)).find((id) => xOf.has(id));
         if (childPlaced) {
-            const target = placed.get(childPlaced)!;
-            const insertX = target.x - widthOf(root.id) - COLUMN_GAP;
-            const row = target.row;
-            if (insertX < 0) shiftRow(row, 0, -insertX);
-            const x = Math.max(0, insertX);
-            shiftRow(row, x, widthOf(root.id) + COLUMN_GAP);
-            placed.set(root.id, { row, x });
-            rowIds[row].push(root.id);
+            const row = rowOf.get(childPlaced) ?? 0;
+            const childX = xOf.get(childPlaced) ?? 0;
+            let insertX = childX - widthOf(root.id) - COLUMN_GAP;
+            if (insertX < 0) { shiftRow(row, 0, -insertX); insertX = 0; }
+            shiftRow(row, insertX, widthOf(root.id) + COLUMN_GAP);
+            place(root.id, row, insertX);
         } else {
-            placeChain(root.id);
+            rowCount = Math.max(rowCount, rowOf.size ? rowCount : 0);
+            walk(root.id, rowCount, 0);
+            rowCount += 1;
         }
     }
 
-    // 环里的节点（从根走不到）单独起一行
-    const leftovers = members.filter((node) => !placed.has(node.id));
+    // 环里 / 走不到的节点补到新行
+    const leftovers = members.filter((node) => !xOf.has(node.id));
     if (leftovers.length) {
-        const row = rowIds.length;
-        rowIds.push([]);
+        const row = Math.max(rowCount, ...Object.keys(rows).map(Number).map((n) => n + 1), 0);
         let x = 0;
-        for (const node of leftovers) {
-            placed.set(node.id, { row, x });
-            rowIds[row].push(node.id);
-            x += widthOf(node.id) + COLUMN_GAP;
-        }
+        for (const node of leftovers) { place(node.id, row, x); x += widthOf(node.id) + COLUMN_GAP; }
+        rowCount = row + 1;
     }
 
-    // 每行归一化到 x=0，再按行高堆叠
-    const cells = new Map<string, { x: number; y: number }>();
-    let y = 0, width = 0;
-    rowIds.forEach((ids, row) => {
-        const minX = Math.min(...ids.map((id) => placed.get(id)!.x));
-        let rowRight = 0, rowHeight = 0;
-        for (const id of ids) {
-            const point = placed.get(id)!;
-            const x = point.x - minX;
-            cells.set(id, { x, y });
-            rowRight = Math.max(rowRight, x + widthOf(id));
-            rowHeight = Math.max(rowHeight, heightOf(id));
-        }
-        width = Math.max(width, rowRight);
-        y += rowHeight + ROW_GAP;
-    });
-    return { width, height: Math.max(0, y - ROW_GAP), cells };
+    // 归一化 x（整体左移）并按行高堆叠
+    const minX = Math.min(0, ...members.map((node) => xOf.get(node.id) ?? 0));
+    const positions = new Map<string, { x: number; y: number }>();
+    let y = 0;
+    const rowIndices = [...new Set(members.map((node) => rowOf.get(node.id) ?? 0))].sort((a, b) => a - b);
+    for (const row of rowIndices) {
+        const ids = members.filter((node) => (rowOf.get(node.id) ?? 0) === row).map((node) => node.id);
+        const height = Math.max(0, ...ids.map((id) => heightOf(id)));
+        for (const id of ids) positions.set(id, { x: (xOf.get(id) ?? 0) - minX, y });
+        y += height + ROW_GAP;
+    }
+    const width = Math.max(0, ...members.map((node) => (xOf.get(node.id) ?? 0) - minX + widthOf(node.id)));
+    return { width, height: Math.max(0, y - ROW_GAP), cells: positions };
 }
 
 function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
