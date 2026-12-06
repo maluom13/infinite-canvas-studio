@@ -44,8 +44,84 @@ function kindLabel(kind: FaceAnalysis["subjects"][number]["kind"]) {
     };
     return labels[kind];
 }
-export type RemakeSegmentContext = { index: number; total: number; start: number; end: number; lookSummary?: string };
 /**
+ * 遮挡分析的原始输出 → 结构化结果。
+ *
+ * 为什么不能只 JSON.parse：Codex 经常不守 schema，返回「好的，我只需依据三张采样帧…」
+ * 这种带引号的中文说明，或者裹一层 ```json 代码块。以前直接 parse 就抛
+ * 「Unexpected token '我' … is not valid JSON」，整段视频卡住不生成。
+ * 这里按四级降级：整段 JSON → 代码块 → 文中第一个完整对象 → 把散文当描述用。
+ */
+export function parseFaceAnalysisText(raw: string): FaceAnalysis {
+    const text = String(raw ?? "").trim();
+    if (!text) throw new Error("人脸遮挡分析没有返回内容，未提交视频生成。");
+    const direct = tryJson(text);
+    if (direct) return parseFaceAnalysis(direct);
+    const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced) {
+        const inner = tryJson(fenced[1]);
+        if (inner) return parseFaceAnalysis(inner);
+    }
+    const braced = extractFirstObject(text);
+    if (braced) {
+        const parsed = tryJson(braced);
+        if (parsed) return parseFaceAnalysis(parsed);
+    }
+    // 最后一档：模型只给了描述性中文。宁可带着「按描述保守处理」继续，也不要整段不生成。
+    if (/[\u4e00-\u9fa5]{4,}/.test(text)) {
+        const detail = text.slice(0, 600);
+        if (/没有人物|未出现人物|画面无人|没有人脸/.test(text)) return { summary: detail, subjects: [] };
+        return { summary: detail, subjects: [{ subject: "画面中的主要人物", kind: guessKind(text), detail }] };
+    }
+    throw new Error("人脸遮挡分析结果无效（既不是 JSON 也没有可读描述），未提交视频生成。");
+}
+
+function tryJson(value: string): unknown {
+    try {
+        const parsed = JSON.parse(value.trim());
+        return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+/** 从带前后缀的文本里抠出第一个括号配平的 JSON 对象。 */
+function extractFirstObject(text: string): string {
+    const start = text.indexOf("{");
+    if (start < 0) return "";
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index += 1) {
+        const char = text[index];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (char === "\\") escaped = true;
+            else if (char === "\"") inString = false;
+            continue;
+        }
+        if (char === "\"") inString = true;
+        else if (char === "{") depth += 1;
+        else if (char === "}") {
+            depth -= 1;
+            if (depth === 0) return text.slice(start, index + 1);
+        }
+    }
+    return "";
+}
+
+function guessKind(text: string): FaceAnalysis["subjects"][number]["kind"] {
+    if (/马赛克|像素化/.test(text)) return "mosaic";
+    if (/口罩|面罩/.test(text)) return "mask";
+    if (/头套|头盔|面具|玩偶头/.test(text)) return "hood";
+    if (/模糊|虚化|失焦/.test(text)) return "blur";
+    if (/贴纸|图案|涂鸦|笑脸|表情包|emoji/i.test(text)) return "other";
+    if (/遮挡状态.*变化|有的.*露出|部分.*可见/.test(text)) return "mixed";
+    if (/可见|清晰|露出.*五官/.test(text)) return "visible";
+    return "uncertain";
+}
+
+export type RemakeSegmentContext = { index: number; total: number; start: number; end: number; lookSummary?: string };/**
  * 分段上下文照 masonmosen/muse-video-prompt-skill（MIT）的纪律加：
  * 每段先声明「第几段 / 原片哪几秒」，再要求人物描述全片逐字复用。
  * 逐字复用是防变脸最有效的一条，改写描述是跨段换脸的第一诱因。
