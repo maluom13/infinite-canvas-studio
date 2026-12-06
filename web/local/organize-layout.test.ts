@@ -222,3 +222,13 @@ test("选中组的小数坐标避让能到达障碍右边界", () => {
     expect(result[0].position.x).toBeGreaterThan(fixed.position.x + fixed.width);
     expect(result[3]).toEqual(fixed);
 });
+
+test("两条横向很长的复刻流程上下对齐", () => {
+    const nodes = ["a", "b"].flatMap((id) => [
+        node(id, CanvasNodeType.Video, 0, 0, 900, 180),
+        { ...node(id + "c", CanvasNodeType.Config, 0, 0), metadata: { backgroundRemakeId: id } },
+    ]);
+    const result = organizeLayout(nodes, [link("a", "ac"), link("b", "bc")], new Set())!;
+    expect(result[0].position.x).toBe(result[2].position.x);
+    expect(result[2].position.y).toBeGreaterThan(result[0].position.y + result[0].height);
+});

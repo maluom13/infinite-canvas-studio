@@ -244,7 +244,11 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
             const height = Math.max(...ids.map((id) => positions.get(id)!.y + byId.get(id)!.height)) - top;
             return { ids, left, top, width, height };
         });
-        const cols = Math.ceil(Math.sqrt(boxes.length));
+        // 较宽的流程优先向下放；多个组仍留出横向对照的位置。
+        const totalWidth = boxes.reduce((sum, box) => sum + box.width, 0);
+        const totalHeight = boxes.reduce((sum, box) => sum + box.height, 0);
+        const fitColumns = Math.round(Math.sqrt(boxes.length * (16 / 9) * totalHeight / Math.max(1, totalWidth)));
+        const cols = Math.min(Math.ceil(Math.sqrt(boxes.length)), Math.max(boxes.length > 2 ? 2 : 1, fitColumns));
         const widths = Array<number>(cols).fill(0);
         boxes.forEach((box, i) => { widths[i % cols] = Math.max(widths[i % cols], box.width); });
         let y = 0;
