@@ -670,3 +670,9 @@
     height: 3px;
     width: 44px;
 }
+
+/* 智能体头像的状态灯：干活时呼吸 */
+@keyframes agent-avatar-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.55; transform: scale(0.85); }
+}

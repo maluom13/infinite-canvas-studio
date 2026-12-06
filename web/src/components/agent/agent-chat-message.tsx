@@ -102,6 +102,8 @@ export type AgentChatMessageItem = {
     streamId?: string;
 };
 
+import { AgentAvatar } from "@/components/agent/agent-avatar";
+
 export function AgentChatMessage({ item, theme, onRejectTool, onApproveTool }: { item: AgentChatMessageItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onRejectTool?: (id: string) => void; onApproveTool?: (id: string) => void }) {
     const isUser = item.role === "user";
     const isSystem = item.role === "system";
@@ -122,6 +124,11 @@ export function AgentChatMessage({ item, theme, onRejectTool, onApproveTool }: {
     }
     return (
         <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
+            {item.role === "assistant" ? (
+                <span className="mr-2 mt-1 grid shrink-0 place-items-start">
+                    <AgentAvatar size={26} status="connected" withTooltip={false} />
+                </span>
+            ) : null}
             <div
                 className={isUser ? "min-w-0 max-w-[82%] py-1 text-right text-sm leading-6" : "min-w-0 w-full text-left text-sm leading-6"}
                 style={{ color }}

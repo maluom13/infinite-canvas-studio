@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button, Tooltip } from "antd";
 import dayjs from "dayjs";
 import { Bot, History, MessageSquare, PanelRightClose, PlugZap, Plus, Sparkles, Terminal } from "lucide-react";
+import { AgentAvatar, useAgentAvatarPicker } from "@/components/agent/agent-avatar";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
@@ -1630,6 +1631,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const activeWorkbuddyThread = workbuddyThreads.find((item) => item.id === workbuddyThreadId);
     const workbuddyTitle = activeWorkbuddyThread?.title || workbuddyMessages.find((item) => item.role === "user")?.text.split("\n")[0].slice(0, 30) || t("agent.panel.workbuddyUntitled");
     const connectionStatus = t(connectError ? "agent.status.failed" : connected ? "agent.status.connected" : enabled ? "agent.status.connecting" : "agent.status.disconnected");    const connectionStatusColor = connectError ? "#dc2626" : connected ? "#16a34a" : enabled ? "#d97706" : theme.node.muted;
+    const avatarPicker = useAgentAvatarPicker();
     const content = (
         <>
             <AgentPanelTabs
@@ -1638,8 +1640,14 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 leading={
                     <div className="flex items-center gap-1">
                         <span className="grid size-8 place-items-center">
-                            <Bot className="size-4" />
+                            <AgentAvatar
+                                size={28}
+                                status={connectError ? "offline" : connected ? "connected" : enabled ? "connecting" : "offline"}
+                                onClick={() => setAgentState({ activeTab: "setup" })}
+                            />
                         </span>
+                        {avatarPicker.pickButton}
+                        {avatarPicker.modal}
                         <div className="hidden text-base font-semibold leading-5 @min-[560px]:block">Agent</div>
                         <Tooltip title={t("agent.panel.connectionSettings", { status: connectionStatus })} placement="bottom">
                             <Button size="small" type="text" className="!h-8 !w-8 !min-w-8 !px-0 @min-[560px]:!w-auto @min-[560px]:!min-w-0 @min-[560px]:!px-[7px]" aria-label={t("agent.panel.connectionSettingsLabel", { status: connectionStatus })} icon={<PlugZap className="size-3.5" style={{ color: connectionStatusColor }} />} onClick={() => setAgentState({ activeTab: "setup" })}>

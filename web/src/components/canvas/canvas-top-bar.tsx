@@ -3,6 +3,7 @@ import { BookOpen, Bot, ChevronDown, Download, Home, Images, Menu, PanelLeftClos
 import { Button, Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
+import { AgentAvatar } from "@/components/agent/agent-avatar";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
@@ -199,7 +200,7 @@ export function CanvasTopBar({
                         type="text"
                         className="!h-10 !rounded-xl !px-3 !font-medium"
                         style={{ background: agentOpen ? theme.toolbar.activeBg : theme.toolbar.panel, color: theme.node.text, boxShadow: "0 10px 30px rgba(28,25,23,.10)" }}
-                        icon={<Bot className="size-4" />}
+                        icon={<AgentAvatar size={22} status={compactAgentStatus.activity === "busy" ? "busy" : compactAgentStatus.connected ? "connected" : compactAgentStatus.enabled ? "connecting" : "offline"} />}
                         onClick={onToggleAgent}
                     >
                         Agent
