@@ -12,8 +12,37 @@ const instructions: Record<typeof faceKinds[number], string> = {
 };
 export function parseFaceAnalysis(value: unknown): FaceAnalysis {
     const data = value as FaceAnalysis;
-    if (!data || typeof data.summary !== "string" || !Array.isArray(data.subjects) || data.subjects.some((s) => !s || typeof s.subject !== "string" || !s.subject.trim() || typeof s.detail !== "string" || !faceKinds.includes(s.kind))) throw new Error("人脸遮挡分析结果无效，未提交视频生成。");
-    return data;
+    // summary 是给"全片基准外观"用的，模型经常只给 subjects。
+    // 以前缺 summary 直接判"结果无效"并暂停任务 —— 等于因为少写一句摘要，整段视频不生成。
+    // 现在只校验真正必需的 subjects，summary 缺了就从 detail 里拼一句。
+    if (!data || !Array.isArray(data.subjects) || data.subjects.some((s) => !s || typeof s.subject !== "string" || !s.subject.trim() || typeof s.detail !== "string" || !faceKinds.includes(s.kind))) {
+        throw new Error("人脸遮挡分析结果无效（缺少人物条目或字段不全），未提交视频生成。");
+    }
+    const summary = typeof data.summary === "string" && data.summary.trim() ? data.summary : deriveSummary(data.subjects, data);
+    return { summary, subjects: data.subjects };
+}
+
+/** 没有 summary 时，用各人物的可见证据拼一句，够给后续分段当"全片基准外观"。 */
+function deriveSummary(subjects: FaceAnalysis["subjects"], data: FaceAnalysis) {
+    if (!subjects.length) return "采样帧未见人物，按参考视频的可见内容生成。";
+    const looks = subjects.map((item) => `${item.subject}（${kindLabel(item.kind)}）：${item.detail.trim().slice(0, 160)}`).join("；");
+    const summaryField = (data as unknown as { summary?: unknown }).summary;
+    if (typeof summaryField === "string" && summaryField.trim()) return summaryField;
+    return looks;
+}
+
+function kindLabel(kind: FaceAnalysis["subjects"][number]["kind"]) {
+    const labels: Record<typeof faceKinds[number], string> = {
+        visible: "人脸可见",
+        hood: "头套",
+        mosaic: "马赛克",
+        blur: "人为模糊",
+        mask: "口罩或面罩",
+        other: "其他遮挡",
+        mixed: "遮挡状态变化",
+        uncertain: "无法判断",
+    };
+    return labels[kind];
 }
 export type RemakeSegmentContext = { index: number; total: number; start: number; end: number; lookSummary?: string };
 /**
