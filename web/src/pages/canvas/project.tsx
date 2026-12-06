@@ -33,6 +33,7 @@ import { RemakeFramesModal } from "@/components/canvas/remake-frames-modal";
 import type { RemakeJob } from "../../../local/remake-types";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CHARACTER_REFERENCE_TIPS, buildCharacterLockPrompt } from "@/lib/canvas/character-lock-prompt";
+import { captureVideoGrid } from "@/lib/canvas/video-frames";
 import { expandCharacterMentions } from "@/lib/canvas/character-mentions";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
@@ -2077,6 +2078,82 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [addAsset, message, t],
     );
 
+    /**
+     * 视频反推：文本模型只能看图，所以先把视频抽 4 帧拼成一张，再走和图片一样的
+     * 「文本节点（预设）+ 文本配置节点」流程。用户点开配置节点直接生成即可。
+     */
+    const createVideoReversePromptNodes = useCallback(
+        async (node: CanvasNodeData) => {
+            if (node.type !== CanvasNodeType.Video || !node.metadata?.content) {
+                message.warning(t("canvas.projectPage.emptyReverse"));
+                return;
+            }
+            const grid = await captureVideoGrid(node.metadata.content).catch(() => null);
+            if (!grid) {
+                message.error("抽帧失败：这个视频可能还在生成，或浏览器不允许读取本地视频画面");
+                return;
+            }
+            const uploaded = await uploadImage(grid.dataUrl).catch(() => null);
+            if (!uploaded) {
+                message.error("关键帧拼图保存失败");
+                return;
+            }
+            const gap = 96;
+            const textSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Text];
+            const configSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
+            const imageSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+            const centerY = node.position.y + node.height / 2;
+            const framesNode: CanvasNodeData = {
+                ...createCanvasNode(
+                    CanvasNodeType.Image,
+                    { x: node.position.x + node.width + gap + imageSpec.width / 2, y: centerY },
+                    {
+                        content: uploaded.url,
+                        storageKey: uploaded.storageKey,
+                        naturalWidth: grid.width,
+                        naturalHeight: grid.height,
+                        bytes: uploaded.bytes,
+                        mimeType: uploaded.mimeType,
+                        status: NODE_STATUS_SUCCESS,
+                    },
+                ),
+                title: t("canvas.projectPage.reverseVideoFramesTitle", { count: grid.frameCount }),
+            };
+            const textNode: CanvasNodeData = {
+                ...createCanvasNode(
+                    CanvasNodeType.Text,
+                    { x: framesNode.position.x + framesNode.width + gap + textSpec.width / 2, y: centerY },
+                    { content: t("canvas.projectPage.reverseVideoPreset"), prompt: t("canvas.projectPage.reverseVideoPreset"), status: NODE_STATUS_SUCCESS, fontSize: 14 },
+                ),
+                title: t("canvas.projectPage.reverseTitle"),
+            };
+            const configNode: CanvasNodeData = {
+                ...createCanvasNode(
+                    CanvasNodeType.Config,
+                    { x: textNode.position.x + textNode.width + gap + configSpec.width / 2, y: centerY },
+                    {
+                        generationMode: "text",
+                        model: effectiveConfig.textModel || effectiveConfig.model || defaultConfig.textModel,
+                        count: 1,
+                        composerContent: t("canvas.reverseVideoComposer", { imageId: framesNode.id, textId: textNode.id }),
+                    },
+                ),
+                title: t("canvas.projectPage.reverseConfigTitle"),
+            };
+            setNodes((prev) => [...prev, framesNode, textNode, configNode]);
+            setConnections((prev) => [
+                ...prev,
+                { id: nanoid(), fromNodeId: framesNode.id, toNodeId: configNode.id },
+                { id: nanoid(), fromNodeId: textNode.id, toNodeId: configNode.id },
+            ]);
+            setSelectedNodeIds(new Set([configNode.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(configNode.id);
+            setContextMenu(null);
+        },
+        [effectiveConfig.model, effectiveConfig.textModel, message, setConnections, setNodes, setSelectedNodeIds, setSelectedConnectionId, setDialogNodeId, setContextMenu, t],
+    );
+
     const createImageReversePromptNodes = useCallback(
         (node: CanvasNodeData) => {
             if (node.type !== CanvasNodeType.Image || !node.metadata?.content) {
@@ -3670,6 +3747,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onAngle={(node) => setAngleNodeId(node.id)}
                     onViewImage={handleNodeViewImage}
                     onReversePrompt={createImageReversePromptNodes}
+                    onReverseVideoPrompt={createVideoReversePromptNodes}
                     onRetry={(node) => void handleRetryNode(node)}
                     onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
                     onDelete={(node) => deleteNodes(new Set([node.id]))}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Settings2, Sparkles, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -34,6 +34,7 @@ type CanvasNodeHoverToolbarProps = {
     onAngle: (node: CanvasNodeData) => void;
     onViewImage: (node: CanvasNodeData) => void;
     onReversePrompt: (node: CanvasNodeData) => void;
+    onReverseVideoPrompt: (node: CanvasNodeData) => void;
     onRetry: (node: CanvasNodeData) => void;
     onContinueVideo: (node: CanvasNodeData) => void;
     onDepthVideo: (node: CanvasNodeData) => void;
@@ -78,6 +79,7 @@ export function CanvasNodeHoverToolbar({
     onAngle,
     onViewImage,
     onReversePrompt,
+    onReverseVideoPrompt,
     onRetry,
     onContinueVideo,
     onDepthVideo,
@@ -161,6 +163,7 @@ export function CanvasNodeHoverToolbar({
         ...(hasImage || hasVideo || hasAudio ? [{ id: "download", title: t(hasAudio ? "canvas.nodeToolbar.downloadAudio" : hasVideo ? "canvas.nodeToolbar.downloadVideo" : "canvas.nodeToolbar.downloadImage"), label: t("common.download"), icon: <Download className="size-4" />, onClick: () => onDownload(node) }] : []),
         ...(isVideo ? [{ id: "edit", title: t("common.edit"), label: t("common.edit"), icon: <MessageSquare className="size-4" />, onClick: () => onToggleDialog(node) }] : []),
         ...(hasVideo ? [{ id: "publishVideo", title: "预览作品并准备三平台发布文案", label: "作品发布", icon: <Upload className="size-4" />, onClick: () => onPublishVideo(node) }] : []),
+        ...(hasVideo ? [{ id: "reverseVideoPrompt", title: "抽关键帧反推视频提示词", label: "反推提示词", icon: <Sparkles className="size-4" />, onClick: () => void onReverseVideoPrompt(node) }] : []),
         ...(hasVideo ? [{ id: "continueVideo", title: "截取尾帧并创建后续视频配置", label: "尾帧续接", icon: <Video className="size-4" />, onClick: () => onContinueVideo(node) }] : []),
         ...(hasVideo ? [{ id: "depthVideo", title: "生成黑白深度视频", label: "深度解析", icon: <Layers className="size-4" />, onClick: () => onDepthVideo(node) }] : []),
         ...(hasVideo ? [{ id: "upscaleVideo", title: "视频 AI 超分", label: "视频超分", icon: <ImageIcon className="size-4" />, onClick: () => onUpscaleVideo(node) }] : []),

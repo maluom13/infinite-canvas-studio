@@ -49,7 +49,20 @@ $repo = 'maluom13/infinite-canvas-studio'
 # 安装包单独放在 Release 里，GitHub 会统计每个 asset 的下载次数。
 # 这样「装了多少份」是官方数字、匿名可读、永久保留，也不可能被随便刷。
 # 镜像站只用于网络不通时的兜底，不计入统计。
-$releaseVersion = 'v0.21.27'
+$releaseVersion = ''
+if (-not $FromZip) {
+    try {
+        $releaseVersion = (Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -ErrorAction Stop).tag_name
+    } catch {
+        # 公共 API 限流时，官方 latest 页面仍会跳转到对应的 tag。
+        $latestPage = Invoke-WebRequest -UseBasicParsing -Method Head -Uri "https://github.com/$repo/releases/latest"
+        $finalUri = $latestPage.BaseResponse.ResponseUri
+        if (-not $finalUri) { $finalUri = $latestPage.BaseResponse.RequestMessage.RequestUri }
+        $releaseVersion = $finalUri.Segments[-1]
+    }
+    if ($releaseVersion -notmatch '^v\d+\.\d+\.\d+$') { throw '无法确认 GitHub 的最新发布版本。也可用 -FromZip 指定本地安装包。' }
+    Write-Ok "GitHub 最新发布版本：$releaseVersion"
+}
 $asset = "lingjing-canvas-install-$releaseVersion.zip"
 $releaseUrl = "https://github.com/$repo/releases/download/$releaseVersion/$asset"
 # 顺序按实测可用性排：官方优先（下载计入 Release 统计），镜像只做兜底。
@@ -133,12 +146,17 @@ if (-not $root) {
     exit 1
 }
 $version = (Get-Content -LiteralPath (Join-Path $root.FullName 'VERSION') -Raw).Trim()
+if ($releaseVersion -and $version -ne $releaseVersion) {
+    Write-Bad "包内版本 $version 与目标版本 $releaseVersion 不符，已停止安装。"
+    exit 1
+}
 Write-Ok "包内容完整，版本 $version"
 
 if ($NoInstall) {
     Write-Step '只下载，不安装'
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     & robocopy.exe $root.FullName $Destination /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "复制程序文件失败，robocopy 退出码 $LASTEXITCODE。" }
     Write-Ok "已放到 $Destination"
     Write-Host "  以后想装，进那个目录双击 install.cmd" -ForegroundColor Gray
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

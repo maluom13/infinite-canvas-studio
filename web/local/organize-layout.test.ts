@@ -149,7 +149,7 @@ test("配置连线先于首帧、且另有续接时，复刻仍完整占一行",
     expect(pos("next").y).toBe(pos("tail").y);
 });
 
-test("一条源视频的十一条分支每五排向右换列", () => {
+test("十一条分支每五排成块，第三块换到下一层，主文件仍在左侧居中", () => {
     const nodes = [node("src", CanvasNodeType.Video, 0, 0)];
     const links: CanvasConnection[] = [];
     for (let i = 0; i < 11; i++) {
@@ -159,8 +159,9 @@ test("一条源视频的十一条分支每五排向右换列", () => {
     const result = organizeLayout(nodes, links, new Set())!;
     const pos = (id: string) => result.find((item) => item.id === id)!.position;
     expect(pos("cfg5").x).toBeGreaterThan(pos("out0").x + 340);
-    expect(pos("cfg10").y).toBe(pos("cfg0").y);
-    expect(pos("src").y + 120).toBe((pos("out0").y + pos("out4").y + 240) / 2);
+    expect(pos("cfg10").y).toBeGreaterThan(pos("cfg4").y + 240);
+    expect(pos("cfg10").x).toBe(pos("cfg0").x);
+    expect(pos("src").y + 120).toBe((pos("out0").y + pos("out10").y + 240) / 2);
     expect(organizeLayout(result, links, new Set())).toEqual(result);
 });
 
@@ -192,4 +193,32 @@ test("组框跟随组内流程，组外视频独立排列", () => {
     expect(a.position.x).toBeGreaterThan(box.position.x);
     expect(b.position.x + b.width).toBeLessThan(box.position.x + box.width);
     expect(v.position.x).toBeGreaterThan(box.position.x + box.width);
+});
+
+test("四组不同尺寸的复刻排成两层，保留各组连线方向", () => {
+    const nodes: CanvasNodeData[] = [], links: CanvasConnection[] = [];
+    for (let i = 0; i < 4; i++) {
+        const src = node("s" + i, CanvasNodeType.Video, 0, 0, 180 + i * 80, 200);
+        const cfg = node("c" + i, CanvasNodeType.Config, 0, 0, 340, 150 + i * 50);
+        cfg.metadata = { backgroundRemakeId: "job" + i };
+        nodes.push(src, cfg);
+        links.push(link(src.id, cfg.id));
+    }
+    const result = organizeLayout(nodes, links, new Set())!;
+    const [s0, c0, s1, , s2, , s3] = result;
+    expect(s0.position.y).toBe(s1.position.y);
+    expect(s1.position.x).toBeGreaterThan(c0.position.x + c0.width);
+    expect(s2.position.x).toBe(s0.position.x);
+    expect(s2.position.y).toBeGreaterThan(s0.position.y + s0.height);
+    expect(s3.position.y).toBe(s2.position.y);
+    expect(organizeLayout(result, links, new Set())).toEqual(result);
+});
+
+test("选中组的小数坐标避让能到达障碍右边界", () => {
+    const group = node("g", CanvasNodeType.Group, 0, 0);
+    const members = ["a", "b"].map((id) => ({ ...node(id, CanvasNodeType.Image, -226.7, 0, 200, 100), metadata: { groupId: "g" } }));
+    const fixed = node("fixed", CanvasNodeType.Video, -99.9, 0, 20, 100);
+    const result = organizeLayout([group, ...members, fixed], [], new Set(["g"]))!;
+    expect(result[0].position.x).toBeGreaterThan(fixed.position.x + fixed.width);
+    expect(result[3]).toEqual(fixed);
 });

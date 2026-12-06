@@ -650,3 +650,23 @@
 /* 注意：这里故意不跟随 prefers-reduced-motion。
  * 这台机器的 Windows「动画效果」是关的（MinAnimate=0），Chrome 会一直报 reduce，
  * 之前写了 media query 结果连线完全不动 —— 而流动是这条线的核心信息，不能关。 */
+
+/* ---------------------------------------------------------------------------
+ * 品牌渐变（同一套蓝，用到导航下划线、页面标题）
+ * 主界面只有按钮是渐变，其它页面全是纯灰标题，整体不像一个产品。
+ * ------------------------------------------------------------------------- */
+.brand-text {
+    background-image: linear-gradient(135deg, #60a5fa 0%, #3b82f6 46%, #6366f1 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+.brand-underline {
+    background-image: linear-gradient(90deg, #60a5fa 0%, #3b82f6 55%, #6366f1 100%);
+}
+.brand-bar {
+    background-image: linear-gradient(90deg, #60a5fa 0%, #3b82f6 55%, #6366f1 100%);
+    border-radius: 999px;
+    height: 3px;
+    width: 44px;
+}

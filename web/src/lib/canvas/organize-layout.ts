@@ -22,11 +22,12 @@ export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConne
         const box = getGroupWrapRect(arranged);
         const memberIds = new Set(members.map((node) => node.id));
         const obstacles = selected.size ? result.filter((node) => node.id !== group.id && !memberIds.has(node.id)) : [];
-        let dx = 0;
+        let left = box.x;
         let obstacle: CanvasNodeData | undefined;
-        while ((obstacle = obstacles.find((node) => box.x + dx < node.position.x + node.width + COLUMN_GAP && box.x + dx + box.width + COLUMN_GAP > node.position.x && box.y < node.position.y + node.height + COLUMN_GAP && box.y + box.height + COLUMN_GAP > node.position.y))) dx = obstacle.position.x + obstacle.width + COLUMN_GAP - box.x;
+        while ((obstacle = obstacles.find((node) => left < node.position.x + node.width + COLUMN_GAP && left + box.width + COLUMN_GAP > node.position.x && box.y < node.position.y + node.height + COLUMN_GAP && box.y + box.height + COLUMN_GAP > node.position.y))) left = obstacle.position.x + obstacle.width + COLUMN_GAP;
+        const dx = left - box.x;
         const positions = new Map(arranged.map((node) => [node.id, { x: node.position.x + dx, y: node.position.y }]));
-        result = result.map((node) => node.id === group.id ? { ...node, position: { x: box.x + dx, y: box.y }, width: box.width, height: box.height } : positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node);
+        result = result.map((node) => node.id === group.id ? { ...node, position: { x: left, y: box.y }, width: box.width, height: box.height } : positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node);
     }
     if (selected.size && result !== nodes) return result;
     const top = result.filter((node) => !node.metadata?.groupId && (!selected.size || selected.has(node.id)));
@@ -231,8 +232,40 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
     }
     const positions = new Map<string, { x: number; y: number }>();
     let panelX = 0, panelY = 0, panelWidth = 0, rowCount = 0;
+    const panels: string[][] = [];
+    let panel: string[] = [];
+    // 按实际外框组成短行。每行共用列左边界，每层按最高的一组留出空间。
+    function tile(groups: string[][], originX = 0) {
+        if (!groups.length) return;
+        const boxes = groups.map((ids) => {
+            const left = Math.min(...ids.map((id) => positions.get(id)!.x));
+            const top = Math.min(...ids.map((id) => positions.get(id)!.y));
+            const width = Math.max(...ids.map((id) => positions.get(id)!.x + byId.get(id)!.width)) - left;
+            const height = Math.max(...ids.map((id) => positions.get(id)!.y + byId.get(id)!.height)) - top;
+            return { ids, left, top, width, height };
+        });
+        const cols = Math.ceil(Math.sqrt(boxes.length));
+        const widths = Array<number>(cols).fill(0);
+        boxes.forEach((box, i) => { widths[i % cols] = Math.max(widths[i % cols], box.width); });
+        let y = 0;
+        for (let start = 0; start < boxes.length; start += cols) {
+            const row = boxes.slice(start, start + cols);
+            let x = originX;
+            row.forEach((box, col) => {
+                for (const id of box.ids) {
+                    const point = positions.get(id)!;
+                    point.x = x + (point.x - box.left);
+                    point.y = y + (point.y - box.top);
+                }
+                x += widths[col] + COLUMN_GAP * 2;
+            });
+            y += Math.max(...row.map((box) => box.height)) + ROW_GAP * 2;
+        }
+    }
     function nextPanel() {
         if (!rowCount) return;
+        panels.push(panel);
+        panel = [];
         panelX += panelWidth + COLUMN_GAP * 2;
         panelY = panelWidth = rowCount = 0;
     }
@@ -242,6 +275,7 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
         let height = 0;
         for (const cell of cells) {
             const node = byId.get(cell.id)!;
+            panel.push(cell.id);
             positions.set(cell.id, { x: panelX + cell.x, y: panelY });
             panelWidth = Math.max(panelWidth, cell.x + node.width);
             height = Math.max(height, node.height);
@@ -265,6 +299,7 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
             ? source : undefined;
         if (mainFile || isRemake || (rowCount && rows.size > MAX_ROWS - rowCount)) nextPanel();
         const startX = panelX;
+        const firstPanel = panels.length;
         // 主文件独占最左列。行高只由右侧素材决定，高主文件不会撑开第一行。
         const branches = mainFile ? members.filter((node) => node !== mainFile) : [];
         const branchLeft = mainFile ? Math.min(...branches.map((node) => cells.get(node.id)!.x)) : 0;
@@ -278,13 +313,18 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
             placeRow(branch, first ? ROW_GAP : 0);
             first = false;
         }
+        if (mainFile || isRemake) {
+            nextPanel();
+            const parts = panels.splice(firstPanel);
+            tile(parts, startX + (mainFile ? mainFile.width + COLUMN_GAP : 0));
+            panels.push(members.map((node) => node.id));
+        }
         if (mainFile) {
             // 换列后按实际排完的分支外框取中心；各行可以有不同高度。
             const top = Math.min(...branches.map((node) => positions.get(node.id)!.y));
             const bottom = Math.max(...branches.map((node) => positions.get(node.id)!.y + node.height));
             positions.set(mainFile.id, { x: startX, y: (top + bottom - mainFile.height) / 2 });
         }
-        if (mainFile || isRemake) nextPanel();
     }
     const widths = Array.from({ length: GRID_COLUMNS }, () => 0);
     singles.forEach((node, i) => { widths[i % GRID_COLUMNS] = Math.max(widths[i % GRID_COLUMNS], node.width); });
@@ -297,6 +337,8 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
         }));
     }
 
+    nextPanel();
+    if (panels.length > 1) tile(panels);
     const placedNodes = chosen.filter((node) => positions.has(node.id));
     if (!placedNodes.length) return null;
 
