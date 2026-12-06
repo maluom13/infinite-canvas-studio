@@ -2107,6 +2107,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 title: t("canvas.projectPage.reverseTitle"),
             };
             setNodes((prev) => [...prev, textNode]);
+            // 把线也连上：让人一眼看出这个提示词是从这条视频反推出来的，而不是凭空冒出来的一坨文字
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: textNode.id }]);
             setSelectedNodeIds(new Set([textNode.id]));
             setSelectedConnectionId(null);
             setContextMenu(null);
