@@ -1,13 +1,17 @@
 /**
- * 视频反推用的"关键帧拼图"。
+ * 视频反推用的"时间序列抽样帧"。
  *
- * 文本模型只能看图、看不了视频，所以先把视频抽成 2×2 四帧拼成一张，
- * 一次请求就能覆盖开头/中段/结尾的构图变化。抽帧在浏览器里做，
- * 不依赖本地 ffmpeg（旧版本的视频节点没有服务端副本，只有 blob URL）。
+ * 文本模型看不了视频本身，只能看图，所以按时间顺序抽 6 帧拼成一张，
+ * 并在每帧角上标出时间点（0.3s / 1.2s …），让模型能判断动作先后与节奏，
+ * 而不是把六帧当成六张互不相关的图片。
+ *
+ * 抽帧完全在浏览器里做，不依赖本地 ffmpeg（老视频节点只有 blob URL），
+ * 也不落任何画布节点 —— 调用方拿到 dataUrl 后直接当作一次带图问答发出去。
  */
-export type VideoGrid = { dataUrl: string; width: number; height: number; frameCount: number };
+export type VideoGrid = { dataUrl: string; width: number; height: number; frameCount: number; duration: number; timestamps: number[] };
 
-const DEFAULT_POINTS = [0.12, 0.38, 0.64, 0.9];
+// 6 帧覆盖整条时间轴：开头两帧看起势，中间看变化，结尾看落点
+const DEFAULT_POINTS = [0.05, 0.22, 0.4, 0.58, 0.76, 0.94];
 
 export async function captureVideoGrid(src: string, points: number[] = DEFAULT_POINTS): Promise<VideoGrid | null> {
     const video = document.createElement("video");
@@ -35,10 +39,10 @@ export async function captureVideoGrid(src: string, points: number[] = DEFAULT_P
         window.setTimeout(finish, 2500);
     });
 
-    const cols = 2;
+    // 3 列 2 行：6 帧时总宽 1020、高约 1200，比 2×3 的长条更容易被视觉模型完整读入
+    const cols = points.length > 4 ? 3 : 2;
     const rows = Math.ceil(points.length / cols);
-    // 单帧窄一点，控制请求体积（总宽约 960）
-    const frameWidth = 480;
+    const frameWidth = 340;
     const frameHeight = Math.round((video.videoHeight || 9) / (video.videoWidth || 16) * frameWidth);
     const canvas = document.createElement("canvas");
     canvas.width = frameWidth * cols;
@@ -49,17 +53,28 @@ export async function captureVideoGrid(src: string, points: number[] = DEFAULT_P
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     let drawn = 0;
+    const timestamps: number[] = [];
     for (let index = 0; index < points.length; index += 1) {
-        await seek(video.duration * points[index]);
+        const at = video.duration * points[index];
+        await seek(at);
         const x = (index % cols) * frameWidth;
         const y = Math.floor(index / cols) * frameHeight;
         try {
             ctx.drawImage(video, x, y, frameWidth, frameHeight);
+            // 每帧标时间点：模型据此判断先后与节奏
+            const label = `${at.toFixed(1)}s`;
+            ctx.font = "600 22px sans-serif";
+            const labelWidth = ctx.measureText(label).width;
+            ctx.fillStyle = "rgba(0,0,0,0.55)";
+            ctx.fillRect(x + 8, y + 8, labelWidth + 16, 32);
+            ctx.fillStyle = "#fff";
+            ctx.fillText(label, x + 16, y + 31);
             drawn += 1;
+            timestamps.push(Number(at.toFixed(1)));
         } catch {
             // 单帧失败不影响其它帧
         }
     }
     if (!drawn) return null;
-    return { dataUrl: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height, frameCount: drawn };
+    return { dataUrl: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height, frameCount: drawn, duration: Number(video.duration.toFixed(1)), timestamps };
 }

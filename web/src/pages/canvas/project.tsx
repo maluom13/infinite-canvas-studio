@@ -2130,7 +2130,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         {
                             role: "user",
                             content: [
-                                { type: "text", text: t("canvas.projectPage.reverseVideoPreset") },
+                                {
+                                    type: "text",
+                                    text: `${t("canvas.projectPage.reverseVideoPreset")}\n\n（本视频时长 ${grid.duration} 秒，上面这张图是同一视频按时间顺序抽取的 ${grid.frameCount} 帧，各帧时间点：${grid.timestamps.map((item) => `${item}s`).join(" / ")}。请把它当成这一条视频来反推，不要当成一张图片去描述。）`,
+                                },
                                 { type: "image_url", image_url: { url: grid.dataUrl } },
                             ],
                         },
