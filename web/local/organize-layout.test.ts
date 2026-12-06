@@ -105,6 +105,7 @@ test("一条源视频分叉成两条链时，分成两行且列对齐", () => {
     expect(Math.round(at("o1").x)).toBe(Math.round(at("o2").x));
     // 源视频在最左列
     expect(at("src").x).toBeLessThan(at("i1").x);
+    expect(at("src").y + 340 / 2).toBe((at("i1").y + at("i2").y + 240) / 2);
 });
 
 test("一个配置挂 7 张参考图时，每行最多 5 张，多的折到下一行", () => {
@@ -141,7 +142,8 @@ test("配置连线先于首帧、且另有续接时，复刻仍完整占一行",
     const edges = [link("clip", "cfg"), link("clip", "tail"), link("clip", "frame"), link("frame", "cfg"), link("cfg", "out"), link("tail", "next")];
     const result = organizeLayout(nodes, edges, new Set())!;
     const pos = (id: string) => result.find((n) => n.id === id)!.position;
-    expect(["clip", "frame", "cfg", "out"].map((id) => pos(id).y)).toEqual(Array(4).fill(pos("clip").y));
+    expect(["frame", "cfg", "out"].map((id) => pos(id).y)).toEqual(Array(3).fill(pos("frame").y));
+    expect(pos("clip").y).toBe((pos("frame").y + pos("tail").y) / 2);
     expect(pos("frame").x).toBeLessThan(pos("cfg").x);
     expect(pos("tail").y).toBeGreaterThan(pos("clip").y);
     expect(pos("next").y).toBe(pos("tail").y);
@@ -158,7 +160,27 @@ test("一条源视频的十一条分支每五排向右换列", () => {
     const pos = (id: string) => result.find((item) => item.id === id)!.position;
     expect(pos("cfg5").x).toBeGreaterThan(pos("out0").x + 340);
     expect(pos("cfg10").y).toBe(pos("cfg0").y);
+    expect(pos("src").y + 120).toBe((pos("out0").y + pos("out4").y + 240) / 2);
     expect(organizeLayout(result, links, new Set())).toEqual(result);
+});
+
+test("组内主文件高于两条分支时仍居中，组框包住全部节点", () => {
+    const group = node("group", CanvasNodeType.Group, 200, 100);
+    const src = node("main", CanvasNodeType.Video, 500, 400, 400, 900);
+    const small = node("a", CanvasNodeType.Image, 0, 0, 160, 140);
+    const large = node("b", CanvasNodeType.Image, 0, 0, 240, 300);
+    for (const member of [src, small, large]) member.metadata = { groupId: group.id };
+    const links = [link(src.id, small.id), link(src.id, large.id)];
+    const selected = new Set([group.id]);
+    const result = organizeLayout([group, src, small, large], links, selected)!;
+    const [box, main, a, b] = result;
+    expect(main.position.y + main.height / 2).toBe((a.position.y + b.position.y + b.height) / 2);
+    expect(main.position.x + main.width).toBeLessThan(a.position.x);
+    expect(a.position.x).toBe(b.position.x);
+    expect(b.position.y - a.position.y).toBeLessThan(main.height);
+    expect(box.position.y).toBeLessThan(main.position.y);
+    expect(box.position.y + box.height).toBeGreaterThan(main.position.y + main.height);
+    expect(organizeLayout(result, links, selected)).toEqual(result);
 });
 
 test("组框跟随组内流程，组外视频独立排列", () => {

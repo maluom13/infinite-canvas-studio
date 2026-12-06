@@ -258,13 +258,33 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
             rows.get(cell.y)!.push({ id, x: cell.x });
         }
         const isRemake = members.some((node) => node.metadata?.backgroundRemakeId);
-        if (isRemake || (rowCount && rows.size > MAX_ROWS - rowCount)) nextPanel();
+        const roots = members.filter((node) => !parents.has(node.id));
+        const source = roots.length === 1 ? roots[0] : undefined;
+        const mainFile = rows.size > 1 && source &&
+            (source.type === CanvasNodeType.Video || source.type === CanvasNodeType.Image || source.type === CanvasNodeType.Audio)
+            ? source : undefined;
+        if (mainFile || isRemake || (rowCount && rows.size > MAX_ROWS - rowCount)) nextPanel();
+        const startX = panelX;
+        // 主文件独占最左列。行高只由右侧素材决定，高主文件不会撑开第一行。
+        const branches = mainFile ? members.filter((node) => node !== mainFile) : [];
+        const branchLeft = mainFile ? Math.min(...branches.map((node) => cells.get(node.id)!.x)) : 0;
         let first = true;
         for (const row of rows.values()) {
-            placeRow(row, first ? ROW_GAP : 0);
+            if (rowCount === MAX_ROWS) nextPanel();
+            const branch = mainFile ? row.filter((cell) => cell.id !== mainFile.id).map((cell) => ({
+                ...cell, x: cell.x - branchLeft + (panelX === startX ? mainFile.width + COLUMN_GAP : 0),
+            })) : row;
+            if (!branch.length) continue;
+            placeRow(branch, first ? ROW_GAP : 0);
             first = false;
         }
-        if (isRemake) nextPanel();
+        if (mainFile) {
+            // 换列后按实际排完的分支外框取中心；各行可以有不同高度。
+            const top = Math.min(...branches.map((node) => positions.get(node.id)!.y));
+            const bottom = Math.max(...branches.map((node) => positions.get(node.id)!.y + node.height));
+            positions.set(mainFile.id, { x: startX, y: (top + bottom - mainFile.height) / 2 });
+        }
+        if (mainFile || isRemake) nextPanel();
     }
     const widths = Array.from({ length: GRID_COLUMNS }, () => 0);
     singles.forEach((node, i) => { widths[i % GRID_COLUMNS] = Math.max(widths[i % GRID_COLUMNS], node.width); });
