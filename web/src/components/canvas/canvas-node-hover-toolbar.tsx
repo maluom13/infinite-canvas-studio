@@ -23,6 +23,7 @@ type CanvasNodeHoverToolbarProps = {
     onIncreaseFont: (node: CanvasNodeData) => void;
     onToggleDialog: (node: CanvasNodeData) => void;
     onGenerateImage: (node: CanvasNodeData) => void;
+    onRunStoryboard?: (node: CanvasNodeData) => void;
     onUpload: (node: CanvasNodeData) => void;
     onDownload: (node: CanvasNodeData) => void;
     onSaveAsset: (node: CanvasNodeData) => void;
@@ -68,6 +69,7 @@ export function CanvasNodeHoverToolbar({
     onIncreaseFont,
     onToggleDialog,
     onGenerateImage,
+    onRunStoryboard,
     onUpload,
     onDownload,
     onSaveAsset,
@@ -170,6 +172,9 @@ export function CanvasNodeHoverToolbar({
         ...(hasVideo ? [{ id: "splitScenes", title: "检测切点并拆分视频", label: "镜头拆分", icon: <Video className="size-4" />, onClick: () => onSplitScenes(node) }] : []),
         ...(hasVideo ? [{ id: "remakeVideo", title: "按 10 秒拆分并复刻", label: "拆段复刻", icon: <Video className="size-4" />, onClick: () => onRemakeVideo(node) }] : []),
         ...(isText ? [{ id: "generateImage", title: t("canvas.node.generateImage"), label: t("canvas.node.generate"), icon: <ImageIcon className="size-4" />, onClick: () => onGenerateImage(node) }] : []),
+        ...(isText && onRunStoryboard && /\|/.test(node.metadata?.content || "") && (node.metadata?.content || "").includes("画面内容")
+            ? [{ id: "runStoryboard", title: "按分镜表逐镜生成首帧（串行，失败会跳过继续）", label: "按表跑全片", icon: <Layers className="size-4" />, onClick: () => onRunStoryboard(node) }]
+            : []),
         ...(isConfig ? [{ id: "config", title: t("canvas.configNode.title"), label: t("canvas.configNode.title"), icon: <Settings2 className="size-4" />, onClick: () => onToggleDialog(node) }] : []),
         ...(isText ? [{ id: "decreaseFont", title: t("canvas.nodeToolbar.decreaseFont"), label: t("canvas.nodeToolbar.zoomOut"), icon: <Minus className="size-4" />, onClick: () => onDecreaseFont(node) }] : []),
         ...(isText ? [{ id: "increaseFont", title: t("canvas.nodeToolbar.increaseFont"), label: t("canvas.nodeToolbar.zoomIn"), icon: <Plus className="size-4" />, onClick: () => onIncreaseFont(node) }] : []),

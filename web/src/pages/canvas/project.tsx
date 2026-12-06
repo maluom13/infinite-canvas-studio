@@ -34,6 +34,7 @@ import type { RemakeJob } from "../../../local/remake-types";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CHARACTER_REFERENCE_TIPS, buildCharacterLockPrompt } from "@/lib/canvas/character-lock-prompt";
 import { captureVideoGrid, fetchAsDataUrl } from "@/lib/canvas/video-frames";
+import { parseStoryboardMarkdown, shotToPrompt } from "@/lib/canvas/storyboard";
 import { expandCharacterMentions } from "@/lib/canvas/character-mentions";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
@@ -3313,6 +3314,59 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     const retryBatchImage = useCallback((node: CanvasNodeData, imageId: string) => void handleRetryNode(node, imageId), [handleRetryNode]);
 
+    /**
+     * 按分镜表跑全片：解析表 → 建/复用每镜的配置节点 → 串行生成首帧。
+     *
+     * 为什么要串行：Muse 是单浏览器串行处理，并发提交只会互相排队，还可能互相踩页面状态。
+     * 单镜失败不中断（handleGenerateNode 自己会把错误写进节点），跑完统一提示。
+     */
+    const runStoryboardFromTextNode = useCallback(
+        async (node: CanvasNodeData) => {
+            const shots = parseStoryboardMarkdown(node.metadata?.content || "");
+            if (!shots.length) {
+                message.warning("这张表里没解析到分镜行：表头需要包含「画面内容」列");
+                return;
+            }
+            const configSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
+            const linked = connectionsRef.current
+                .filter((connection) => connection.fromNodeId === node.id)
+                .map((connection) => nodesRef.current.find((item) => item.id === connection.toNodeId))
+                .filter((item): item is CanvasNodeData => Boolean(item) && item!.type === CanvasNodeType.Config)
+                .slice(0, shots.length);
+            let configs: CanvasNodeData[] = linked;
+            if (configs.length < shots.length) {
+                const created: CanvasNodeData[] = [];
+                for (let index = configs.length; index < shots.length; index += 1) {
+                    const shot = shots[index];
+                    const configNode = createCanvasNode(
+                        CanvasNodeType.Config,
+                        { x: node.position.x + node.width + 140 + configSpec.width / 2, y: node.position.y + index * 220 + configSpec.height / 2 },
+                        { generationMode: "image", model: effectiveConfig.imageModel || defaultConfig.imageModel, count: 1, prompt: shotToPrompt(shot) },
+                    );
+                    created.push({ ...configNode, title: `镜${shot.index} · ${shot.shotSize || "分镜"}` });
+                }
+                setNodes((prev) => [...prev, ...created]);
+                setConnections((prev) => [...prev, ...created.map((item) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: item.id }))]);
+                configs = [...configs, ...created];
+            }
+
+            let done = 0;
+            for (let index = 0; index < configs.length; index += 1) {
+                const configNode = configs[index];
+                const prompt = (configNode.metadata?.prompt || "").trim() || shotToPrompt(shots[index]);
+                message.info(`第 ${index + 1}/${configs.length} 镜生成中：${configNode.title}`, 3);
+                try {
+                    await generateNodeRef.current?.(configNode.id, "image", prompt);
+                    done += 1;
+                } catch {
+                    // 单镜失败继续跑下一镜
+                }
+            }
+            message.success(`按表跑完：${done}/${configs.length} 镜首帧完成，失败的镜保留错误信息，可单独重试`);
+        },
+        [effectiveConfig.imageModel, message, setConnections, setNodes],
+    );
+
     const generateImageFromTextNode = useCallback(
         (node: CanvasNodeData) => {
             const prompt = (node.metadata?.content || node.metadata?.prompt || "").trim();
@@ -3763,6 +3817,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onIncreaseFont={(node) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2))}
                     onToggleDialog={(node) => setDialogNodeId((current) => (current === node.id ? null : node.id))}
                     onGenerateImage={generateImageFromTextNode}
+                    onRunStoryboard={runStoryboardFromTextNode}
                     onUpload={(node) => handleUploadRequest(node.id)}
                     onDownload={downloadNodeImage}
                     onSaveAsset={(node) => void saveNodeAsset(node)}
