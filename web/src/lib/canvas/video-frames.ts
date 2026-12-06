@@ -78,3 +78,19 @@ export async function captureVideoGrid(src: string, points: number[] = DEFAULT_P
     if (!drawn) return null;
     return { dataUrl: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height, frameCount: drawn, duration: Number(video.duration.toFixed(1)), timestamps };
 }
+
+/**
+ * 把视频（blob URL / http URL）读成 data URL，供支持视频输入的渠道（Muse / Gemini）直接看原片。
+ * 超过 ~40MB 的视频大概率会被渠道拒绝，调用方要准备好退回抽帧。
+ */
+export async function fetchAsDataUrl(src: string): Promise<string | null> {
+    const response = await fetch(src);
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+    });
+}

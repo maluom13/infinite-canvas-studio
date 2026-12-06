@@ -33,7 +33,7 @@ import { RemakeFramesModal } from "@/components/canvas/remake-frames-modal";
 import type { RemakeJob } from "../../../local/remake-types";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CHARACTER_REFERENCE_TIPS, buildCharacterLockPrompt } from "@/lib/canvas/character-lock-prompt";
-import { captureVideoGrid } from "@/lib/canvas/video-frames";
+import { captureVideoGrid, fetchAsDataUrl } from "@/lib/canvas/video-frames";
 import { expandCharacterMentions } from "@/lib/canvas/character-mentions";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
@@ -2117,34 +2117,57 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setNodes((prev) => prev.map((item) => (item.id === textNode.id ? { ...item, metadata: { ...item.metadata, ...patch } } : item)));
             };
 
-            const grid = await captureVideoGrid(node.metadata.content).catch(() => null);
-            if (!grid) {
+            const generationConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+            // 优先把视频本身交给模型（Muse / Gemini 支持视频输入），模型不支持才退回 6 帧拼图
+            const configState = useConfigStore.getState().config;
+            const channelId = (generationConfig.model || "").split("::")[0];
+            const channel = configState.channels.find((item) => item.id === channelId);
+            const canSendVideo = channel ? /muse2api|gemini|generativelanguage/i.test(`${channel.baseUrl} ${channel.apiFormat || ""}`) : false;
+            const videoDataUrl = canSendVideo ? await fetchAsDataUrl(node.metadata.content).catch(() => null) : null;
+            const grid = videoDataUrl ? null : await captureVideoGrid(node.metadata.content).catch(() => null);
+            if (!videoDataUrl && !grid) {
                 writeNode({ status: NODE_STATUS_ERROR, errorDetails: "抽帧失败：视频可能还没生成完，或浏览器不允许读取本地视频画面", content: "" });
                 return;
             }
 
-            const generationConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+            const buildMessages = (withVideo: boolean) => [
+                {
+                    role: "user" as const,
+                    content: withVideo && videoDataUrl && grid === null
+                        ? ([
+                              {
+                                  type: "text" as const,
+                                  text: `${t("canvas.projectPage.reverseVideoPreset")}\n\n（这就是那条视频本身，请直接看它来反推。）`,
+                              },
+                              { type: "video_url" as const, video_url: { url: videoDataUrl } },
+                          ])
+                        : ([
+                              {
+                                  type: "text" as const,
+                                  text: `${t("canvas.projectPage.reverseVideoPreset")}\n\n（本视频时长 ${grid?.duration ?? 0} 秒，上面这张图是同一视频按时间顺序抽取的 ${grid?.frameCount ?? 0} 帧，各帧时间点：${(grid?.timestamps ?? []).map((item) => `${item}s`).join(" / ")}。请把它当成这一条视频来反推，不要当成一张图片去描述。）`,
+                              },
+                              { type: "image_url" as const, image_url: { url: grid?.dataUrl ?? "" } },
+                          ]),
+                },
+            ];
+
             let streamed = "";
             try {
-                await requestImageQuestion(
-                    generationConfig,
-                    [
-                        {
-                            role: "user",
-                            content: [
-                                {
-                                    type: "text",
-                                    text: `${t("canvas.projectPage.reverseVideoPreset")}\n\n（本视频时长 ${grid.duration} 秒，上面这张图是同一视频按时间顺序抽取的 ${grid.frameCount} 帧，各帧时间点：${grid.timestamps.map((item) => `${item}s`).join(" / ")}。请把它当成这一条视频来反推，不要当成一张图片去描述。）`,
-                                },
-                                { type: "image_url", image_url: { url: grid.dataUrl } },
-                            ],
-                        },
-                    ],
-                    (delta) => {
+                try {
+                    await requestImageQuestion(generationConfig, buildMessages(true), (delta) => {
                         streamed += delta;
                         writeNode({ content: streamed, status: NODE_STATUS_LOADING });
-                    },
-                );
+                    });
+                } catch (error) {
+                    // 视频通道不通（渠道不支持 / 文件太大 / 上游拒绝）→ 用抽帧再试一次，别让用户白等
+                    if (!videoDataUrl || !grid) throw error;
+                    streamed = "";
+                    writeNode({ content: "", status: NODE_STATUS_LOADING });
+                    await requestImageQuestion(generationConfig, buildMessages(false), (delta) => {
+                        streamed += delta;
+                        writeNode({ content: streamed, status: NODE_STATUS_LOADING });
+                    });
+                }
                 writeNode({ content: streamed.trim(), status: NODE_STATUS_SUCCESS, errorDetails: undefined });
             } catch (error) {
                 const detail = error instanceof Error ? error.message : "反推失败";

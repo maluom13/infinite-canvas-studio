@@ -16,7 +16,14 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
 
 export type AiTextMessage = {
     role: "system" | "user" | "assistant";
-    content: string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }>;
+    content:
+        | string
+        | Array<
+              | { type: "text"; text: string }
+              | { type: "image_url"; image_url: { url: string } }
+              // 只有支持视频输入的渠道（本机 Muse）才走这个；其它渠道会退回抽帧
+              | { type: "video_url"; video_url: { url: string } }
+          >;
 };
 
 type ResponseToolCall = {
@@ -48,7 +55,10 @@ type ToolResponseResult = {
 
 type ToolChoice = "auto" | "required" | { type: "function"; name: string };
 type ResponseMessageContent = AiTextMessage["content"] | string;
-type ResponseInputContent = { type: "input_text"; text: string } | { type: "input_image"; image_url: string };
+type ResponseInputContent =
+    | { type: "input_text"; text: string }
+    | { type: "input_image"; image_url: string }
+    | { type: "input_video"; video_url: string };
 type ResponseInputItem =
     | { role: "system" | "user" | "assistant"; content: string | ResponseInputContent[] }
     | { type: "function_call"; call_id: string; name: string; arguments: string }
@@ -396,7 +406,11 @@ function toResponseInput(messages: ResponseInputMessage[]): ResponseInputItem[] 
 
 function toResponseContent(content: ResponseMessageContent): string | ResponseInputContent[] {
     if (!Array.isArray(content)) return String(content || "");
-    return content.map((item) => (item.type === "text" ? { type: "input_text" as const, text: item.text } : { type: "input_image" as const, image_url: item.image_url.url }));
+    return content.map((item) => {
+        if (item.type === "text") return { type: "input_text" as const, text: item.text };
+        if (item.type === "video_url") return { type: "input_video" as const, video_url: item.video_url.url };
+        return { type: "input_image" as const, image_url: item.image_url.url };
+    });
 }
 
 function toResponseTool(tool: ResponseFunctionTool): ResponseApiToolDefinition {
@@ -575,7 +589,18 @@ function toGeminiContents(messages: ResponseInputMessage[]): GeminiContent[] {
 
 function toGeminiParts(content: ResponseMessageContent): GeminiPart[] {
     if (!Array.isArray(content)) return [{ text: String(content || "") }];
-    return content.map((item) => (item.type === "text" ? { text: item.text } : toGeminiImagePart(item.image_url.url)));
+    return content.map((item) => {
+        if (item.type === "text") return { text: item.text };
+        // Gemini 原生支持视频输入：直接把 mp4 塞进 inlineData，不用抽帧
+        if (item.type === "video_url") return toGeminiInlinePart(item.video_url.url, "video/mp4");
+        return toGeminiImagePart(item.image_url.url);
+    });
+}
+
+function toGeminiInlinePart(url: string, fallbackMime: string): GeminiPart {
+    const match = url.match(/^data:([^;,]+);base64,(.+)$/);
+    if (match) return { inlineData: { mimeType: match[1] || fallbackMime, data: match[2] } };
+    return { fileData: { fileUri: url, mimeType: fallbackMime } };
 }
 
 function toGeminiImagePart(url: string): GeminiPart {
@@ -586,7 +611,7 @@ function toGeminiImagePart(url: string): GeminiPart {
 
 function geminiTextContent(content: ResponseMessageContent) {
     if (!Array.isArray(content)) return String(content || "");
-    return content.map((item) => (item.type === "text" ? item.text : item.image_url.url)).join("\n");
+    return content.map((item) => (item.type === "text" ? item.text : item.type === "video_url" ? "[视频]" : item.image_url.url)).join("\n");
 }
 
 function jsonObject(value: string): Record<string, unknown> {
