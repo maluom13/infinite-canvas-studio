@@ -284,8 +284,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const renameProject = useCanvasStore((state) => state.renameProject);
     const deleteProjects = useCanvasStore((state) => state.deleteProjects);
     const currentProject = useCanvasStore((state) => state.projects.find((project) => project.id === projectId));
-    // 画布切换器要的轻量列表：只取标题和节点数，别把整棵树塞进顶栏
-    const projectOptions = useCanvasStore((state) => state.projects.map((project) => ({ id: project.id, title: project.title, nodeCount: project.nodes.length })));
+    // 画布切换器要的轻量列表：只取标题和节点数。
+    // 注意：zustand selector 里绝不能 .map() 出新数组 —— 每次返回新引用会让 useSyncExternalStore
+    // 认为状态一直在变，直接触发 "Maximum update depth exceeded" 白屏（v0.22.8 就翻在这）。
+    // 先拿稳定引用，再在 useMemo 里派生。
+    const allProjects = useCanvasStore((state) => state.projects);
+    const projectOptions = useMemo(() => allProjects.map((project) => ({ id: project.id, title: project.title, nodeCount: project.nodes.length })), [allProjects]);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [nodes, setNodes] = useState<CanvasNodeData[]>([]);
     const [connections, setConnections] = useState<CanvasConnection[]>([]);

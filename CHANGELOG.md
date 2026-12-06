@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## v0.22.9 - 2026-12-06
+
++ [修] **打开画布白屏：Maximum update depth exceeded**。v0.22.8 给顶栏加画布切换器时，
+      在 zustand 的 selector 里直接 `.map()` 生成了一个新数组：
+      `useCanvasStore((state) => state.projects.map(...))`。
+      每次渲染都返回新引用，`useSyncExternalStore` 以为状态一直在变，于是无限重渲染直到 React 抛错白屏。
+      改成先取 `state.projects`（稳定引用），再用 `useMemo` 派生。
++ [测试] 干净 profile 实测：新建画布不崩、切换器列出「无限画布 1/2 + 节点数」、菜单里新建后自动淡入列表、
+      点另一个画布能切过去、重名自动变成「无限画布 2」。96 项测试全过。
+
 ## v0.22.8 - 2026-12-06
 
 + [增] **标题旁直接换画布**：画布内顶栏「无限画布 N」右侧加了箭头，点开就是画布列表
