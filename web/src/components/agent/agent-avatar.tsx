@@ -11,6 +11,9 @@ import { CanvasNodeType } from "@/types/canvas";
 
 export type AgentAvatarStatus = "connected" | "connecting" | "busy" | "offline";
 
+/** 没选自定义图时就用产品自带的形象（public/agent-avatar.png） */
+const DEFAULT_AVATAR = "/agent-avatar.png";
+
 const STATUS_COLOR: Record<AgentAvatarStatus, string> = {
     connected: "#22c55e",
     connecting: "#f59e0b",
@@ -35,8 +38,7 @@ export function AgentAvatar({ size = 24, status = "offline", onClick, showRing =
 
     // 干活时轻轻呼吸一下：这是"小机器人"最便宜的生命感
     const pulse = status === "busy" || status === "connecting";
-    return (
-        <Tooltip title="智能体">
+    const bubble = (
             <button
                 type="button"
                 onClick={onClick}
@@ -49,8 +51,8 @@ export function AgentAvatar({ size = 24, status = "offline", onClick, showRing =
                     style={{ background: showRing ? "linear-gradient(135deg,#60a5fa,#3b82f6 50%,#6366f1)" : "transparent" }}
                 >
                     <span className="grid size-full place-items-center overflow-hidden rounded-full bg-white dark:bg-stone-900">
-                        {url && !failed ? (
-                            <img src={url} alt="" className="size-full object-cover" />
+                        {!failed ? (
+                            <img src={url || DEFAULT_AVATAR} alt="" className="size-full scale-110 object-cover" onError={() => setFailed(true)} />
                         ) : (
                             <Bot style={{ width: "62%", height: "62%", color: "#3b82f6" }} />
                         )}
@@ -61,8 +63,8 @@ export function AgentAvatar({ size = 24, status = "offline", onClick, showRing =
                     style={{ background: STATUS_COLOR[status], animation: pulse ? "agent-avatar-pulse 1.4s ease-in-out infinite" : undefined }}
                 />
             </button>
-        </Tooltip>
     );
+    return withTooltip ? <Tooltip title="智能体">{bubble}</Tooltip> : bubble;
 }
 
 /** 头像选择器：把当前画布里的图片列出来，挑一张当脸。 */
