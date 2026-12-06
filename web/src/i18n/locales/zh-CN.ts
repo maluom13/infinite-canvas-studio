@@ -225,7 +225,7 @@ export default {
         exportSelected: "导出选中",
         deleteSelected: "删除选中",
         deleteAll: "删除全部",
-        import: "导入画布",
+        import: "导入画布", searchPlaceholder: "搜画布标题", sortUpdated: "最近更新", sortNodes: "节点最多", sortTitle: "标题", noMatch: "没有匹配「{{keyword}}」的画布",
         create: "新建画布",
         empty: "还没有画布",
         emptyDescription: "新建一个画布后，就可以独立保存节点、连线和画布外观。",

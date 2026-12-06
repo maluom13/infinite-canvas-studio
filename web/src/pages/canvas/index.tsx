@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { App, Button } from "antd";
-import { Download, FileUp, Plus } from "lucide-react";
+import { App, Button, Input, Select } from "antd";
+import { Download, FileUp, Plus, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { readZip } from "@/lib/zip";
@@ -29,6 +29,8 @@ export default function CanvasPage() {
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
 
+    const [query, setQuery] = useState("");
+    const [sortBy, setSortBy] = useState<"updated" | "nodes" | "title">("updated");
     const mode = searchParams.get("mode");
     const agentMode = mode === "new" || mode === "recent" || mode === "choose";
     const agentQuery = agentMode ? `?${searchParams.toString()}` : "";
@@ -69,6 +71,14 @@ export default function CanvasPage() {
         enterProject(mode === "new" ? createProject(t("canvas.defaultTitle", { count: projects.length + 1 })) : projects[0]?.id || createProject(t("canvas.defaultTitle", { count: projects.length + 1 })));
     }, [createProject, hydrated, mode, projects, t]);
 
+    const visibleProjects = useMemo(() => {
+        const keyword = query.trim().toLowerCase();
+        const matched = keyword ? projects.filter((project) => project.title.toLowerCase().includes(keyword)) : [...projects];
+        if (sortBy === "nodes") return matched.sort((a, b) => b.nodes.length - a.nodes.length);
+        if (sortBy === "title") return matched.sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
+        return matched.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    }, [projects, query, sortBy]);
+
     if (hydrated && (mode === "new" || mode === "recent")) return <main className="flex h-full items-center justify-center bg-background text-sm text-stone-500">{t("canvas.opening")}</main>;
 
     return (
@@ -104,14 +114,40 @@ export default function CanvasPage() {
                     </div>
                 </header>
 
+                <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                        allowClear
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                        placeholder={t("canvas.searchPlaceholder")}
+                        prefix={<Search className="size-4 text-stone-400" />}
+                        className="max-w-64"
+                    />
+                    <Select
+                        value={sortBy}
+                        onChange={(value) => setSortBy(value)}
+                        className="min-w-36"
+                        options={[
+                            { value: "updated", label: t("canvas.sortUpdated") },
+                            { value: "nodes", label: t("canvas.sortNodes") },
+                            { value: "title", label: t("canvas.sortTitle") },
+                        ]}
+                    />
+                    <span className="text-xs text-stone-500">{visibleProjects.length} / {projects.length}</span>
+                </div>
+
                 {!hydrated ? (
                     <section className="flex min-h-[360px] items-center justify-center border-y border-stone-200 text-sm text-stone-500 dark:border-stone-800">{t("canvas.loading")}</section>
-                ) : projects.length ? (
+                ) : visibleProjects.length ? (
                     <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
-                        {projects.map((project) => (
+                        {visibleProjects.map((project) => (
                             <CanvasProjectCard key={project.id} project={project} />
                         ))}
                     </div>
+                ) : projects.length ? (
+                    <section className="flex min-h-[240px] flex-col items-center justify-center border-y border-stone-200 text-center text-sm text-stone-500 dark:border-stone-800">
+                        {t("canvas.noMatch", { keyword: query })}
+                    </section>
                 ) : (
                     <section className="flex min-h-[360px] flex-col items-center justify-center border-y border-stone-200 text-center dark:border-stone-800">
                         <h2 className="text-xl font-medium">{t("canvas.empty")}</h2>

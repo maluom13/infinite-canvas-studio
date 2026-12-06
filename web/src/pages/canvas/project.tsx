@@ -3725,7 +3725,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         setNodes(next);
                         // 视图按"整块画布"取全貌：只按被移动的节点取景，没动的节点会被挤出屏幕，
                         // 看上去就像"东西都没了"。
-                        const all = next.filter((node) => typeof node.position?.x === "number" && typeof node.position?.y === "number");
+                        const all = next.filter((node) => (!selectedGroups.size || selectedGroups.has(node.id)) && Number.isFinite(node.position.x) && Number.isFinite(node.position.y));
                         if (all.length) {
                             const left = Math.min(...all.map((node) => node.position.x));
                             const right = Math.max(...all.map((node) => node.position.x + (node.width || 0)));
@@ -3733,7 +3733,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             const bottom = Math.max(...all.map((node) => node.position.y + (node.height || 0)));
                             const padding = 80;
                             const fit = Math.min(size.width / Math.max(1, right - left + padding * 2), size.height / Math.max(1, bottom - top + padding * 2), 1);
-                            const scale = Math.max(0.1, fit);
+                            const scale = fit > 0 ? fit : viewportRef.current.k;
                             // viewport.x/y 是平移量：screen = canvas * k + viewport，所以要让内容中心落在屏幕中心，得反着算
                             setViewport({
                                 x: size.width / 2 - ((left + right) / 2) * scale,

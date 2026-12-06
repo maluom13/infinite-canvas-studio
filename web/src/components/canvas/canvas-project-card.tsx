@@ -1,4 +1,5 @@
-import { Check, Download, Pencil, Trash2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Download, ImageIcon, Pencil, Trash2, X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button, Input } from "antd";
 import { useTranslation } from "react-i18next";
@@ -7,6 +8,7 @@ import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-s
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { hasAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
+import { resolveImageUrl } from "@/services/image-storage";
 
 export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     const { i18n, t } = useTranslation();
@@ -23,6 +25,19 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
     const editing = editingId === project.id;
     const selected = selectedIds.includes(project.id);
+    // 封面：优先用画布里第一张真的图片/视频，没有就退化成占位块。
+    // 一排全是"12 个节点 · 11 条连线"看不出区别，缩略图是最快的辨认方式。
+    const coverNode = project.nodes.find((node) => (node.metadata?.content || node.metadata?.storageKey) && (node.type === "image" || node.type === "video"));
+    const [cover, setCover] = useState<string | null>(null);
+    useEffect(() => {
+        let alive = true;
+        setCover(null);
+        if (!coverNode?.metadata) return;
+        void resolveImageUrl(coverNode.metadata.storageKey, coverNode.metadata.content)
+            .then((url) => { if (alive) setCover(url); })
+            .catch(() => { if (alive) setCover(null); });
+        return () => { alive = false; };
+    }, [coverNode?.id]);
     const open = () => {
         const agentHash = hasAgentUrlBootstrap(window.location.hash) ? window.location.hash : "";
         navigate(`/canvas/${project.id}${searchParams.toString() ? `?${searchParams.toString()}` : ""}${agentHash}`, { replace: Boolean(agentHash) });
@@ -33,7 +48,28 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     };
 
     return (
-        <article className="group flex min-h-44 cursor-pointer flex-col justify-between rounded-2xl bg-[#f1eee8] p-5 transition hover:bg-[#ebe6dc] dark:bg-white/5 dark:hover:bg-white/10" onClick={() => !editing && open()}>
+        <article className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl bg-[#f1eee8] transition hover:bg-[#ebe6dc] dark:bg-white/5 dark:hover:bg-white/10" onClick={() => !editing && open()}>
+            <div className="relative aspect-[16/10] w-full overflow-hidden bg-stone-200/70 dark:bg-white/5">
+                {cover ? (
+                    <img src={cover} alt="" className="size-full object-cover transition duration-300 group-hover:scale-[1.03]" loading="lazy" />
+                ) : (
+                    <div className="flex size-full items-center justify-center text-stone-400 dark:text-stone-500">
+                        <ImageIcon className="size-7" />
+                    </div>
+                )}
+                <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-between p-3">
+                    <input
+                        type="checkbox"
+                        checked={selected}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={(event) => toggleSelected(project.id, event.target.checked)}
+                        className="size-4 accent-stone-950 opacity-0 transition group-hover:opacity-100 data-[checked=true]:opacity-100 dark:accent-stone-100"
+                        data-checked={selected}
+                        aria-label={t("canvas.project.select", { name: project.title })}
+                    />
+                </div>
+            </div>
+            <div className="flex flex-1 flex-col justify-between gap-4 p-5">
             <div className="flex items-start gap-3">
                 <input
                     type="checkbox"
@@ -77,6 +113,7 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                         </>
                     )}
                 </div>
+            </div>
             </div>
         </article>
     );

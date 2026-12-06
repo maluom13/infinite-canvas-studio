@@ -53,17 +53,15 @@ test("两条链分成两行，互不重叠", () => {
     expect(at("a2").x).toBeGreaterThan(at("a1").x);
 });
 
-test("散图原地不动，链会避开它们", () => {
+test("流程与散图分别成行", () => {
     const nodes = [
         node("a1", CanvasNodeType.Image, 100, 0), node("a2", CanvasNodeType.Image, 400, 0),
         node("loose", CanvasNodeType.Image, 700, 0),
     ];
     const result = organizeLayout(nodes, [link("a1", "a2")], new Set())!;
     const at = (id: string) => result.find((item) => item.id === id)!.position;
-    expect(at("loose")).toEqual({ x: 700, y: 0 });
-    // 链不能被压在散图下面
-    const chainRight = Math.max(at("a1").x + 340, at("a2").x + 340);
-    expect(chainRight <= 700 || Math.min(at("a1").x, at("a2").x) >= 700 + 340).toBe(true);
+    expect(at("loose").y).toBeGreaterThanOrEqual(at("a1").y + 240);
+    expect(at("loose").x).toBe(at("a1").x);
 });
 
 test("整块画布都没有连线时，仍然按网格整理", () => {
@@ -136,4 +134,40 @@ test("拆段复刻的首帧不会被甩出去：片段 → 首帧 → 配置 同
     expect(new Set(ys).size).toBe(1);
     expect(at("frame").x).toBeGreaterThan(at("clip").x);
     expect(at("cfg").x).toBeGreaterThan(at("frame").x);
+});
+
+test("配置连线先于首帧、且另有续接时，复刻仍完整占一行", () => {
+    const nodes = ["clip", "cfg", "tail", "frame", "out", "next"].map((id) => node(id, CanvasNodeType.Video, 0, 0));
+    const edges = [link("clip", "cfg"), link("clip", "tail"), link("clip", "frame"), link("frame", "cfg"), link("cfg", "out"), link("tail", "next")];
+    const result = organizeLayout(nodes, edges, new Set())!;
+    const pos = (id: string) => result.find((n) => n.id === id)!.position;
+    expect(["clip", "frame", "cfg", "out"].map((id) => pos(id).y)).toEqual(Array(4).fill(pos("clip").y));
+    expect(pos("frame").x).toBeLessThan(pos("cfg").x);
+    expect(pos("tail").y).toBeGreaterThan(pos("clip").y);
+    expect(pos("next").y).toBe(pos("tail").y);
+});
+
+test("一条源视频的十一条分支每五排向右换列", () => {
+    const nodes = [node("src", CanvasNodeType.Video, 0, 0)];
+    const links: CanvasConnection[] = [];
+    for (let i = 0; i < 11; i++) {
+        nodes.push(node("cfg" + i, CanvasNodeType.Config, 600, i * 300), node("out" + i, CanvasNodeType.Video, 1000, i * 300));
+        links.push(link("src", "cfg" + i), link("cfg" + i, "out" + i));
+    }
+    const result = organizeLayout(nodes, links, new Set())!;
+    const pos = (id: string) => result.find((item) => item.id === id)!.position;
+    expect(pos("cfg5").x).toBeGreaterThan(pos("out0").x + 340);
+    expect(pos("cfg10").y).toBe(pos("cfg0").y);
+    expect(organizeLayout(result, links, new Set())).toEqual(result);
+});
+
+test("组框跟随组内流程，组外视频独立排列", () => {
+    const group = node("group", CanvasNodeType.Group, 0, 0);
+    const members = [node("a", CanvasNodeType.Config, 0, 0), node("b", CanvasNodeType.Video, 0, 0)];
+    members.forEach((member) => { member.metadata = { groupId: group.id }; });
+    const result = organizeLayout([group, ...members, node("v", CanvasNodeType.Video, 0, 0)], [link("a", "b"), link("b", "v")], new Set())!;
+    const [box, a, b, v] = result;
+    expect(a.position.x).toBeGreaterThan(box.position.x);
+    expect(b.position.x + b.width).toBeLessThan(box.position.x + box.width);
+    expect(v.position.x).toBeGreaterThan(box.position.x + box.width);
 });

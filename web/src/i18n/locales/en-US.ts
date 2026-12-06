@@ -225,7 +225,7 @@ export default {
         exportSelected: "Export selected",
         deleteSelected: "Delete selected",
         deleteAll: "Delete all",
-        import: "Import canvas",
+        import: "Import canvas", searchPlaceholder: "Search canvas titles", sortUpdated: "Recently updated", sortNodes: "Most nodes", sortTitle: "Title", noMatch: "No canvas matches “{{keyword}}”",
         create: "New canvas",
         empty: "No canvases yet",
         emptyDescription: "Create a canvas to save its nodes, connections, and appearance independently.",

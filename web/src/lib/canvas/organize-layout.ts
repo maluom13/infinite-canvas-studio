@@ -8,8 +8,8 @@ const MAX_REFS_PER_ROW = 5;
 /** 横向留出连线空间，纵向留白让每排分开。 */
 const COLUMN_GAP = 56;
 const ROW_GAP = 48;
-/** 每排固定放几个节点。 */
-const BAND_COLUMNS = 6;
+const MAX_ROWS = 5;
+const GRID_COLUMNS = 6;
 
 export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
     let result = nodes;
@@ -17,41 +17,36 @@ export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConne
         const members = result.filter((node) => node.metadata?.groupId === group.id && node.type !== CanvasNodeType.Group);
         if (members.length < 2) continue;
         const local = members.map((node) => ({ ...node, metadata: { ...node.metadata, groupId: undefined } }));
-        const arranged = organizeLooseLayout(local, connections, new Set());
+        const arranged = organizeLooseLayout(local, connections);
         if (!arranged) continue;
         const box = getGroupWrapRect(arranged);
         const memberIds = new Set(members.map((node) => node.id));
-        const obstacles = result.filter((node) => node.id !== group.id && !memberIds.has(node.id));
+        const obstacles = selected.size ? result.filter((node) => node.id !== group.id && !memberIds.has(node.id)) : [];
         let dx = 0;
         let obstacle: CanvasNodeData | undefined;
         while ((obstacle = obstacles.find((node) => box.x + dx < node.position.x + node.width + COLUMN_GAP && box.x + dx + box.width + COLUMN_GAP > node.position.x && box.y < node.position.y + node.height + COLUMN_GAP && box.y + box.height + COLUMN_GAP > node.position.y))) dx = obstacle.position.x + obstacle.width + COLUMN_GAP - box.x;
         const positions = new Map(arranged.map((node) => [node.id, { x: node.position.x + dx, y: node.position.y }]));
         result = result.map((node) => node.id === group.id ? { ...node, position: { x: box.x + dx, y: box.y }, width: box.width, height: box.height } : positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node);
     }
-    const loose = organizeLooseLayout(result, connections, selected);
-    return loose || (result !== nodes ? result : null);
+    if (selected.size && result !== nodes) return result;
+    const top = result.filter((node) => !node.metadata?.groupId && (!selected.size || selected.has(node.id)));
+    const owners = new Map(result.map((node) => [node.id, node.metadata?.groupId || node.id]));
+    const links = connections.map((edge) => ({ ...edge, fromNodeId: owners.get(edge.fromNodeId) || edge.fromNodeId, toNodeId: owners.get(edge.toNodeId) || edge.toNodeId }));
+    const laidOut = organizeLooseLayout(top, links);
+    if (!laidOut) return result !== nodes ? result : null;
+    const positions = new Map(laidOut.map((node) => [node.id, node.position]));
+    const offsets = new Map(top.filter((node) => node.type === CanvasNodeType.Group).map((node) => {
+        const p = positions.get(node.id)!;
+        return [node.id, { x: p.x - node.position.x, y: p.y - node.position.y }];
+    }));
+    return result.map((node) => {
+        const offset = offsets.get(node.metadata?.groupId || "");
+        if (offset) return { ...node, position: { x: node.position.x + offset.x, y: node.position.y + offset.y } };
+        const position = positions.get(node.id);
+        return position ? { ...node, position } : node;
+    });
 }
 
-/**
- * 分层布局：连线方向从左到右，同层内按「父节点位置」排序，尽量减少交叉。
- *
- * 以前是把节点按访问顺序塞进 6 列网格：同一条链会被拆到不同行，连线横穿整块画布
- * （截图里那种乱）。现在改成：
- * - 每条独立的链单独排：深度 = 最长路径，同层纵向堆叠，父子尽量对齐；
- * - 多条链按「货架」往右排，放不下才换行，不会留一大片空白；
- * - 完全没连线的孤立节点最后统一排成网格，不掺进流程里。
- */
-const SHELF_MAX_WIDTH = 2600;
-
-type Block = { width: number; height: number; rows: number; cells: Map<string, { x: number; y: number }> };
-
-/**
- * 一条链一行：每个「根」自己占一行，子节点顺着连线往右排。
- *
- * 之前按「最长路径深度」分列，问题是：一堆参考图都没有父节点，全挤在第 0 列纵向堆成一摞，
- * 整理完整块画布像被打翻（用户截图里那种重叠、错位）。
- * 现在按根分行：根按原来的上下顺序排，每行的子节点依次往右，行高取该行最高的节点。
- */
 /**
  * 按连线排成"一行一条链"，分叉换行：
  * - 一条链从左往右排在同一行；
@@ -59,7 +54,7 @@ type Block = { width: number; height: number; rows: number; cells: Map<string, {
  *   新行从分叉点的右边开始，看起来是"分叉"而不是交叉；
  * - 多个参考图共用一个配置时，后来的参考图插到配置左边（同一行），不会各占一行。
  */
-function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData>, parents: Map<string, string[]>, children: Map<string, string[]>): Block {
+function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData>, parents: Map<string, string[]>, children: Map<string, string[]>, rank: Map<string, number>) {
     const memberIds = new Set(members.map((node) => node.id));
     const inside = (ids: string[] | undefined) => (ids || []).filter((id) => memberIds.has(id));
     const widthOf = (id: string) => byId.get(id)?.width || 0;
@@ -85,23 +80,30 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
         if (xOf.has(id)) return (xOf.get(id) ?? 0) + widthOf(id) + COLUMN_GAP;
         place(id, row, x);
         let cursor = x + widthOf(id) + COLUMN_GAP;
-        const kids = inside(children.get(id)).filter((child) => !xOf.has(child));
+        const available = inside(children.get(id)).filter((child) => !xOf.has(child));
+        // 片段同时连到首帧和配置。优先走能带出配置的首帧，忽略布局里的捷径，
+        // 否则旧项目先记录的「片段 → 配置」会让首帧自己占一行。
+        const siblings = new Set(available);
+        const bypassed = new Set<string>(), bridges = new Set<string>();
+        for (const child of available) {
+            for (const target of children.get(child) || []) {
+                if (siblings.has(target) && target !== child) {
+                    bridges.add(child);
+                    bypassed.add(target);
+                }
+            }
+        }
+        const primary = available.filter((child) => !bypassed.has(child));
+        const kids = [...primary.filter((child) => bridges.has(child)), ...primary.filter((child) => !bridges.has(child)), ...available.filter((child) => bypassed.has(child))];
         // 只有当"后面的孩子"不是第一个孩子的下游时，才算真分叉、需要换行；
         // 否则（比如 片段 → 首帧 → 配置，同时 片段 → 配置）配置会重复换行，把链劈开。
-        const reachable = (from: string, target: string, seen = new Set<string>()): boolean => {
-            if (from === target) return true;
-            if (seen.has(from)) return false;
-            seen.add(from);
-            return inside(children.get(from)).some((child) => reachable(child, target, seen));
-        };
         kids.forEach((child, index) => {
             if (index === 0) {
                 cursor = walk(child, row, cursor);
-            } else if (reachable(kids[0], child)) {
+            } else if (xOf.has(child)) {
                 // 它会被第一个孩子的链带出来，不用另起一行
             } else {
-                rowCount += 1;
-                walk(child, rowCount, x + widthOf(id) + COLUMN_GAP);
+                walk(child, nextRow(), x + widthOf(id) + COLUMN_GAP);
             }
         });
         return cursor;
@@ -120,8 +122,8 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
     };
     const roots = members
         .filter((node) => inside(parents.get(node.id)).length === 0)
-        .sort((a, b) => sizeOf(b.id) - sizeOf(a.id) || a.position.y - b.position.y || a.position.x - b.position.x);
-    if (!roots.length) roots.push([...members].sort((a, b) => a.position.y - b.position.y)[0]);
+        .sort((a, b) => sizeOf(b.id) - sizeOf(a.id) || rank.get(a.id)! - rank.get(b.id)!);
+    if (!roots.length) roots.push(members[0]);
 
     const nextRow = () => { const row = rowCount; rowCount += 1; return row; };
     // 同一个配置的参考图最多 5 张一行，超出的折到下一行；记住这个配置的"折行行号"
@@ -147,10 +149,8 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
                 continue;
             }
             const childX = xOf.get(childPlaced) ?? 0;
-            let insertX = childX - widthOf(root.id) - COLUMN_GAP;
-            if (insertX < 0) { shiftRow(row, 0, -insertX); insertX = 0; }
-            shiftRow(row, insertX, widthOf(root.id) + COLUMN_GAP);
-            place(root.id, row, insertX);
+            shiftRow(row, childX, widthOf(root.id) + COLUMN_GAP);
+            place(root.id, row, childX);
         } else {
             const fresh = nextRow();
             walk(root.id, fresh, 0);
@@ -176,12 +176,10 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
         for (const id of ids) positions.set(id, { x: (xOf.get(id) ?? 0) - minX, y });
         y += height + ROW_GAP;
     }
-    const width = Math.max(0, ...members.map((node) => (xOf.get(node.id) ?? 0) - minX + widthOf(node.id)));
-    return { width, height: Math.max(0, y - ROW_GAP), rows: rowIndices.length, cells: positions };
+    return positions;
 }
 
-function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
-    const chosen = nodes.filter((node) => (selected.size ? selected.has(node.id) : true) && node.type !== CanvasNodeType.Group && !node.metadata?.groupId);
+function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnection[]) {
     if (chosen.length < 2) return null;
     const ids = new Set(chosen.map((node) => node.id));
     const byId = new Map(chosen.map((node) => [node.id, node]));
@@ -231,35 +229,52 @@ function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnect
         if (members.length > 1) chains.push(members);
         else singles.push(members[0] ?? node);
     }
-    // 链按原来的上下顺序排，主流程（节点多）优先
-    const topOf = (members: CanvasNodeData[]) => Math.min(...members.map((node) => node.position.y));
-    chains.sort((a, b) => topOf(a) - topOf(b) || b.length - a.length);
-
     const positions = new Map<string, { x: number; y: number }>();
-    // 每条链是一个块，直接从上往下堆。
-    // （试过"一列 12 排就折到右边新列"：整块会突然横移很远，用户看到的是"东西全没了"，已回退。）
-    let cursorY = 0;
-    for (const members of chains) {
-        const block = chainLayout(members, byId, parents, children);
-        for (const [id, cell] of block.cells) positions.set(id, { x: cell.x, y: cursorY + cell.y });
-        cursorY += block.height + ROW_GAP * 2;
+    let panelX = 0, panelY = 0, panelWidth = 0, rowCount = 0;
+    function nextPanel() {
+        if (!rowCount) return;
+        panelX += panelWidth + COLUMN_GAP * 2;
+        panelY = panelWidth = rowCount = 0;
     }
-
-    // 整块画布都没有连线时，退化成网格整理（否则点了像没反应）
-    if (!chains.length) {
-        const columns = Math.min(6, singles.length);
-        const columnWidth = Array.from({ length: columns }, (_, column) => Math.max(0, ...singles.filter((_, index) => index % columns === column).map((node) => node.width || 0)));
-        let y = 0;
-        for (let index = 0; index < singles.length; index += columns) {
-            const row = singles.slice(index, index + columns);
-            const rowHeight = Math.max(0, ...row.map((node) => node.height || 0));
-            let x = 0;
-            row.forEach((node, column) => {
-                positions.set(node.id, { x: x + (columnWidth[column] - (node.width || 0)) / 2, y });
-                x += columnWidth[column] + COLUMN_GAP;
-            });
-            y += rowHeight + ROW_GAP;
+    function placeRow(cells: { id: string; x: number }[], extraGap = 0) {
+        if (rowCount === MAX_ROWS) nextPanel();
+        if (rowCount) panelY += ROW_GAP + extraGap;
+        let height = 0;
+        for (const cell of cells) {
+            const node = byId.get(cell.id)!;
+            positions.set(cell.id, { x: panelX + cell.x, y: panelY });
+            panelWidth = Math.max(panelWidth, cell.x + node.width);
+            height = Math.max(height, node.height);
         }
+        panelY += height;
+        rowCount++;
+    }
+    const rank = new Map(chosen.map((node, index) => [node.id, index]));
+    for (const members of chains) {
+        const cells = chainLayout(members, byId, parents, children, rank);
+        const rows = new Map<number, { id: string; x: number }[]>();
+        for (const [id, cell] of cells) {
+            if (!rows.has(cell.y)) rows.set(cell.y, []);
+            rows.get(cell.y)!.push({ id, x: cell.x });
+        }
+        const isRemake = members.some((node) => node.metadata?.backgroundRemakeId);
+        if (isRemake || (rowCount && rows.size > MAX_ROWS - rowCount)) nextPanel();
+        let first = true;
+        for (const row of rows.values()) {
+            placeRow(row, first ? ROW_GAP : 0);
+            first = false;
+        }
+        if (isRemake) nextPanel();
+    }
+    const widths = Array.from({ length: GRID_COLUMNS }, () => 0);
+    singles.forEach((node, i) => { widths[i % GRID_COLUMNS] = Math.max(widths[i % GRID_COLUMNS], node.width); });
+    for (let i = 0; i < singles.length; i += GRID_COLUMNS) {
+        let x = 0;
+        placeRow(singles.slice(i, i + GRID_COLUMNS).map((node, col) => {
+            const cell = { id: node.id, x };
+            x += widths[col] + COLUMN_GAP;
+            return cell;
+        }));
     }
 
     const placedNodes = chosen.filter((node) => positions.has(node.id));
@@ -278,25 +293,7 @@ function organizeLooseLayout(nodes: CanvasNodeData[], connections: CanvasConnect
     const dy = (beforeTop + beforeBottom) / 2 - (afterTop + afterBottom) / 2;
     for (const point of positions.values()) { point.x += dx; point.y += dy; }
 
-    // 散图原地不动，但链块可能正好落在它们身上：整块右移避开（只动链）
-    if (chains.length && singles.length && positions.size) {
-        const chain = [...positions];
-        const chainLeft = Math.min(...chain.map(([, point]) => point.x));
-        const chainRight = Math.max(...chain.map(([id, point]) => point.x + (byId.get(id)?.width || 0)));
-        const chainTop = Math.min(...chain.map(([, point]) => point.y));
-        const chainBottom = Math.max(...chain.map(([id, point]) => point.y + (byId.get(id)?.height || 0)));
-        const singleLeft = Math.min(...singles.map((node) => node.position.x));
-        const singleRight = Math.max(...singles.map((node) => node.position.x + (node.width || 0)));
-        const singleTop = Math.min(...singles.map((node) => node.position.y));
-        const singleBottom = Math.max(...singles.map((node) => node.position.y + (node.height || 0)));
-        const apart = chainRight + COLUMN_GAP < singleLeft || singleRight + COLUMN_GAP < chainLeft || chainBottom + ROW_GAP < singleTop || singleBottom + ROW_GAP < chainTop;
-        if (!apart) {
-            const shift = singleRight + COLUMN_GAP * 2 - chainLeft;
-            for (const point of positions.values()) point.x += shift;
-        }
-    }
-
-    return nodes.map((node) => {
+    return chosen.map((node) => {
         const position = positions.get(node.id);
         return position ? { ...node, position } : node;
     });

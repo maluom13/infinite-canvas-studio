@@ -75,6 +75,14 @@ export const useCanvasStore = create<CanvasStore>()(
             createProject: (title = i18n.t("canvas.project.untitled")) => {
                 const now = new Date().toISOString();
                 const id = nanoid();
+                // 重名的画布在列表里根本分不出来（"无限画布 1" 出现两次是常见事），
+                // 新建时如果重名就自动加序号。
+                const taken = new Set(get().projects.map((item) => item.title));
+                if (taken.has(title)) {
+                    let index = 2;
+                    while (taken.has(`${title} (${index})`)) index += 1;
+                    title = `${title} (${index})`;
+                }
                 const project: CanvasProject = {
                     id,
                     title,
