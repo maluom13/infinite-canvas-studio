@@ -20,6 +20,9 @@ const OFFICIAL = [
     { id: "html", dir: "html", name: "HTML 节点", description: "沙箱 iframe 渲染 HTML,支持 {{input}} 注入上游文本", icon: "🌐" },
     { id: "panorama", dir: "panorama", name: "3D 全景节点", description: "查看 360° 等距柱状全景图,可从上游图片节点取图", icon: "🧭" },
     { id: "sticky-note", dir: "sticky-note", name: "便利贴节点", description: "可自选颜色、双击编辑、拖动即可移动的便利贴", icon: "📌" },
+    { id: "prompt-compose", dir: "prompt-compose", name: "提示词拼接节点", description: "用模板把多个上游文本拼成一条提示词,支持 {{1}} {{all}}", icon: "🧩" },
+    { id: "contact-sheet", dir: "contact-sheet", name: "分镜总览节点", description: "把多个上游图片按网格铺成联系表总览,可导出 PNG", icon: "🧱" },
+    { id: "qr-code", dir: "qr-code", name: "二维码节点", description: "把文本或链接编码成二维码,可导出 PNG", icon: "🔗" },
 ];
 
 // 读取插件 package.json 的 version 作为清单版本的唯一来源
