@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## v0.22.15 - 2026-12-06
+
++ [修] **"未找到 WorkBuddy 内置的 CodeBuddy CLI"**：WorkBuddy 升级后把资源放进了带版本号的目录
+      `<安装目录>\versions\5.12.3\resources\app.asar.unpacked\cli\bin\codebuddy`，
+      而画布代理只认老的扁平路径 `<安装目录>\resources\...`，于是客户端一升级，Agent 就整个不可用。
+      现在先看扁平路径，找不到再扫 `versions\*`，取版本号最大的那份。
+      实测已定位到 `D://新建文件夹 (3)\WorkBuddy\versions\5.12.3\...\codebuddy`。
++ [测试] canvas-agent 重新构建通过；web 96 项测试全过。
+
 ## v0.22.14 - 2026-12-06
 
 + [增] **把视频本身发给模型**：视频反推不再只能用"6 帧拼图"。

@@ -823,7 +823,38 @@ function powerShell(script: string) {
 }
 
 function cliUnderRoot(root: string) {
-    return root ? path.join(root, "resources", "app.asar.unpacked", "cli", "bin", "codebuddy") : "";
+    if (!root) return "";
+    const flat = path.join(root, "resources", "app.asar.unpacked", "cli", "bin", "codebuddy");
+    if (isFile(flat)) return flat;
+    // 新版 WorkBuddy 走带版本号的目录：<root>\versions\<x.y.z>\resources\app.asar.unpacked\cli\bin\codebuddy
+    // 只认扁平路径的话，客户端一升级就"找不到 CodeBuddy CLI"，但资源其实还在。
+    return versionedCli(root);
+}
+
+/** 在 versions 目录里取版本号最大的那份 CLI。 */
+function versionedCli(root: string) {
+    const versionsDir = path.join(root, "versions");
+    let entries: string[] = [];
+    try {
+        entries = fs.readdirSync(versionsDir, { withFileTypes: true }).filter((item) => item.isDirectory()).map((item) => item.name);
+    } catch {
+        return "";
+    }
+    const sorted = entries
+        .map((name) => ({ name, parts: name.split(".").map((piece) => Number.parseInt(piece, 10)) }))
+        .filter((item) => item.parts.every((part) => Number.isFinite(part)))
+        .sort((a, b) => {
+            for (let index = 0; index < Math.max(a.parts.length, b.parts.length); index += 1) {
+                const diff = (b.parts[index] || 0) - (a.parts[index] || 0);
+                if (diff) return diff;
+            }
+            return 0;
+        });
+    for (const item of sorted) {
+        const candidate = path.join(versionsDir, item.name, "resources", "app.asar.unpacked", "cli", "bin", "codebuddy");
+        if (isFile(candidate)) return candidate;
+    }
+    return "";
 }
 
 function isFile(file: string) {
