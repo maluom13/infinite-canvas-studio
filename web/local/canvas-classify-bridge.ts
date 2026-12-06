@@ -10,7 +10,7 @@ export function canvasClassifyBridge(): Plugin {
         server.middlewares.use(async (req, res, next) => {
             if (req.url !== "/local-canvas-classify") return next();
             const host = req.headers.host || "";
-            if (req.method !== "POST" || !/^(127\.0\.0\.1|localhost):3010$/.test(host) || req.headers.origin !== `http://${host}` || req.headers["x-canvas-local"] !== "1" || req.headers["sec-fetch-site"] === "cross-site") { res.writeHead(403); res.end(); return; }
+            if (req.method !== "POST" || !/^(127\.0\.0\.1|localhost):\d+$/.test(host) || req.headers.origin !== `http://${host}` || req.headers["x-canvas-local"] !== "1" || req.headers["sec-fetch-site"] === "cross-site") { res.writeHead(403); res.end(); return; }
             let dir = "", child: ReturnType<typeof spawn> | undefined;
             const cancel = () => { if (!res.writableEnded && child?.pid) spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }); };
             res.on("close", cancel);

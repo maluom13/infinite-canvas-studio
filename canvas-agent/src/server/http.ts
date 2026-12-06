@@ -105,7 +105,6 @@ export function startHttpServer() {
     };
     const app = express();
     app.disable("x-powered-by");
-    app.use(express.json({ limit: "30mb" }));
     app.use((req, res, next) => {
         if (!logger.enabled) return next();
         const startedAt = Date.now();
@@ -132,6 +131,8 @@ export function startHttpServer() {
         if (validToken(req, requestUrl(req, config), config.token)) return next();
         res.status(401).json({ ok: false, error: "invalid token" });
     });
+    // 先校验 token 再解析请求体：未授权的请求不必把最多 30mb 的包体先读一遍。
+    app.use(express.json({ limit: "30mb" }));
     app.get("/events", (req, res) => {
         session.openEvents(requestUrl(req, config), res, ensureSiteWorkspace(config).activeThreadId || "");
     });

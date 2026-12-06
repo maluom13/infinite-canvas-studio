@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { pipeline } from "node:stream/promises";
 import { mkdir, readFile, rm, stat, writeFile, rename } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
@@ -147,7 +148,8 @@ function runSau(args: string[], timeoutMs: number) {
             try { child.kill(); } catch { /* ignore */ }
             finish(-1);
         }, timeoutMs);
-        const collect = (chunk: Buffer) => { output = (output + chunk.toString("utf8")).slice(-20000); };
+        const decoder = new StringDecoder("utf8");
+        const collect = (chunk: Buffer) => { output = (output + decoder.write(chunk)).slice(-20000); };
         child.stdout?.on("data", collect);
         child.stderr?.on("data", collect);
         child.once("error", (error) => { output += `\n${error.message}`; finish(-1); });
@@ -278,7 +280,7 @@ export function publicationAccountBridge(): Plugin {
                 if (!loginRoute && !logRoute && !simpleRoute) return next();
                 const host = req.headers.host || "";
                 const json = (code: number, value: unknown) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(value)); };
-                if (!/^(localhost|127\.0\.0\.1):3010$/.test(host) || req.headers["sec-fetch-site"] === "cross-site" || (req.headers.origin && req.headers.origin !== `http://${host}`) || (req.method !== "GET" && (req.headers.origin !== `http://${host}` || req.headers["x-canvas-local"] !== "1"))) return json(403, { error: "仅允许本机画布访问" });
+                if (!/^(localhost|127\.0\.0\.1):\d+$/.test(host) || req.headers["sec-fetch-site"] === "cross-site" || (req.headers.origin && req.headers.origin !== `http://${host}`) || (req.method !== "GET" && (req.headers.origin !== `http://${host}` || req.headers["x-canvas-local"] !== "1"))) return json(403, { error: "仅允许本机画布访问" });
 
                 try {
                     if (simpleRoute?.[1] === "history" && req.method === "GET") {

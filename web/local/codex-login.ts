@@ -15,7 +15,7 @@ export function codexLogin(): Plugin {
         server.middlewares.use(async (req, res, next) => {
             if (!req.url?.startsWith("/local-codex/")) return next();
             const host = req.headers.host || "";
-            if (!/^(127\.0\.0\.1|localhost):3010$/.test(host) || req.headers["x-canvas-local"] !== "1" || (req.headers.origin && req.headers.origin !== `http://${host}`) || req.headers["sec-fetch-site"] === "cross-site" || (req.method === "POST" && req.headers.origin !== `http://${host}`)) { res.writeHead(403); res.end(); return; }
+            if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || req.headers["x-canvas-local"] !== "1" || (req.headers.origin && req.headers.origin !== `http://${host}`) || req.headers["sec-fetch-site"] === "cross-site" || (req.method === "POST" && req.headers.origin !== `http://${host}`)) { res.writeHead(403); res.end(); return; }
             res.setHeader("Content-Type", "application/json; charset=utf-8");
             res.setHeader("Cache-Control", "no-store");
             if (req.url === "/local-codex/status" && req.method === "GET") {

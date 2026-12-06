@@ -12,7 +12,7 @@ export function publicationCopyBridge(): Plugin {
             if (req.url !== "/local-publication/copy") return next();
             const host = req.headers.host || "";
             const json = (status: number, data: unknown) => { if (!res.destroyed) { res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(data)); } };
-            if (req.method !== "POST" || !/^(localhost|127\.0\.0\.1):3010$/.test(host) || req.headers.origin !== `http://${host}` || req.headers["x-canvas-local"] !== "1") return json(403, { error: "仅允许本机画布访问" });
+            if (req.method !== "POST" || !/^(localhost|127\.0\.0\.1):\d+$/.test(host) || req.headers.origin !== `http://${host}` || req.headers["x-canvas-local"] !== "1") return json(403, { error: "仅允许本机画布访问" });
             try {
                 const chunks: Buffer[] = [];
                 for await (const chunk of req) chunks.push(Buffer.from(chunk));

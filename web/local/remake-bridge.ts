@@ -38,7 +38,7 @@ export function remakeBridge(): Plugin {
             if (!url.pathname.startsWith("/local-remake/")) return next();
             const json = (status: number, body: unknown) => { res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); };
             const host = req.headers.host || "";
-            if (!/^(127\.0\.0\.1|localhost):3010$/.test(host) || req.headers["sec-fetch-site"] === "cross-site" || (req.headers.origin && req.headers.origin !== `http://${host}`) || (req.method !== "GET" && (req.headers.origin !== `http://${host}` || req.headers["x-canvas-local"] !== "1"))) return json(403, { error: "仅允许本机画布访问" });
+            if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host) || req.headers["sec-fetch-site"] === "cross-site" || (req.headers.origin && req.headers.origin !== `http://${host}`) || (req.method !== "GET" && (req.headers.origin !== `http://${host}` || req.headers["x-canvas-local"] !== "1"))) return json(403, { error: "仅允许本机画布访问" });
             try {
                 await ready;
                 if (url.pathname === "/local-remake/jobs" && req.method === "GET") {
