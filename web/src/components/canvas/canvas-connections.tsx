@@ -9,6 +9,7 @@ export function ConnectionPath({
     from,
     to,
     active,
+    animated = true,
     onSelect,
     onContextMenu,
 }: {
@@ -16,6 +17,8 @@ export function ConnectionPath({
     from: CanvasNodeData;
     to: CanvasNodeData;
     active: boolean;
+    /** 连线多的时候关掉流动动画：上百条路径同时跑 CSS 动画 + 发光滤镜是卡顿主因 */
+    animated?: boolean;
     onSelect: () => void;
     onContextMenu?: (event: ReactMouseEvent<SVGPathElement>) => void;
 }) {
@@ -59,7 +62,7 @@ export function ConnectionPath({
             {/* 流动层：一段带光晕的高亮短线沿路径滑过（不是满屏小点），
                 长 72px、间隔 280px，走完一个周期无缝循环 */}
             <path
-                className="canvas-connection-flow"
+                className={animated ? "canvas-connection-flow" : undefined}
                 d={pathD}
                 stroke={theme.node.activeStroke}
                 strokeWidth={active ? 3 : 2.4}
@@ -67,7 +70,7 @@ export function ConnectionPath({
                 strokeLinecap="round"
                 strokeDasharray="72 280"
                 fill="none"
-                style={{ filter: `drop-shadow(0 0 6px ${theme.node.activeStroke}88)`, pointerEvents: "none" }}
+                style={{ filter: animated && active ? `drop-shadow(0 0 6px ${theme.node.activeStroke}88)` : undefined, pointerEvents: "none" }}
             />
         </g>
     );

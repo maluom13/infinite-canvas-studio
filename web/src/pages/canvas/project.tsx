@@ -63,7 +63,7 @@ import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
-import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, focusViewportForNode, getConnectionTargetAnchor, getGroupWrapRect, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
+import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, focusViewportForNode, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
 import {
     audioExtension,
     buildAngleLabel,
@@ -1313,6 +1313,57 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setHistoryState({ canUndo: historyRef.current.past.length > 0, canRedo: historyRef.current.future.length > 0 });
         });
     }, []);
+
+    /** 多选对齐：按整体包围盒改位置；历史快照是自动记的，不用手动 push。 */
+    const alignSelectedNodes = useCallback(
+        (mode: "left" | "right" | "top" | "bottom" | "centerX" | "centerY") => {
+            const selected = nodesRef.current.filter((node) => selectedNodeIds.has(node.id));
+            if (selected.length < 2) return;
+            const bounds = nodeBounds(selected);
+            const next = new Map<string, { x: number; y: number }>();
+            for (const node of selected) {
+                let x = node.position.x;
+                let y = node.position.y;
+                if (mode === "left") x = bounds.left;
+                if (mode === "right") x = bounds.right - node.width;
+                if (mode === "centerX") x = (bounds.left + bounds.right) / 2 - node.width / 2;
+                if (mode === "top") y = bounds.top;
+                if (mode === "bottom") y = bounds.bottom - node.height;
+                if (mode === "centerY") y = (bounds.top + bounds.bottom) / 2 - node.height / 2;
+                next.set(node.id, { x, y });
+            }
+            setNodes((prev) => prev.map((node) => {
+                const position = next.get(node.id);
+                return position ? { ...node, position } : node;
+            }));
+        },
+        [selectedNodeIds, setNodes],
+    );
+
+    /** 等距分布：只动中间那些，首尾两个当锚点。 */
+    const distributeSelectedNodes = useCallback(
+        (axis: "x" | "y") => {
+            const selected = nodesRef.current.filter((node) => selectedNodeIds.has(node.id));
+            if (selected.length < 3) return;
+            const sorted = [...selected].sort((a, b) => (axis === "x" ? a.position.x - b.position.x : a.position.y - b.position.y));
+            const first = sorted[0];
+            const last = sorted[sorted.length - 1];
+            const start = axis === "x" ? first.position.x + first.width / 2 : first.position.y + first.height / 2;
+            const end = axis === "x" ? last.position.x + last.width / 2 : last.position.y + last.height / 2;
+            const step = (end - start) / (sorted.length - 1);
+            const next = new Map<string, { x: number; y: number }>();
+            sorted.forEach((node, index) => {
+                if (index === 0 || index === sorted.length - 1 || !Number.isFinite(step)) return;
+                const center = start + step * index;
+                next.set(node.id, axis === "x" ? { x: center - node.width / 2, y: node.position.y } : { x: node.position.x, y: center - node.height / 2 });
+            });
+            setNodes((prev) => prev.map((node) => {
+                const position = next.get(node.id);
+                return position ? { ...node, position } : node;
+            }));
+        },
+        [selectedNodeIds, setNodes],
+    );
 
     const undoCanvas = useCallback(() => {
         const previous = historyRef.current.past.pop();
@@ -3647,6 +3698,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 from={from}
                                 to={to}
                                 active={selectedConnectionId === connection.id || relatedHighlight.connectionIds.has(connection.id)}
+                                animated={(visibleConnections.length <= 40 && viewport.k >= 0.45) || selectedConnectionId === connection.id}
                                 onSelect={() => {
                                     setSelectedConnectionId(connection.id);
                                     setSelectedNodeIds(new Set());
@@ -3838,6 +3890,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
                 {hasMultipleSelectedNodes && !selectionBox ? (
                     <CanvasSelectionToolbar
+                        onAlign={alignSelectedNodes}
+                        onDistribute={distributeSelectedNodes}
                         nodes={selectedNodes}
                         viewport={viewport}
                         showToolbar={!isNodeDragging && !isNodeResizing}

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Group, Ungroup } from "lucide-react";
+import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, Group, MoveHorizontal, MoveVertical, Ungroup } from "lucide-react";
 import { Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -18,6 +18,8 @@ export function CanvasSelectionToolbar({
     canUngroup,
     onGroup,
     onUngroup,
+    onAlign,
+    onDistribute,
 }: {
     nodes: CanvasNodeData[];
     viewport: ViewportTransform;
@@ -26,6 +28,8 @@ export function CanvasSelectionToolbar({
     canUngroup: boolean;
     onGroup: () => void;
     onUngroup: () => void;
+    onAlign: (mode: "left" | "right" | "top" | "bottom" | "centerX" | "centerY") => void;
+    onDistribute: (axis: "x" | "y") => void;
 }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -36,7 +40,8 @@ export function CanvasSelectionToolbar({
     const top = viewport.y + bounds.top * viewport.k - SELECTION_PAD;
     const width = (bounds.right - bounds.left) * viewport.k + SELECTION_PAD * 2;
     const height = (bounds.bottom - bounds.top) * viewport.k + SELECTION_PAD * 2;
-    const showActions = showToolbar && (canGroup || canUngroup);
+    // 2 个以上就显示对齐工具；打组/解组仍按各自条件出现
+    const showActions = showToolbar;
 
     return (
         <>
@@ -63,6 +68,19 @@ export function CanvasSelectionToolbar({
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                 >
+                    <SelectionIcon title="左对齐" icon={<AlignStartVertical className="size-4" />} onClick={() => onAlign("left")} />
+                    <SelectionIcon title="水平居中" icon={<AlignCenterVertical className="size-4" />} onClick={() => onAlign("centerX")} />
+                    <SelectionIcon title="右对齐" icon={<AlignEndVertical className="size-4" />} onClick={() => onAlign("right")} />
+                    <SelectionIcon title="顶对齐" icon={<AlignStartHorizontal className="size-4" />} onClick={() => onAlign("top")} />
+                    <SelectionIcon title="垂直居中" icon={<AlignCenterHorizontal className="size-4" />} onClick={() => onAlign("centerY")} />
+                    <SelectionIcon title="底对齐" icon={<AlignEndHorizontal className="size-4" />} onClick={() => onAlign("bottom")} />
+                    {nodes.length >= 3 ? (
+                        <>
+                            <SelectionIcon title="水平等距" icon={<MoveHorizontal className="size-4" />} onClick={() => onDistribute("x")} />
+                            <SelectionIcon title="垂直等距" icon={<MoveVertical className="size-4" />} onClick={() => onDistribute("y")} />
+                        </>
+                    ) : null}
+                    <span className="mx-1 h-6 w-px bg-black/10" />
                     {canGroup ? <SelectionAction title={t("canvas.nodeToolbar.groupTitle")} label={t("canvas.nodeToolbar.group")} icon={<Group className="size-4" />} onClick={onGroup} /> : null}
                     {canUngroup ? <SelectionAction title={t("canvas.nodeToolbar.ungroupTitle")} label={t("canvas.nodeToolbar.ungroup")} icon={<Ungroup className="size-4" />} onClick={onUngroup} /> : null}
                 </div>
@@ -79,6 +97,16 @@ function SelectionAction({ title, label, icon, onClick }: { title: string; label
                     {icon}
                     <span>{label}</span>
                 </span>
+            </button>
+        </Tooltip>
+    );
+}
+
+function SelectionIcon({ title, icon, onClick }: { title: string; icon: ReactNode; onClick: () => void }) {
+    return (
+        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500 } }}>
+            <button type="button" className="group relative grid h-12 w-9 place-items-center" onClick={onClick} aria-label={title}>
+                <span className="grid size-9 place-items-center rounded-lg text-[#242529] transition group-hover:bg-[#f0f0f1]">{icon}</span>
             </button>
         </Tooltip>
     );
