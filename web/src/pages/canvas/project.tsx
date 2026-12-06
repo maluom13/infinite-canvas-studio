@@ -284,6 +284,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const renameProject = useCanvasStore((state) => state.renameProject);
     const deleteProjects = useCanvasStore((state) => state.deleteProjects);
     const currentProject = useCanvasStore((state) => state.projects.find((project) => project.id === projectId));
+    // 画布切换器要的轻量列表：只取标题和节点数，别把整棵树塞进顶栏
+    const projectOptions = useCanvasStore((state) => state.projects.map((project) => ({ id: project.id, title: project.title, nodeCount: project.nodes.length })));
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [nodes, setNodes] = useState<CanvasNodeData[]>([]);
     const [connections, setConnections] = useState<CanvasConnection[]>([]);
@@ -2079,8 +2081,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
     );
 
     /**
-     * 视频反推：文本模型只能看图，所以先把视频抽 4 帧拼成一张，再走和图片一样的
-     * 「文本节点（预设）+ 文本配置节点」流程。用户点开配置节点直接生成即可。
+     * 视频反推：直接反推这个视频本身，不往画布上塞关键帧图片。
+     *
+     * 文本模型看不了视频，所以抽 4 帧拼图只在内存里做一次，作为一次带图的问答请求发出去，
+     * 结果直接流式写进一个新的文本节点。画布上只多一个文本节点，不会多出一堆帧图。
      */
     const createVideoReversePromptNodes = useCallback(
         async (node: CanvasNodeData) => {
@@ -2088,70 +2092,58 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 message.warning(t("canvas.projectPage.emptyReverse"));
                 return;
             }
-            const grid = await captureVideoGrid(node.metadata.content).catch(() => null);
-            if (!grid) {
-                message.error("抽帧失败：这个视频可能还在生成，或浏览器不允许读取本地视频画面");
-                return;
-            }
-            const uploaded = await uploadImage(grid.dataUrl).catch(() => null);
-            if (!uploaded) {
-                message.error("关键帧拼图保存失败");
-                return;
-            }
-            const gap = 96;
             const textSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Text];
-            const configSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
-            const imageSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-            const centerY = node.position.y + node.height / 2;
-            const framesNode: CanvasNodeData = {
-                ...createCanvasNode(
-                    CanvasNodeType.Image,
-                    { x: node.position.x + node.width + gap + imageSpec.width / 2, y: centerY },
-                    {
-                        content: uploaded.url,
-                        storageKey: uploaded.storageKey,
-                        naturalWidth: grid.width,
-                        naturalHeight: grid.height,
-                        bytes: uploaded.bytes,
-                        mimeType: uploaded.mimeType,
-                        status: NODE_STATUS_SUCCESS,
-                    },
-                ),
-                title: t("canvas.projectPage.reverseVideoFramesTitle", { count: grid.frameCount }),
-            };
+            const gap = 96;
             const textNode: CanvasNodeData = {
                 ...createCanvasNode(
                     CanvasNodeType.Text,
-                    { x: framesNode.position.x + framesNode.width + gap + textSpec.width / 2, y: centerY },
-                    { content: t("canvas.projectPage.reverseVideoPreset"), prompt: t("canvas.projectPage.reverseVideoPreset"), status: NODE_STATUS_SUCCESS, fontSize: 14 },
+                    { x: node.position.x + node.width + gap + textSpec.width / 2, y: node.position.y + node.height / 2 },
+                    { content: "", prompt: "", status: NODE_STATUS_LOADING, fontSize: 14 },
                 ),
                 title: t("canvas.projectPage.reverseTitle"),
             };
-            const configNode: CanvasNodeData = {
-                ...createCanvasNode(
-                    CanvasNodeType.Config,
-                    { x: textNode.position.x + textNode.width + gap + configSpec.width / 2, y: centerY },
-                    {
-                        generationMode: "text",
-                        model: effectiveConfig.textModel || effectiveConfig.model || defaultConfig.textModel,
-                        count: 1,
-                        composerContent: t("canvas.reverseVideoComposer", { imageId: framesNode.id, textId: textNode.id }),
-                    },
-                ),
-                title: t("canvas.projectPage.reverseConfigTitle"),
-            };
-            setNodes((prev) => [...prev, framesNode, textNode, configNode]);
-            setConnections((prev) => [
-                ...prev,
-                { id: nanoid(), fromNodeId: framesNode.id, toNodeId: configNode.id },
-                { id: nanoid(), fromNodeId: textNode.id, toNodeId: configNode.id },
-            ]);
-            setSelectedNodeIds(new Set([configNode.id]));
+            setNodes((prev) => [...prev, textNode]);
+            setSelectedNodeIds(new Set([textNode.id]));
             setSelectedConnectionId(null);
-            setDialogNodeId(configNode.id);
             setContextMenu(null);
+
+            const writeNode = (patch: Partial<CanvasNodeData["metadata"]>) => {
+                setNodes((prev) => prev.map((item) => (item.id === textNode.id ? { ...item, metadata: { ...item.metadata, ...patch } } : item)));
+            };
+
+            const grid = await captureVideoGrid(node.metadata.content).catch(() => null);
+            if (!grid) {
+                writeNode({ status: NODE_STATUS_ERROR, errorDetails: "抽帧失败：视频可能还没生成完，或浏览器不允许读取本地视频画面", content: "" });
+                return;
+            }
+
+            const generationConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+            let streamed = "";
+            try {
+                await requestImageQuestion(
+                    generationConfig,
+                    [
+                        {
+                            role: "user",
+                            content: [
+                                { type: "text", text: t("canvas.projectPage.reverseVideoPreset") },
+                                { type: "image_url", image_url: { url: grid.dataUrl } },
+                            ],
+                        },
+                    ],
+                    (delta) => {
+                        streamed += delta;
+                        writeNode({ content: streamed, status: NODE_STATUS_LOADING });
+                    },
+                );
+                writeNode({ content: streamed.trim(), status: NODE_STATUS_SUCCESS, errorDetails: undefined });
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : "反推失败";
+                writeNode({ content: streamed, status: NODE_STATUS_ERROR, errorDetails: detail });
+                message.error(detail);
+            }
         },
-        [effectiveConfig.model, effectiveConfig.textModel, message, setConnections, setNodes, setSelectedNodeIds, setSelectedConnectionId, setDialogNodeId, setContextMenu, t],
+        [effectiveConfig, message, setNodes, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, t],
     );
 
     const createImageReversePromptNodes = useCallback(
@@ -3535,6 +3527,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     agentOpen={agentPanelOpen}
                     compactAgentStatus={{ connected: localAgentConnected, enabled: localAgentEnabled, activity: localAgentActivity }}
                     onToggleAgent={toggleAgentPanel}
+                    projects={projectOptions}
+                    activeProjectId={projectId}
+                    onSwitchProject={(id) => navigate(`/canvas/${id}`)}
                 />
 
                 <InfiniteCanvas

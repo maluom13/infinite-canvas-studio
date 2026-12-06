@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, Bot, Download, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
+import { BookOpen, Bot, ChevronDown, Download, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
 import { Button, Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -31,6 +31,9 @@ export function CanvasTopBar({
     agentOpen,
     compactAgentStatus,
     onToggleAgent,
+    projects,
+    activeProjectId,
+    onSwitchProject,
 }: {
     title: string;
     titleDraft: string;
@@ -53,6 +56,10 @@ export function CanvasTopBar({
     agentOpen: boolean;
     compactAgentStatus: { connected: boolean; enabled: boolean; activity: string };
     onToggleAgent: () => void;
+    /** 画布切换：点标题旁的箭头直接换到别的画布，不用先回画布库 */
+    projects: { id: string; title: string; nodeCount: number }[];
+    activeProjectId?: string;
+    onSwitchProject: (id: string) => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const { t } = useTranslation();
@@ -136,6 +143,42 @@ export function CanvasTopBar({
                                 {title}
                             </button>
                         )}
+                            <Dropdown
+                                trigger={["click"]}
+                                placement="bottomLeft"
+                                menu={{
+                                    selectedKeys: activeProjectId ? [activeProjectId] : [],
+                                    items: [
+                                        ...projects.map((project) => ({
+                                            key: project.id,
+                                            label: (
+                                                <span className="flex max-w-[260px] items-center justify-between gap-3">
+                                                    <span className="truncate">{project.title}</span>
+                                                    <span className="shrink-0 text-[11px] opacity-50">{project.nodeCount}</span>
+                                                </span>
+                                            ),
+                                        })),
+                                        { type: "divider" as const },
+                                        { key: "__library", label: t("canvas.library") },
+                                        { key: "__new", label: t("canvas.create") },
+                                    ],
+                                    onClick: ({ key }) => {
+                                        if (key === "__library") { onProjects(); return; }
+                                        if (key === "__new") { onCreateProject(); return; }
+                                        if (key !== activeProjectId) onSwitchProject(key);
+                                    },
+                                }}
+                            >
+                                <button
+                                    type="button"
+                                    className="grid size-7 shrink-0 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
+                                    style={{ color: theme.node.text }}
+                                    aria-label={t("canvas.library")}
+                                    title={t("canvas.library")}
+                                >
+                                    <ChevronDown className="size-4" />
+                                </button>
+                            </Dropdown>
                     </div>
                     <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} />
                 </div>
