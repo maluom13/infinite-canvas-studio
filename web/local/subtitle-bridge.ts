@@ -65,6 +65,23 @@ async function transcribe(wav: string, maxChars: number, script: string) {
     });
 }
 
+/** 按字数折行，尽量在标点处断，避免把词拆到两行 */
+function wrapText(text: string, maxChars: number): string[] {
+    const clean = text.replace(/\s+/g, "");
+    if (clean.length <= maxChars) return [clean];
+    const lines: string[] = [];
+    let rest = clean;
+    while (rest.length > maxChars) {
+        const window = rest.slice(0, maxChars + 2);
+        const cut = Math.max(window.lastIndexOf("，"), window.lastIndexOf("。"), window.lastIndexOf("、"), window.lastIndexOf("？"), window.lastIndexOf("！"));
+        const at = cut > 2 ? cut + 1 : maxChars;
+        lines.push(rest.slice(0, at));
+        rest = rest.slice(at);
+    }
+    if (rest) lines.push(rest);
+    return lines;
+}
+
 const toSeconds = (stamp: string) => {
     const [h, m, rest] = stamp.split(":");
     const seconds = Number(rest.replace(",", "."));
@@ -87,13 +104,13 @@ function parseSrt(text: string): Cue[] {
     return cues;
 }
 
-async function probeHeight(video: string) {
+async function probeSize(video: string) {
     try {
-        const { stdout } = await runFfmpeg(FFPROBE, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height", "-of", "csv=p=0", video]);
-        const value = Number(String(stdout).trim());
-        return Number.isFinite(value) && value > 0 ? value : 1280;
+        const { stdout } = await runFfmpeg(FFPROBE, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", video]);
+        const [width, height] = String(stdout).trim().split(",").map((item) => Number(item));
+        return { width: Number.isFinite(width) && width > 0 ? width : 720, height: Number.isFinite(height) && height > 0 ? height : 1280 };
     } catch {
-        return 1280;
+        return { width: 720, height: 1280 };
     }
 }
 
@@ -140,8 +157,13 @@ export function subtitleBridge(): Plugin {
                         await copyFile(font.file, path.join(dir, "fonts", "cjk.ttc"));
                         const fontFile = "fonts/cjk.ttc";
 
-                        const height = await probeHeight(input);
-                        const fontSize = Math.max(26, Math.min(76, Math.round(height * 0.042)));
+                        const { width, height } = await probeSize(input);
+                        // 先把每句按 maxChars 折成多行：中文按字宽 ≈ 1em 估算，超出画面就会像之前那样被裁掉
+                        const wrapped = cues.map((cue) => wrapText(cue.text, maxChars));
+                        const longest = Math.max(...wrapped.map((lines) => Math.max(...lines.map((line) => line.length))), 1);
+                        const baseFont = height * 0.036;
+                        const widthFit = (width * 0.88) / longest;
+                        const fontSize = Math.max(22, Math.min(76, Math.round(Math.min(baseFont, widthFit))));
                         const border = Math.max(2, Math.round(fontSize * 0.1));
                         const margin = Math.round(height * marginRatio);
 
@@ -149,7 +171,7 @@ export function subtitleBridge(): Plugin {
                         const filters: string[] = [];
                         for (let index = 0; index < cues.length; index += 1) {
                             const name = `cue-${index}.txt`;
-                            await writeFile(path.join(dir, name), cues[index].text, "utf8");
+                            await writeFile(path.join(dir, name), wrapped[index].join("\n"), "utf8");
                             filters.push(
                                 `drawtext=fontfile=${fontFile}:textfile=${name}:expansion=none:x=(w-text_w)/2:y=h-text_h-${margin}:fontsize=${fontSize}:fontcolor=white:borderw=${border}:bordercolor=black@0.9:enable='between(t,${cues[index].start.toFixed(3)},${cues[index].end.toFixed(3)})'`,
                             );
