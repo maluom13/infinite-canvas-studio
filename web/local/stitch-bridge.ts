@@ -39,17 +39,21 @@ async function hasAudio(file: string) {
 }
 
 /** 把一段归一成 720x1280@24（或保留原比例），统一 aac，方便 concat 直接 copy。 */
-async function normalize(input: string, output: string, vertical: boolean, index: number) {
+type Trim = { start?: number; end?: number };
+
+async function normalize(input: string, output: string, vertical: boolean, trim: Trim = {}) {
+    const cut: string[] = [];
+    if (typeof trim.start === "number" && trim.start > 0) cut.push("-ss", String(trim.start));
+    const duration = typeof trim.end === "number" && typeof trim.start === "number" ? Math.max(0.2, trim.end - trim.start) : typeof trim.end === "number" ? trim.end : null;
+    if (duration) cut.push("-t", String(duration));
     const withAudio = await hasAudio(input);
     const vf = vertical
         ? "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,fps=24"
         : "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps=24";
-    const args = ["-y", "-loglevel", "error", "-i", input];
+    const args = ["-y", "-loglevel", "error", ...cut, "-i", input];
     if (!withAudio) args.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000");
     args.push("-map", "0:v:0", "-map", withAudio ? "0:a:0" : "1:a:0", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-shortest", output);
     await runFfmpeg(FFMPEG, args, { maxBuffer: 1024 * 1024 * 8 });
-    if (!withAudio) return index;
-    return index;
 }
 
 export function stitchBridge(): Plugin {
@@ -75,13 +79,21 @@ export function stitchBridge(): Plugin {
                         if (clips.length > MAX_INPUTS) throw new Error(`一次最多拼 ${MAX_INPUTS} 段`);
 
                         const vertical = field("ratio") === "9:16";
+                        // 时间线里每段的入点/出点（秒），和上传顺序一一对应
+                        let trims: Trim[] = [];
+                        try {
+                            const raw = field("trims");
+                            if (raw) trims = JSON.parse(raw) as Trim[];
+                        } catch {
+                            trims = [];
+                        }
                         const loudness = field("loudness") === "1";
                         const normalized: string[] = [];
                         for (let index = 0; index < clips.length; index += 1) {
                             const source = path.join(dir, `in-${index}${path.extname(clips[index].filename) || ".mp4"}`);
                             await writeFile(source, clips[index].data);
                             const target = path.join(dir, `seg-${String(index).padStart(3, "0")}.mp4`);
-                            await normalize(source, target, vertical, index);
+                            await normalize(source, target, vertical, trims[index] || {});
                             normalized.push(target);
                         }
 

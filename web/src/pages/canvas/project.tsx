@@ -2,6 +2,7 @@ import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistenc
 
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
 import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/shot-consistency-modal";
+import { VideoTimelineEditor, type TimelineClip, type TimelineRatio } from "@/components/canvas/video-timeline-editor";
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
 import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
@@ -377,6 +378,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
     const [consistency, setConsistency] = useState<{ open: boolean; loading: boolean; rows: ConsistencyRow[] }>({ open: false, loading: false, rows: [] });
+    const [timeline, setTimeline] = useState<{ open: boolean; clips: TimelineClip[]; ratio: TimelineRatio; exporting: boolean }>({ open: false, clips: [], ratio: "keep", exporting: false });
     /** 加字幕前的比例选择：默认保持原比例 */
     const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; running: boolean }>({ open: false, node: null, ratio: "keep", running: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
@@ -1490,6 +1492,72 @@ const loadedProjectIdRef = useRef<string | null>(null);
             hide();
         }
     }, [message, selectedNodeIds, setNodes]);
+
+    /** 打开时间线：把选中的视频按从左到右铺成片段，带上封面与时长 */
+    const openTimeline = useCallback(async () => {
+        const videos = nodesRef.current
+            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content)
+            .sort((a, b) => a.position.x - b.position.x);
+        if (videos.length < 2) {
+            message.warning("至少选中两段视频再进时间线");
+            return;
+        }
+        const clips = await Promise.all(
+            videos.map(async (node, index) => {
+                const duration = Math.max(0.5, (node.metadata?.durationMs || 0) / 1000 || 10);
+                const thumb = node.metadata?.posterKey ? await resolveImageUrl(node.metadata.posterKey, "").catch(() => "") : "";
+                return { id: node.id, title: node.title || `片段 ${index + 1}`, url: node.metadata?.content || "", thumb, duration, start: 0, end: duration };
+            }),
+        );
+        setTimeline({ open: true, clips, ratio: "keep", exporting: false });
+    }, [message, selectedNodeIds]);
+
+    /** 时间线导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
+    const exportTimeline = useCallback(
+        async (clips: TimelineClip[], ratio: TimelineRatio) => {
+            if (!clips.length) return;
+            setTimeline((prev) => ({ ...prev, exporting: true }));
+            const hide = message.loading(`正在合成 ${clips.length} 段…（本地 ffmpeg）`, 0);
+            try {
+                const form = new FormData();
+                form.append("ratio", ratio === "keep" ? "" : ratio);
+                form.append("loudness", "1");
+                form.append("trims", JSON.stringify(clips.map((clip) => ({ start: +clip.start.toFixed(2), end: +clip.end.toFixed(2) }))));
+                for (let index = 0; index < clips.length; index += 1) {
+                    const response = await fetch(clips[index].url);
+                    if (!response.ok) throw new Error(`第 ${index + 1} 段读不出来（可能已被清理）`);
+                    const blob = await response.blob();
+                    form.append("clip", new File([blob], `clip-${index}.mp4`, { type: blob.type || "video/mp4" }));
+                }
+                const result = await fetch("/local-stitch", { method: "POST", body: form });
+                if (!result.ok) {
+                    const detail = await result.json().catch(() => ({ error: "" }));
+                    throw new Error(detail.error || `合成失败（HTTP ${result.status}）`);
+                }
+                const output = await result.blob();
+                const storageKey = `video:${nanoid()}`;
+                await setMediaBlob(storageKey, output);
+                const cover = await captureVideoCover(output).catch(() => null);
+                const coverFile = cover ? await uploadImage(cover).catch(() => null) : null;
+                const last = clips[clips.length - 1];
+                const anchorNode = nodesRef.current.find((node) => node.id === last.id) || nodesRef.current[0];
+                const created = createCanvasNode(
+                    CanvasNodeType.Video,
+                    { x: (anchorNode?.position.x || 0) + 260, y: (anchorNode?.position.y || 0) + (anchorNode?.height || 400) + 140 },
+                    { ...videoMetadata({ url: URL.createObjectURL(output), storageKey, bytes: output.size, mimeType: "video/mp4", width: Number(result.headers.get("X-Video-Width")) || 720, height: Number(result.headers.get("X-Video-Height")) || 1280 }), posterKey: coverFile?.storageKey },
+                );
+                setNodes((prev) => [...prev, fitVideoNode({ ...created, title: `成片 · ${clips.length} 段` })]);
+                setTimeline({ open: false, clips: [], ratio: "keep", exporting: false });
+                message.success("成片已生成");
+            } catch (error) {
+                setTimeline((prev) => ({ ...prev, exporting: false }));
+                message.error(error instanceof Error ? error.message : "合成失败");
+            } finally {
+                hide();
+            }
+        },
+        [fitVideoNode, message, setNodes],
+    );
 
     /** 本地给视频加字幕：离线识别 → SRT → ffmpeg 烧进画面 → 生成「字幕版」节点连在右侧。 */
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
@@ -4124,6 +4192,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         onDistribute={distributeSelectedNodes}
                         canStitch={selectedNodes.filter((node) => node.type === CanvasNodeType.Video).length >= 2}
                         onStitch={stitchSelectedVideos}
+                        onTimeline={openTimeline}
                         canCheckConsistency={selectedNodes.filter((node) => node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video).length >= 2}
                         onCheckConsistency={checkShotConsistency}
                         nodes={selectedNodes}
@@ -4136,6 +4205,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     />
                 ) : null}
 
+                <VideoTimelineEditor
+                    open={timeline.open}
+                    clips={timeline.clips}
+                    ratio={timeline.ratio}
+                    exporting={timeline.exporting}
+                    onRatioChange={(value) => setTimeline((prev) => ({ ...prev, ratio: value }))}
+                    onClose={() => setTimeline((prev) => ({ ...prev, open: false }))}
+                    onExport={exportTimeline}
+                />
                 <ShotConsistencyModal open={consistency.open} loading={consistency.loading} rows={consistency.rows} onClose={() => setConsistency((prev) => ({ ...prev, open: false }))} />
 
                 <Modal
