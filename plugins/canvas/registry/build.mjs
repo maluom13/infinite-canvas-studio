@@ -26,6 +26,9 @@ const OFFICIAL = [
     { id: "image-crop", dir: "image-crop", name: "裁剪节点", description: "对上游图片框选裁剪并导出 PNG", icon: "✂️" },
     { id: "audio-wave", dir: "audio-wave", name: "音频波形节点", description: "可视化上游音频波形,可试听并导出波形图", icon: "🎵" },
     { id: "background-removal", dir: "background-removal", name: "去背景节点", description: "按颜色键/边缘泛洪去除纯色背景,输出透明 PNG", icon: "🪄" },
+    { id: "text-card", dir: "text-card", name: "文字排版卡节点", description: "把文字排成可导出的标题/台词卡", icon: "🔤" },
+    { id: "nine-grid", dir: "nine-grid", name: "九宫格切图节点", description: "把一张图切成 N×M 网格并各自输出", icon: "🔲" },
+    { id: "palette", dir: "palette", name: "色板提取节点", description: "从图片提取主色调色板", icon: "🎨" },
 ];
 
 // 读取插件 package.json 的 version 作为清单版本的唯一来源
