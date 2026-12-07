@@ -4,8 +4,8 @@ import type { ShotComparison } from "@/lib/canvas/shot-consistency";
 
 export type ConsistencyRow = {
     id: string;
-    left: { title: string; thumb?: string };
-    right: { title: string; thumb?: string };
+    left: { id: string; title: string; thumb?: string };
+    right: { id: string; title: string; thumb?: string };
     comparison?: ShotComparison;
 };
 
@@ -15,7 +15,21 @@ const VERDICT_STYLE: Record<ShotComparison["verdict"], { text: string; color: st
     diff: { text: "差异大", color: "#b91c1c", bg: "rgba(239,68,68,.12)" },
 };
 
-export function ShotConsistencyModal({ open, loading, rows, onClose }: { open: boolean; loading: boolean; rows: ConsistencyRow[]; onClose: () => void }) {
+export function ShotConsistencyModal({
+    open,
+    loading,
+    rows,
+    onClose,
+    onFocus,
+    onRedo,
+}: {
+    open: boolean;
+    loading: boolean;
+    rows: ConsistencyRow[];
+    onClose: () => void;
+    onFocus?: (nodeId: string) => void;
+    onRedo?: (nodeId: string) => void;
+}) {
     const flagged = rows.filter((row) => row.comparison && row.comparison.verdict !== "ok").length;
     return (
         <Modal open={open} onCancel={onClose} footer={null} width={720} centered title="跨镜一致性检查" destroyOnHidden>
@@ -31,8 +45,8 @@ export function ShotConsistencyModal({ open, loading, rows, onClose }: { open: b
                         return (
                             <div key={row.id} className="flex items-center gap-3 rounded-xl border border-black/5 p-2 dark:border-white/10">
                                 <div className="flex items-center gap-2">
-                                    <Thumb item={row.left} />
-                                    <Thumb item={row.right} />
+                                    <Thumb item={{ ...row.left, onClick: onFocus ? () => onFocus(row.left.id) : undefined }} />
+                                    <Thumb item={{ ...row.right, onClick: onFocus ? () => onFocus(row.right.id) : undefined }} />
                                 </div>
                                 <div className="min-w-0 flex-1 text-xs">
                                     <div className="truncate font-medium">
@@ -45,9 +59,21 @@ export function ShotConsistencyModal({ open, loading, rows, onClose }: { open: b
                                         </div>
                                     ) : null}
                                 </div>
-                                <span className="rounded-full px-2 py-0.5 text-xs font-medium" style={{ color: style.color, background: style.bg }}>
-                                    {style.text}
-                                </span>
+                                <div className="flex items-center gap-1.5">
+                                    {onRedo && row.comparison && row.comparison.verdict !== "ok" ? (
+                                        <>
+                                            <button type="button" onClick={() => onRedo(row.left.id)} className="rounded-md border border-black/10 px-1.5 py-0.5 text-[11px] text-stone-600 transition hover:bg-black/5 dark:border-white/15 dark:text-stone-300" title="用同样的提示词重做左边这一镜">
+                                                                重做左镜
+                                            </button>
+                                            <button type="button" onClick={() => onRedo(row.right.id)} className="rounded-md border border-black/10 px-1.5 py-0.5 text-[11px] text-stone-600 transition hover:bg-black/5 dark:border-white/15 dark:text-stone-300" title="用同样的提示词重做右边这一镜">
+                                                                重做右镜
+                                            </button>
+                                        </>
+                                    ) : null}
+                                    <span className="rounded-full px-2 py-0.5 text-xs font-medium" style={{ color: style.color, background: style.bg }}>
+                                        {style.text}
+                                    </span>
+                                </div>
                             </div>
                         );
                     })}
@@ -64,10 +90,15 @@ export function ShotConsistencyModal({ open, loading, rows, onClose }: { open: b
     );
 }
 
-function Thumb({ item }: { item: { title: string; thumb?: string } }) {
+function Thumb({ item }: { item: { title: string; thumb?: string; onClick?: () => void } }) {
     return (
-        <div className="grid size-12 shrink-0 place-items-center overflow-hidden rounded-lg bg-stone-100 dark:bg-white/5">
+        <button
+            type="button"
+            onClick={item.onClick}
+            title={item.onClick ? `定位到「${item.title}」` : item.title}
+            className="grid size-12 shrink-0 place-items-center overflow-hidden rounded-lg bg-stone-100 transition hover:ring-2 hover:ring-sky-400 dark:bg-white/5"
+        >
             {item.thumb ? <img src={item.thumb} alt="" className="size-full object-cover" /> : <span className="text-[10px] text-stone-400">无图</span>}
-        </div>
+        </button>
     );
 }

@@ -1853,7 +1853,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             return;
         }
         const titleOf = (node: CanvasNodeData, index: number) => node.title || `镜 ${index + 1}`;
-        setConsistency({ open: true, loading: true, rows: picked.slice(1).map((node, index) => ({ id: node.id, left: { title: titleOf(picked[index], index) }, right: { title: titleOf(node, index + 1) } })) });
+        setConsistency({ open: true, loading: true, rows: picked.slice(1).map((node, index) => ({ id: node.id, left: { id: picked[index].id, title: titleOf(picked[index], index) }, right: { id: node.id, title: titleOf(node, index + 1) } })) });
         const sources: string[] = [];
         const signatures: Array<Awaited<ReturnType<typeof computeShotSignature>> | null> = [];
         for (const node of picked) {
@@ -1865,8 +1865,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
         const rows: ConsistencyRow[] = picked.slice(1).map((node, index) => ({
             id: `${picked[index].id}-${node.id}`,
-            left: { title: titleOf(picked[index], index), thumb: sources[index] },
-            right: { title: titleOf(node, index + 1), thumb: sources[index + 1] },
+            left: { id: picked[index].id, title: titleOf(picked[index], index), thumb: sources[index] },
+            right: { id: node.id, title: titleOf(node, index + 1), thumb: sources[index + 1] },
             comparison: signatures[index] && signatures[index + 1] ? compareShots(signatures[index]!, signatures[index + 1]!) : undefined,
         }));
         setConsistency({ open: true, loading: false, rows });
@@ -4443,7 +4443,23 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onClose={() => setTimeline((prev) => ({ ...prev, open: false }))}
                     onExport={exportTimeline}
                 />
-                <ShotConsistencyModal open={consistency.open} loading={consistency.loading} rows={consistency.rows} onClose={() => setConsistency((prev) => ({ ...prev, open: false }))} />
+                <ShotConsistencyModal
+                    open={consistency.open}
+                    loading={consistency.loading}
+                    rows={consistency.rows}
+                    onClose={() => setConsistency((prev) => ({ ...prev, open: false }))}
+                    onFocus={(nodeId) => {
+                        const target = nodesRef.current.find((node) => node.id === nodeId);
+                        if (!target) return;
+                        focusNode(nodeId);
+                    }}
+                    onRedo={(nodeId) => {
+                        const target = nodesRef.current.find((node) => node.id === nodeId);
+                        if (!target) return;
+                        setConsistency((prev) => ({ ...prev, open: false }));
+                        void handleRetryNode(target);
+                    }}
+                />
 
                 <Modal
                     open={subtitleDialog.open}
