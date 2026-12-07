@@ -40,21 +40,21 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
     return scope.SpeechRecognition || scope.webkitSpeechRecognition || null;
 }
 
-function speechErrorMessage(code?: string) {
+function speechErrorMessage(code: string | undefined, t: (key: string) => string) {
     switch (code) {
         case "aborted":
             return "";
         case "not-allowed":
         case "service-not-allowed":
-            return "麦克风权限被拒绝，或系统禁用了语音识别。请在地址栏允许麦克风后重试。";
+            return t("agent.composer.speech.permission");
         case "audio-capture":
-            return "没有找到麦克风，请检查设备。";
+            return t("agent.composer.speech.noMic");
         case "network":
-            return "浏览器的语音识别服务连不上（Chrome 在国内常被拦），换 Edge 试试，或直接用键盘输入。";
+            return t("agent.composer.speech.network");
         case "no-speech":
-            return "没有听到声音，请靠近麦克风重试。";
+            return t("agent.composer.speech.noSpeech");
         default:
-            return "语音识别失败，请重试；也可以换 Edge 试试。";
+            return t("agent.composer.speech.failed");
     }
 }
 
@@ -164,7 +164,7 @@ export function AgentChatComposer({
         };
         recognition.onerror = (event) => {
             speechFailedRef.current = true;
-            const message = speechErrorMessage(event?.error);
+            const message = speechErrorMessage(event?.error, t);
             if (message) setVoiceError(message);
         };
         recognition.onend = () => {
@@ -172,7 +172,7 @@ export function AgentChatComposer({
             setRecording(false);
             setTranscribing(false);
             if (appendTranscript(finalText)) return;
-            if (!speechFailedRef.current) setVoiceError("没有识别到文字，请重试。");
+            if (!speechFailedRef.current) setVoiceError(t("agent.composer.speech.noText"));
         };
         try {
             recognition.start();
@@ -181,7 +181,7 @@ export function AgentChatComposer({
             setVoiceError("");
         } catch {
             speechRef.current = null;
-            setVoiceError("语音识别启动失败，请重试。");
+            setVoiceError(t("agent.composer.speech.startFailed"));
         }
     };
 
@@ -198,18 +198,18 @@ export function AgentChatComposer({
                 streamRef.current = null;
                 recorderRef.current = null;
                 setRecording(false);
-                if (!chunks.length) { setVoiceError("没有录到声音，请重试。"); return; }
+                if (!chunks.length) { setVoiceError(t("agent.composer.speech.noRecording")); return; }
                 setTranscribing(true);
                 try {
                     const type = chunks[0]?.type || "audio/webm";
                     const response = await fetch("/local-asr", { method: "POST", headers: { "Content-Type": type, "X-Canvas-Local": "1" }, body: new Blob(chunks, { type }) });
                     const result = await response.json().catch(() => ({}));
-                    if (!response.ok) throw new Error(result.error || "本地语音识别失败");
+                    if (!response.ok) throw new Error(result.error || t("agent.composer.speech.localFailed"));
                     const text = String(result.text || "").trim();
-                    if (!text) throw new Error("没有识别到文字，请靠近麦克风重试。");
+                    if (!text) throw new Error(t("agent.composer.speech.noTextCloser"));
                     appendTranscript(text);
                 } catch (error) {
-                    setVoiceError(error instanceof Error ? error.message : "语音识别失败");
+                    setVoiceError(error instanceof Error ? error.message : t("agent.composer.speech.failed"));
                 } finally {
                     setTranscribing(false);
                 }
@@ -220,7 +220,7 @@ export function AgentChatComposer({
             setVoiceError("");
         } catch {
             streamRef.current = null;
-            setVoiceError("无法使用麦克风，请检查浏览器麦克风权限。");
+            setVoiceError(t("agent.composer.speech.micDenied"));
         }
     };
 
@@ -241,7 +241,7 @@ export function AgentChatComposer({
         }
         const Ctor = getSpeechRecognitionCtor();
         if (!Ctor) {
-            setVoiceError("本地语音模型未安装，浏览器也不支持语音识别。请运行 tools\\setup-asr.ps1，或用 Edge 打开。");
+            setVoiceError(t("agent.composer.speech.noModel"));
             return;
         }
         startBrowserSpeech(Ctor);
@@ -256,7 +256,7 @@ export function AgentChatComposer({
         const ids = new Set(selectionKey.split("|"));
         return snapshot.nodes
             .filter((node) => ids.has(node.id))
-            .map((node) => ({ id: node.id, title: selectionNodeTitle(node) }));
+            .map((node) => ({ id: node.id, title: selectionNodeTitle(node, t("agent.composer.nodeFallback")) }));
     }, [selectionKey]);
     const config = useConfigStore((state) => state.config);
     const updateConfig = useConfigStore((state) => state.updateConfig);
@@ -265,9 +265,9 @@ export function AgentChatComposer({
     return (
         <div className="px-2 pb-2 pt-2" onWheelCapture={(event) => event.stopPropagation()}>
             <div className="mb-2 space-y-1.5 px-1" style={{ color: theme.node.text }}>
-                <div className="flex items-center gap-2"><span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>Agent 视频</span><ModelPicker config={config} value={config.videoModel} capability="video" fullWidth onChange={(value) => updateConfig("videoModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
-                <div className="flex items-center gap-2"><span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>Agent 图片</span><ModelPicker config={config} value={config.imageModel} capability="image" fullWidth onChange={(value) => updateConfig("imageModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
-                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>Agent 生成图片和视频时使用这里的默认模型；选择同时更新画布的默认模型。Codex 对话模型在输入框下方选择。</p>
+                <div className="flex items-center gap-2"><span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.agentVideo")}</span><ModelPicker config={config} value={config.videoModel} capability="video" fullWidth onChange={(value) => updateConfig("videoModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
+                <div className="flex items-center gap-2"><span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.agentImage")}</span><ModelPicker config={config} value={config.imageModel} capability="image" fullWidth onChange={(value) => updateConfig("imageModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
+                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>{t("agent.composer.agentMediaNote")}</p>
             </div>
             <div className="rounded-[24px] border px-3 pb-3 pt-3 shadow-lg" style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke }}>
                 {selectionNodes.length ? (
@@ -332,7 +332,7 @@ export function AgentChatComposer({
                         {left}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                        <Tooltip title={recording ? "停止录音并转文字" : transcribing ? "正在识别语音" : "语音转文字"}><Button type="text" shape="circle" disabled={disabled || sending || transcribing} loading={transcribing} danger={recording} icon={recording ? <Square className="size-4" /> : <Mic className="size-4" />} onClick={() => void toggleVoice()} aria-label={recording ? "停止录音并转文字" : "语音转文字"} /></Tooltip>
+                        <Tooltip title={recording ? t("agent.composer.voiceRecording") : transcribing ? t("agent.composer.voiceTranscribing") : t("agent.composer.voice")}><Button type="text" shape="circle" disabled={disabled || sending || transcribing} loading={transcribing} danger={recording} icon={recording ? <Square className="size-4" /> : <Mic className="size-4" />} onClick={() => void toggleVoice()} aria-label={recording ? t("agent.composer.voiceRecording") : t("agent.composer.voice")} /></Tooltip>
                         {sending && onStop ? (
                             <Tooltip title={t("agent.composer.stop")} placement="top"><Button danger shape="circle" className="!h-10 !w-10 !min-w-10" icon={<Square className="size-4" />} onClick={() => void onStop()} aria-label={t("agent.composer.stop")} /></Tooltip>
                         ) : (
@@ -477,10 +477,10 @@ function ConfirmationOption({ icon, title, description, selected }: { icon: Reac
 }
 
 /** 选区节点在「会带上…」一栏里的显示名：标题优先，其次内容片段，最后退回类型名。 */
-function selectionNodeTitle(node: { type?: string; title?: string; metadata?: Record<string, unknown> }) {
+function selectionNodeTitle(node: { type?: string; title?: string; metadata?: Record<string, unknown> }, fallback: string) {
     const title = String(node.title || "").trim();
     if (title) return title.split("\n")[0].trim().slice(0, 24);
     const content = String(node.metadata?.content || "").trim();
     if (content) return content.split("\n")[0].trim().slice(0, 24);
-    return node.type || "节点";
+    return node.type || fallback;
 }
