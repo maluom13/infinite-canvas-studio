@@ -46,6 +46,20 @@
     --radius-2xl: calc(var(--radius) * 1.8);
     --radius-3xl: calc(var(--radius) * 2.2);
     --radius-4xl: calc(var(--radius) * 2.6);
+    /* 把内置 stone 中性色板整体重定义为「冷灰蓝」（色相 255，饱和度极低），
+       让全站 250+ 处 stone-* 类名一次性变冷调，不必逐个替换。
+       明度梯度对齐原 stone（50 最亮 → 950 最暗），只是去掉暖黄、加一点蓝。 */
+    --color-stone-50: oklch(0.985 0.003 255);
+    --color-stone-100: oklch(0.968 0.005 255);
+    --color-stone-200: oklch(0.928 0.007 255);
+    --color-stone-300: oklch(0.872 0.009 255);
+    --color-stone-400: oklch(0.712 0.012 255);
+    --color-stone-500: oklch(0.573 0.014 257);
+    --color-stone-600: oklch(0.452 0.014 258);
+    --color-stone-700: oklch(0.382 0.013 258);
+    --color-stone-800: oklch(0.288 0.012 260);
+    --color-stone-900: oklch(0.228 0.011 260);
+    --color-stone-950: oklch(0.16 0.01 260);
 }
 
 :root {
