@@ -27,13 +27,18 @@ const SUBTITLE_FFMPEG = (() => {
     const candidates = [process.env.CANVAS_FFMPEG_SUBTITLE, winget, FFMPEG];
     return candidates.find((item) => item && existsSync(item)) || FFMPEG;
 })();
+/** 字幕样式预设：只改"看起来怎么样"，不改分句与时间轴 */
+const SUBTITLE_STYLES: Record<string, { font: "bold" | "regular"; color: string; border: number; box: boolean; size: number; margin: number }> = {
+    outline: { font: "bold", color: "white", border: 0.1, box: false, size: 0.036, margin: 0.07 },
+    bar: { font: "bold", color: "white", border: 0, box: true, size: 0.034, margin: 0.065 },
+    punch: { font: "bold", color: "white", border: 0.12, box: false, size: 0.046, margin: 0.075 },
+    yellow: { font: "bold", color: "#FFE23D", border: 0.1, box: false, size: 0.038, margin: 0.07 },
+    minimal: { font: "regular", color: "white", border: 0.05, box: false, size: 0.03, margin: 0.06 },
+};
+
 /** 中文字体候选：msyhbd（粗）→ msyh（常规）→ simhei */
-const FONT_CANDIDATES = [
-    { file: "C:/Windows/Fonts/msyhbd.ttc" },
-    { file: "C:/Windows/Fonts/msyh.ttc" },
-    { file: "C:/Windows/Fonts/simhei.ttf" },
-    { file: "C:/Windows/Fonts/simsun.ttc" },
-];
+const FONT_BOLD = ["C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf"];
+const FONT_REGULAR = ["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simsun.ttc", "C:/Windows/Fonts/simhei.ttf"];
 
 type Cue = { start: number; end: number; text: string };
 
@@ -194,7 +199,7 @@ export function subtitleBridge(): Plugin {
                         const field = (name: string) => parts.find((part) => part.name === name && !part.filename)?.data.toString("utf8") ?? "";
                         if (!video) throw new Error("没有收到视频文件");
                         const maxChars = Number(field("maxChars")) || 14;
-                        const marginRatio = Number(field("marginRatio")) || 0.07;
+
 
                         const input = path.join(dir, "in.mp4");
                         await writeFile(input, video.data);
@@ -206,11 +211,14 @@ export function subtitleBridge(): Plugin {
                         const cues = parseSrt(srt);
                         if (!cues.length) throw new Error("识别结果里没有可用的句子");
 
+                        // 样式预设
+                        const styleKey = SUBTITLE_STYLES[field("style")] ? field("style") : "outline";
+                        const style = SUBTITLE_STYLES[styleKey];
                         // 字体：复制成相对文件名，drawtext 只认文件，不查系统字体库
-                        const font = FONT_CANDIDATES.find((item) => existsSync(item.file));
-                        if (!font) throw new Error("系统里找不到中文字体（msyh / simhei / simsun）");
+                        const fontPath = (style.font === "bold" ? FONT_BOLD : FONT_REGULAR).find((item) => existsSync(item)) || FONT_BOLD.find((item) => existsSync(item));
+                        if (!fontPath) throw new Error("系统里找不到中文字体（msyh / simhei / simsun）");
                         await mkdir(path.join(dir, "fonts"), { recursive: true });
-                        await copyFile(font.file, path.join(dir, "fonts", "cjk.ttc"));
+                        await copyFile(fontPath, path.join(dir, "fonts", "cjk.ttc"));
                         const fontFile = "fonts/cjk.ttc";
 
                         const source = await probeSize(input);
@@ -226,11 +234,11 @@ export function subtitleBridge(): Plugin {
                         const segments = cues.flatMap((cue) => splitCue(cue, maxChars));
                         const wrapped = segments.map((cue) => wrapText(cue.text, maxChars));
                         const longest = Math.max(...wrapped.map((lines) => Math.max(...lines.map((line) => line.length))), 1);
-                        const baseFont = height * 0.036;
+                        const baseFont = height * style.size;
                         const widthFit = (width * 0.84) / (longest * 1.12); // 中文字宽约为字号 1.1 倍，留边
-                        const fontSize = Math.max(22, Math.min(76, Math.round(Math.min(baseFont, widthFit))));
-                        const border = Math.max(2, Math.round(fontSize * 0.1));
-                        const margin = Math.round(height * marginRatio);
+                        const fontSize = Math.max(20, Math.min(84, Math.round(Math.min(baseFont, widthFit))));
+                        const border = style.box ? 0 : Math.max(1, Math.round(fontSize * style.border));
+                        const margin = Math.round(height * style.margin);
 
                         // 每句、每行各一个 drawtext：文本文件里**不能带换行**，
                         // 这个 ffmpeg 版本会把 \n 也当字形画成一个空方块。
@@ -239,13 +247,19 @@ export function subtitleBridge(): Plugin {
                         const filters: string[] = [];
                         for (let index = 0; index < segments.length; index += 1) {
                             const lines = wrapped[index];
+                            if (style.box) {
+                                // 底部半透明底条：整条通栏，文字压在条上
+                                const barHeight = lines.length * lineHeight + Math.round(fontSize * 0.7);
+                                const barY = Math.max(0, height - margin - lines.length * lineHeight - Math.round(fontSize * 0.35));
+                                filters.push(`drawbox=x=0:y=${barY}:w=iw:h=${barHeight}:color=black@0.45:t=fill:enable='between(t,${segments[index].start.toFixed(3)},${segments[index].end.toFixed(3)})'`);
+                            }
                             for (let line = 0; line < lines.length; line += 1) {
                                 const name = `cue-${index}-${line}.txt`;
                                 await writeFile(path.join(dir, name), lines[line], "utf8");
                                 const fromBottom = lines.length - line; // 1 = 最下面一行
                                 const y = `h-text_h-${margin + (fromBottom - 1) * lineHeight}`;
                                 filters.push(
-                                    `drawtext=fontfile=${fontFile}:textfile=${name}:expansion=none:x=(w-text_w)/2:y=${y}:fontsize=${fontSize}:fontcolor=white:borderw=${border}:bordercolor=black@0.9:enable='between(t,${segments[index].start.toFixed(3)},${segments[index].end.toFixed(3)})'`,
+                                    `drawtext=fontfile=${fontFile}:textfile=${name}:expansion=none:x=(w-text_w)/2:y=${y}:fontsize=${fontSize}:fontcolor=${style.color}${border ? `:borderw=${border}:bordercolor=black@0.9` : ""}:enable='between(t,${segments[index].start.toFixed(3)},${segments[index].end.toFixed(3)})'`,
                                 );
                             }
                         }
@@ -261,6 +275,7 @@ export function subtitleBridge(): Plugin {
                         res.setHeader("Content-Type", "video/mp4");
                         res.setHeader("Content-Length", String(data.byteLength));
                         res.setHeader("X-Subtitle-Lines", String(segments.length));
+                        res.setHeader("X-Subtitle-Style", styleKey);
                         res.setHeader("X-Video-Width", String(width));
                         res.setHeader("X-Video-Height", String(height));
                         res.setHeader("Access-Control-Expose-Headers", "X-Subtitle-Lines, X-Video-Width, X-Video-Height");

@@ -53,7 +53,7 @@ export function VideoTimelineEditor({
     musicOptions?: Array<{ id: string; title: string; url: string }>;
     onRatioChange: (value: TimelineRatio) => void;
     onClose: () => void;
-    onExport: (clips: TimelineClip[], ratio: TimelineRatio, transition: number, music?: TimelineMusic | null) => void;
+    onExport: (clips: TimelineClip[], ratio: TimelineRatio, transition: number, style: string, music?: TimelineMusic | null) => void;
 }) {
     const [items, setItems] = useState<TimelineClip[]>(clips);
     const [active, setActive] = useState(0);
@@ -62,6 +62,7 @@ export function VideoTimelineEditor({
     const [pendingFrom, setPendingFrom] = useState<number | null>(null);
     const [globalTime, setGlobalTime] = useState(0);
     const [transition, setTransition] = useState(0.3);
+    const [transitionStyle, setTransitionStyle] = useState("fade");
     const [musicId, setMusicId] = useState("none");
     const [musicFile, setMusicFile] = useState<File | null>(null);
     const [musicLoop, setMusicLoop] = useState(true);
@@ -380,7 +381,26 @@ export function VideoTimelineEditor({
                     <span className="flex items-center gap-2">
                         转场
                         <Switch size="small" checked={transition > 0} onChange={(checked) => setTransition(checked ? 0.3 : 0)} />
-                        <span className="tabular-nums">{transition ? "0.3s 淡化" : "无"}</span>
+                        <Select
+                            size="small"
+                            value={transitionStyle}
+                            disabled={!transition}
+                            style={{ width: 108 }}
+                            onChange={setTransitionStyle}
+                            options={[
+                                { value: "fade", label: "淡化" },
+                                { value: "fadeblack", label: "黑场过渡" },
+                                { value: "fadewhite", label: "闪白" },
+                                { value: "slideleft", label: "左滑" },
+                                { value: "slideup", label: "上推" },
+                                { value: "circleopen", label: "圆形展开" },
+                                { value: "dissolve", label: "溶解" },
+                                { value: "wipeleft", label: "擦除" },
+                                { value: "pixelize", label: "像素化" },
+                                { value: "smoothleft", label: "平滑左移" },
+                            ]}
+                        />
+                        <span className="tabular-nums">{transition ? "0.3s" : "无"}</span>
                     </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -399,7 +419,7 @@ export function VideoTimelineEditor({
                                   : picked
                                     ? { url: picked.url, name: picked.title, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100, duck, duckDepth }
                                     : null;
-                            onExport(items.filter((clip) => clip.end - clip.start > 0.15), ratio, transition, music);
+                            onExport(items.filter((clip) => clip.end - clip.start > 0.15), ratio, transition, transitionStyle, music);
                         }}
                         className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-white transition disabled:opacity-50"
                     >

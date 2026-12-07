@@ -112,6 +112,10 @@ export function stitchBridge(): Plugin {
                         await writeFile(listFile, normalized.map((file) => `file '${file.replace(/\\/g, "/")}'`).join("\n"), "utf8");
                         const joined = path.join(dir, "joined.mp4");
                         const fadeSeconds = Math.max(0, Math.min(1.2, Number(field("transition")) || 0));
+                        // 转场款式：ffmpeg xfade 自带的过渡名
+                        const allowed = new Set(["fade", "fadeblack", "fadewhite", "wipeleft", "wiperight", "slideleft", "slideright", "slideup", "circleopen", "dissolve", "smoothleft", "smoothright", "pixelize"]);
+                        const requested = field("transitionStyle") || "fade";
+                        const transitionStyle = allowed.has(requested) ? requested : "fade";
                         const durations = fadeSeconds ? await Promise.all(normalized.map((file) => probeDuration(file))) : [];
                         const canFade = fadeSeconds > 0 && normalized.length > 1 && durations.every((item) => item > fadeSeconds * 2);
 
@@ -125,7 +129,7 @@ export function stitchBridge(): Plugin {
                             for (let index = 1; index < normalized.length; index += 1) {
                                 const nextVideo = `v${index}`;
                                 const nextAudio = `a${index}`;
-                                parts.push(`[${videoLabel}][${index}:v]xfade=transition=fade:duration=${fadeSeconds.toFixed(2)}:offset=${offset.toFixed(3)}[${nextVideo}]`);
+                                parts.push(`[${videoLabel}][${index}:v]xfade=transition=${transitionStyle}:duration=${fadeSeconds.toFixed(2)}:offset=${offset.toFixed(3)}[${nextVideo}]`);
                                 parts.push(`[${audioLabel}][${index}:a]acrossfade=d=${fadeSeconds.toFixed(2)}:c1=tri:c2=tri[${nextAudio}]`);
                                 videoLabel = nextVideo;
                                 audioLabel = nextAudio;

@@ -1,6 +1,7 @@
 import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistency";
 
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
+type SubtitleStyleKey = "outline" | "bar" | "punch" | "yellow" | "minimal";
 import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/shot-consistency-modal";
 import { VideoTimelineEditor, type TimelineClip, type TimelineMusic, type TimelineRatio } from "@/components/canvas/video-timeline-editor";
 import { PublicationDialog } from "./publication-dialog";
@@ -380,7 +381,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [consistency, setConsistency] = useState<{ open: boolean; loading: boolean; rows: ConsistencyRow[] }>({ open: false, loading: false, rows: [] });
     const [timeline, setTimeline] = useState<{ open: boolean; clips: TimelineClip[]; ratio: TimelineRatio; exporting: boolean; musicOptions: Array<{ id: string; title: string; url: string }> }>({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
     /** 加字幕前的比例选择：默认保持原比例 */
-    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; running: boolean }>({ open: false, node: null, ratio: "keep", running: false });
+    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean }>({ open: false, node: null, ratio: "keep", style: "outline", running: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [isNodeResizing, setIsNodeResizing] = useState(false);
@@ -1518,7 +1519,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     /** 时间线导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
     const exportTimeline = useCallback(
-        async (clips: TimelineClip[], ratio: TimelineRatio, transition: number, music?: TimelineMusic | null) => {
+        async (clips: TimelineClip[], ratio: TimelineRatio, transition: number, style: string, music?: TimelineMusic | null) => {
             if (!clips.length) return;
             setTimeline((prev) => ({ ...prev, exporting: true }));
             const hide = message.loading(`正在合成 ${clips.length} 段…（本地 ffmpeg）`, 0);
@@ -1527,7 +1528,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 form.append("ratio", ratio === "keep" ? "" : ratio);
                 form.append("loudness", "1");
                 form.append("trims", JSON.stringify(clips.map((clip) => ({ start: +clip.start.toFixed(2), end: +clip.end.toFixed(2) }))));
-                if (transition > 0) form.append("transition", transition.toFixed(2));
+                if (transition > 0) {
+                    form.append("transition", transition.toFixed(2));
+                    form.append("transitionStyle", style);
+                }
                 if (music) {
                     const musicBlob = music.file || (music.url ? await (await fetch(music.url)).blob() : null);
                     if (musicBlob) {
@@ -1604,11 +1608,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("这个节点还没有视频");
             return;
         }
-        setSubtitleDialog({ open: true, node, ratio: "keep", running: false });
+        setSubtitleDialog({ open: true, node, ratio: "keep", style: "outline", running: false });
     }, [message]);
 
     const addSubtitleToVideo = useCallback(
-        async (node: CanvasNodeData, ratio: SubtitleRatio) => {
+        async (node: CanvasNodeData, ratio: SubtitleRatio, style: SubtitleStyleKey) => {
             const source = node.metadata?.content;
             if (!source) {
                 message.warning("这个节点还没有视频");
@@ -1623,6 +1627,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 form.append("video", new File([blob], "in.mp4", { type: blob.type || "video/mp4" }));
                 form.append("maxChars", "14");
                 form.append("ratio", ratio);
+                form.append("style", style);
                 const result = await fetch("/local-subtitle", { method: "POST", body: form });
                 if (!result.ok) {
                     const detail = await result.json().catch(() => ({ error: "" }));
@@ -4310,7 +4315,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         const target = subtitleDialog.node;
                         if (!target) return;
                         setSubtitleDialog((prev) => ({ ...prev, open: false }));
-                        void addSubtitleToVideo(target, subtitleDialog.ratio);
+                        void addSubtitleToVideo(target, subtitleDialog.ratio, subtitleDialog.style);
                     }}
                 >
                     <p className="mb-3 text-xs text-stone-500">画幅决定字幕落在什么尺寸的画面上：选「保持原比例」就完全不裁剪。</p>
@@ -4319,6 +4324,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <Radio.Button value="9:16">竖屏 9:16</Radio.Button>
                         <Radio.Button value="1:1">方形 1:1</Radio.Button>
                         <Radio.Button value="16:9">横屏 16:9</Radio.Button>
+                    </Radio.Group>
+                    <div className="mt-4 mb-2 text-xs text-stone-500">字幕样式</div>
+                    <Radio.Group value={subtitleDialog.style} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, style: event.target.value as SubtitleStyleKey }))} optionType="button" buttonStyle="solid">
+                        <Radio.Button value="outline">经典描边</Radio.Button>
+                        <Radio.Button value="bar">底条</Radio.Button>
+                        <Radio.Button value="punch">大字</Radio.Button>
+                        <Radio.Button value="yellow">黄字</Radio.Button>
+                        <Radio.Button value="minimal">细字</Radio.Button>
                     </Radio.Group>
                 </Modal>
 
