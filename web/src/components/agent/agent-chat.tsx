@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useSpring, useTransform } from "motion/react";
+import { Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -80,10 +81,12 @@ export function AgentChatTimeline({
             cancelAnimationFrame(frame);
         };
     }, [scrollToBottom, updateScrollState]);
+    const emptyConversation = !messages.length && !sending && !waiting && !showBootstrap;
     return (
         <div className="relative min-h-0 flex-1">
             <div ref={listRef} className="thin-scrollbar h-full select-text overflow-y-auto" onScroll={updateScrollState}>
                 <div ref={contentRef} className="space-y-4 px-4 pt-4">
+                    {emptyConversation ? <AgentChatEmptyState theme={theme} /> : null}
                     {timeline.map((entry) => entry.type === "commands"
                         ? <AgentCommandGroupRow key={entry.id} items={entry.items} theme={theme} />
                         : <AgentChatMessageRow key={entry.item.id} item={entry.item} theme={theme} />)}
@@ -103,6 +106,42 @@ export function AgentChatTimeline({
             {showScrollToBottom ? (
                 <AgentScrollToBottom theme={theme} title={t("agent.chat.latestMessages")} onClick={() => scrollToBottom()} />
             ) : null}
+        </div>
+    );
+}
+
+const EMPTY_EXAMPLES = [
+    "agent.chat.emptyExample1",
+    "agent.chat.emptyExample2",
+    "agent.chat.emptyExample3",
+];
+
+function AgentChatEmptyState({ theme }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+    const { t } = useTranslation();
+    const fill = (text: string) => useAgentStore.setState({ prompt: text });
+    return (
+        <div className="flex flex-col items-center px-2 pb-2 pt-10 text-center" style={{ color: theme.node.text }}>
+            <div className="grid size-12 place-items-center rounded-2xl" style={{ background: theme.toolbar.activeBg, color: theme.toolbar.activeText }}>
+                <Sparkles className="size-6" />
+            </div>
+            <h3 className="mt-3 text-sm font-semibold">{t("agent.chat.emptyTitle")}</h3>
+            <p className="mt-1 max-w-[260px] text-xs leading-5" style={{ color: theme.node.muted }}>{t("agent.chat.emptyDescription")}</p>
+            <div className="mt-4 flex w-full max-w-[300px] flex-col gap-2">
+                {EMPTY_EXAMPLES.map((key) => {
+                    const text = t(key);
+                    return (
+                        <button
+                            key={key}
+                            type="button"
+                            className="rounded-xl border px-3 py-2 text-left text-xs leading-5 transition hover:opacity-90"
+                            style={{ borderColor: theme.node.stroke, background: theme.node.panel, color: theme.node.text }}
+                            onClick={() => fill(text)}
+                        >
+                            {text}
+                        </button>
+                    );
+                })}
+            </div>
         </div>
     );
 }
