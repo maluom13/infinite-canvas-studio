@@ -98,8 +98,19 @@ export function subtitleBridge(): Plugin {
                         await writeFile(path.join(dir, "sub.srt"), srt, "utf8");
 
                         const font = FONT_CANDIDATES.find((item) => existsSync(item.file));
-                        // subtitles 滤镜要的是"转义过的绝对目录"：C\:/Windows/Fonts
-                        const fontDir = font ? path.dirname(font.file).replace(/\\/g, "/").replace(":", "\\:") : "";
+                        // 不用绝对路径：subtitles 滤镜里的盘符冒号要转义，而走 cmd 兜底时反斜杠会被吃掉。
+                        // 直接把字体复制到临时目录，用相对目录 "fonts"，两条调用路径都不会出问题。
+                        let fontDir = "";
+                        if (font) {
+                            await mkdir(path.join(dir, "fonts"), { recursive: true });
+                            const copied = path.join(dir, "fonts", path.basename(font.file));
+                            try {
+                                await copyFile(font.file, copied);
+                                if (existsSync(copied)) fontDir = "fonts";
+                            } catch {
+                                fontDir = "";
+                            }
+                        }
                         const style = `FontName=${font?.family || "Microsoft YaHei"},FontSize=${fontSize},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=${marginV},Bold=1`;
                         const output = path.join(dir, "out.mp4");
                         // cwd 设在临时目录、用相对文件名，绕开 Windows 盘符冒号在 subtitles 滤镜里的转义坑
