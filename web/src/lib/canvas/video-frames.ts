@@ -94,3 +94,41 @@ export async function fetchAsDataUrl(src: string): Promise<string | null> {
         reader.readAsDataURL(blob);
     });
 }
+
+/**
+ * 取视频首帧当封面（成片节点生成后不设 poster 会先显示黑块）。
+ * 用 <video> 解码一帧画到 canvas，转 JPEG；失败返回 null，不阻断主流程。
+ */
+export async function captureVideoCover(blob: Blob): Promise<Blob | null> {
+    const url = URL.createObjectURL(blob);
+    try {
+        const video = document.createElement("video");
+        video.src = url;
+        video.muted = true;
+        video.preload = "auto";
+        await new Promise<void>((resolve, reject) => {
+            video.onloadeddata = () => resolve();
+            video.onerror = () => reject(new Error("视频首帧解码失败"));
+        });
+        if (!video.videoWidth) return null;
+        try {
+            video.currentTime = Math.min(0.15, (video.duration || 1) / 2);
+            await new Promise<void>((resolve) => {
+                const done = () => resolve();
+                video.onseeked = done;
+                setTimeout(done, 600);
+            });
+        } catch {
+            // 不支持 seek 就画第一帧
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
+        return await new Promise<Blob | null>((resolve) => canvas.toBlob((value) => resolve(value), "image/jpeg", 0.82));
+    } catch {
+        return null;
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}

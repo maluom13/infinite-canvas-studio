@@ -33,7 +33,7 @@ import { RemakeFramesModal } from "@/components/canvas/remake-frames-modal";
 import type { RemakeJob } from "../../../local/remake-types";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CHARACTER_REFERENCE_TIPS, buildCharacterLockPrompt } from "@/lib/canvas/character-lock-prompt";
-import { captureVideoGrid, fetchAsDataUrl } from "@/lib/canvas/video-frames";
+import { captureVideoCover, captureVideoGrid, fetchAsDataUrl } from "@/lib/canvas/video-frames";
 import { parseStoryboardMarkdown, shotToPrompt } from "@/lib/canvas/storyboard";
 import { expandCharacterMentions } from "@/lib/canvas/character-mentions";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
@@ -1394,11 +1394,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const output = await result.blob();
             const storageKey = `video:${nanoid()}`;
             await setMediaBlob(storageKey, output);
+            // 顺带抽一帧当封面：成片节点没有 poster 时，播放前是一块黑，看着像没生成成功
+            const cover = await captureVideoCover(output).catch(() => null);
+            const coverFile = cover ? await uploadImage(cover).catch(() => null) : null;
             const last = videos[videos.length - 1];
             const node = createCanvasNode(
                 CanvasNodeType.Video,
                 { x: last.position.x, y: last.position.y + last.height + 120 },
-                videoMetadata({ url: URL.createObjectURL(output), storageKey, width: 720, height: 1280, bytes: output.size, mimeType: "video/mp4" }),
+                { ...videoMetadata({ url: URL.createObjectURL(output), storageKey, width: 720, height: 1280, bytes: output.size, mimeType: "video/mp4" }), posterKey: coverFile?.storageKey },
             );
             setNodes((prev) => [...prev, { ...node, title: `成片 · ${videos.length} 段` }]);
             message.success(`成片已生成：${videos.length} 段拼成一条`);
