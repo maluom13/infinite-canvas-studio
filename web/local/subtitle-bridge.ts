@@ -65,21 +65,23 @@ async function transcribe(wav: string, maxChars: number, script: string) {
     });
 }
 
-/** 按字数折行，尽量在标点处断，避免把词拆到两行 */
+/** 按字数折行：先均分，再尽量落在标点上，避免出现"最后一行只剩一个字" */
 function wrapText(text: string, maxChars: number): string[] {
     const clean = text.replace(/\s+/g, "");
     if (clean.length <= maxChars) return [clean];
-    const lines: string[] = [];
+    const lines = Math.ceil(clean.length / maxChars);
+    const per = Math.ceil(clean.length / lines);
+    const result: string[] = [];
     let rest = clean;
-    while (rest.length > maxChars) {
-        const window = rest.slice(0, maxChars + 2);
-        const cut = Math.max(window.lastIndexOf("，"), window.lastIndexOf("。"), window.lastIndexOf("、"), window.lastIndexOf("？"), window.lastIndexOf("！"));
-        const at = cut > 2 ? cut + 1 : maxChars;
-        lines.push(rest.slice(0, at));
+    while (rest.length > per) {
+        const window = rest.slice(0, per + 2);
+        const cut = Math.max(window.lastIndexOf("，"), window.lastIndexOf("。"), window.lastIndexOf("、"), window.lastIndexOf("？"), window.lastIndexOf("！"), window.lastIndexOf(" "));
+        const at = cut > per - 3 ? cut + 1 : per;
+        result.push(rest.slice(0, at));
         rest = rest.slice(at);
     }
-    if (rest) lines.push(rest);
-    return lines;
+    if (rest) result.push(rest);
+    return result;
 }
 
 const toSeconds = (stamp: string) => {
@@ -162,7 +164,7 @@ export function subtitleBridge(): Plugin {
                         const wrapped = cues.map((cue) => wrapText(cue.text, maxChars));
                         const longest = Math.max(...wrapped.map((lines) => Math.max(...lines.map((line) => line.length))), 1);
                         const baseFont = height * 0.036;
-                        const widthFit = (width * 0.88) / longest;
+                        const widthFit = (width * 0.84) / (longest * 1.12); // 中文字宽约为字号 1.1 倍，留边
                         const fontSize = Math.max(22, Math.min(76, Math.round(Math.min(baseFont, widthFit))));
                         const border = Math.max(2, Math.round(fontSize * 0.1));
                         const margin = Math.round(height * marginRatio);
