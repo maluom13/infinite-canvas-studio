@@ -12,22 +12,12 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { Plugin } from "vite";
 
+import { runFfmpeg } from "./ffmpeg-run";
 import { parseMultipart } from "./multipart-video";
 import { dataPath, FFMPEG, PYTHON } from "./runtime-paths";
 
 const run = promisify(execFile);
 
-/** execFile 失败时把 stderr 带出来，否则只能看到一句 "Command failed"。 */
-async function runWithDetail(file: string, args: string[], options: Record<string, unknown> = {}) {
-    try {
-        return await run(file, args, options);
-    } catch (error) {
-        const err = error as { stderr?: string; stdout?: string; code?: number | string; signal?: string; message?: string };
-        const detail = [err.stderr, err.stdout].map((item) => (item || "").trim()).filter(Boolean).join(" | ");
-        const plain = (err.stderr || "").trim() ? `${detail}（退出码 ${err.code ?? "?"}）` : `无输出，退出码 ${err.code ?? "?"}，信号 ${err.signal || "-"}，命令：${err.message || ""}`;
-        throw new Error(plain);
-    }
-}
 const MODEL = () => dataPath("asr", "vosk-model-small-cn-0.22");
 /** 优先用系统里带 libass 的完整版 ffmpeg；video-tools 里那个 essentials 版偶尔在服务里起不来。 */
 const SUBTITLE_FFMPEG = (() => {
@@ -101,23 +91,19 @@ export function subtitleBridge(): Plugin {
                         await writeFile(input, video.data);
                         if (video.data.byteLength < 1024) throw new Error(`收到的视频只有 ${video.data.byteLength} 字节，上传可能失败`);
                         const wav = path.join(dir, "audio.wav");
-                        await runWithDetail(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav], { maxBuffer: 1024 * 1024 * 8 });
+                        await runFfmpeg(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav], { maxBuffer: 1024 * 1024 * 8 });
 
                         const srt = await transcribe(wav, maxChars, script);
                         if (!srt.trim()) throw new Error("没有识别到说话内容（可能是纯音乐或无人声）");
                         await writeFile(path.join(dir, "sub.srt"), srt, "utf8");
 
                         const font = FONT_CANDIDATES.find((item) => existsSync(item.file));
-                        let fontDir = "";
-                        if (font) {
-                            fontDir = "fonts";
-                            await mkdir(path.join(dir, fontDir), { recursive: true });
-                            try { await copyFile(font.file, path.join(dir, fontDir, path.basename(font.file))); } catch { fontDir = ""; }
-                        }
+                        // subtitles 滤镜要的是"转义过的绝对目录"：C\:/Windows/Fonts
+                        const fontDir = font ? path.dirname(font.file).replace(/\\/g, "/").replace(":", "\\:") : "";
                         const style = `FontName=${font?.family || "Microsoft YaHei"},FontSize=${fontSize},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=${marginV},Bold=1`;
                         const output = path.join(dir, "out.mp4");
                         // cwd 设在临时目录、用相对文件名，绕开 Windows 盘符冒号在 subtitles 滤镜里的转义坑
-                        await runWithDetail(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", "in.mp4", "-vf", (fontDir ? `subtitles=sub.srt:fontsdir=${fontDir}:force_style='${style}'` : `subtitles=sub.srt:force_style='${style}'`), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"], { cwd: dir, maxBuffer: 1024 * 1024 * 8 });
+                        await runFfmpeg(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", "in.mp4", "-vf", (fontDir ? `subtitles=sub.srt:fontsdir=${fontDir}:force_style='${style}'` : `subtitles=sub.srt:force_style='${style}'`), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"], { cwd: dir, maxBuffer: 1024 * 1024 * 8 });
 
                         const data = await readFile(output);
                         res.statusCode = 200;

@@ -1,3 +1,5 @@
+import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistency";
+import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/shot-consistency-modal";
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
 import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
@@ -372,6 +374,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [titleEditing, setTitleEditing] = useState(false);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
+    const [consistency, setConsistency] = useState<{ open: boolean; loading: boolean; rows: ConsistencyRow[] }>({ open: false, loading: false, rows: [] });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [isNodeResizing, setIsNodeResizing] = useState(false);
@@ -1499,6 +1502,35 @@ const loadedProjectIdRef = useRef<string | null>(null);
         },
         [message, setConnections, setNodes],
     );
+
+    /** 跨镜一致性：按从左到右两两比对结构/色调，弹出清单。离线计算，不花额度。 */
+    const checkShotConsistency = useCallback(async () => {
+        const picked = nodesRef.current
+            .filter((node) => selectedNodeIds.has(node.id) && (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video) && node.metadata?.content)
+            .sort((a, b) => a.position.x - b.position.x);
+        if (picked.length < 2) {
+            message.warning("至少选中两张图片或两段视频");
+            return;
+        }
+        const titleOf = (node: CanvasNodeData, index: number) => node.title || `镜 ${index + 1}`;
+        setConsistency({ open: true, loading: true, rows: picked.slice(1).map((node, index) => ({ id: node.id, left: { title: titleOf(picked[index], index) }, right: { title: titleOf(node, index + 1) } })) });
+        const sources: string[] = [];
+        const signatures: Array<Awaited<ReturnType<typeof computeShotSignature>> | null> = [];
+        for (const node of picked) {
+            const url = node.type === CanvasNodeType.Video && node.metadata?.posterKey
+                ? await resolveImageUrl(node.metadata.posterKey, "").catch(() => "")
+                : await resolveImageUrl(node.metadata?.storageKey, node.metadata?.content || "").catch(() => "");
+            sources.push(url || "");
+            signatures.push(url ? await computeShotSignature(url).catch(() => null) : null);
+        }
+        const rows: ConsistencyRow[] = picked.slice(1).map((node, index) => ({
+            id: `${picked[index].id}-${node.id}`,
+            left: { title: titleOf(picked[index], index), thumb: sources[index] },
+            right: { title: titleOf(node, index + 1), thumb: sources[index + 1] },
+            comparison: signatures[index] && signatures[index + 1] ? compareShots(signatures[index]!, signatures[index + 1]!) : undefined,
+        }));
+        setConsistency({ open: true, loading: false, rows });
+    }, [message, selectedNodeIds]);
 
     const undoCanvas = useCallback(() => {
         const previous = historyRef.current.past.pop();
@@ -4030,6 +4062,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         onDistribute={distributeSelectedNodes}
                         canStitch={selectedNodes.filter((node) => node.type === CanvasNodeType.Video).length >= 2}
                         onStitch={stitchSelectedVideos}
+                        canCheckConsistency={selectedNodes.filter((node) => node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video).length >= 2}
+                        onCheckConsistency={checkShotConsistency}
                         nodes={selectedNodes}
                         viewport={viewport}
                         showToolbar={!isNodeDragging && !isNodeResizing}
@@ -4039,6 +4073,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         onUngroup={ungroupSelection}
                     />
                 ) : null}
+
+                <ShotConsistencyModal open={consistency.open} loading={consistency.loading} rows={consistency.rows} onClose={() => setConsistency((prev) => ({ ...prev, open: false }))} />
 
                 {selectedNodeIds.size > 1 ? (
                     <div

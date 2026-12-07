@@ -15,6 +15,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { Plugin } from "vite";
 
+import { runFfmpeg } from "./ffmpeg-run";
 import { parseMultipart } from "./multipart-video";
 
 const run = promisify(execFile);
@@ -46,7 +47,7 @@ async function normalize(input: string, output: string, vertical: boolean, index
     const args = ["-y", "-loglevel", "error", "-i", input];
     if (!withAudio) args.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000");
     args.push("-map", "0:v:0", "-map", withAudio ? "0:a:0" : "1:a:0", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-shortest", output);
-    await run(FFMPEG, args, { maxBuffer: 1024 * 1024 * 8 });
+    await runFfmpeg(FFMPEG, args, { maxBuffer: 1024 * 1024 * 8 });
     if (!withAudio) return index;
     return index;
 }
@@ -87,13 +88,13 @@ export function stitchBridge(): Plugin {
                         const listFile = path.join(dir, "list.txt");
                         await writeFile(listFile, normalized.map((file) => `file '${file.replace(/\\/g, "/")}'`).join("\n"), "utf8");
                         const joined = path.join(dir, "joined.mp4");
-                        await run(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", joined], { maxBuffer: 1024 * 1024 * 8 });
+                        await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", joined], { maxBuffer: 1024 * 1024 * 8 });
 
                         let output = joined;
                         if (loudness) {
                             output = path.join(dir, "final.mp4");
                             // 两遍 loudnorm 更准，但一遍够用：目标整合响度 -14 LUFS、真峰值 -1 dBTP
-                            await run(FFMPEG, ["-y", "-loglevel", "error", "-i", joined, "-af", "loudnorm=I=-14:TP=-1:LRA=11", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", output], { maxBuffer: 1024 * 1024 * 8 });
+                            await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", joined, "-af", "loudnorm=I=-14:TP=-1:LRA=11", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", output], { maxBuffer: 1024 * 1024 * 8 });
                         }
 
                         const data = await readFile(output);
