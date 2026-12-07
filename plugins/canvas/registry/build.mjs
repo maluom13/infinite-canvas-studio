@@ -23,6 +23,9 @@ const OFFICIAL = [
     { id: "prompt-compose", dir: "prompt-compose", name: "提示词拼接节点", description: "用模板把多个上游文本拼成一条提示词,支持 {{1}} {{all}}", icon: "🧩" },
     { id: "contact-sheet", dir: "contact-sheet", name: "分镜总览节点", description: "把多个上游图片按网格铺成联系表总览,可导出 PNG", icon: "🧱" },
     { id: "qr-code", dir: "qr-code", name: "二维码节点", description: "把文本或链接编码成二维码,可导出 PNG", icon: "🔗" },
+    { id: "image-crop", dir: "image-crop", name: "裁剪节点", description: "对上游图片框选裁剪并导出 PNG", icon: "✂️" },
+    { id: "audio-wave", dir: "audio-wave", name: "音频波形节点", description: "可视化上游音频波形,可试听并导出波形图", icon: "🎵" },
+    { id: "background-removal", dir: "background-removal", name: "去背景节点", description: "按颜色键/边缘泛洪去除纯色背景,输出透明 PNG", icon: "🪄" },
 ];
 
 // 读取插件 package.json 的 version 作为清单版本的唯一来源
