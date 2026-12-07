@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { App, Button } from "antd";
+import { useTranslation } from "react-i18next";
+
+import { canvasThemes } from "@/lib/canvas-theme";
 
 type WorkbuddyStatus = { installed: boolean; loggedIn: boolean; cliPath: string; version: string; account: string; error: string };
+type ConnectTheme = (typeof canvasThemes)[keyof typeof canvasThemes];
 
 /** WorkBuddy 账号卡片：展示本机 CodeBuddy CLI 状态并触发一次登录。 */
-export function WorkbuddyAccount({ url, token }: { url: string; token: string }) {
+export function WorkbuddyAccount({ url, token, theme }: { url: string; token: string; theme: ConnectTheme }) {
+    const { t } = useTranslation();
     const { message, modal } = App.useApp();
     const [status, setStatus] = useState<WorkbuddyStatus | null>(null);
     const [loading, setLoading] = useState(false);
@@ -28,7 +33,7 @@ export function WorkbuddyAccount({ url, token }: { url: string; token: string })
     const refresh = useCallback(
         async (probe = false) => {
             if (!url || !token) {
-                setStatus({ installed: false, loggedIn: false, cliPath: "", version: "", account: "", error: "请先连接本地 Agent，再读取 WorkBuddy 状态。" });
+                setStatus({ installed: false, loggedIn: false, cliPath: "", version: "", account: "", error: t("agent.workbuddy.needConnect") });
                 return;
             }
             if (probe) setProbing(true);
@@ -36,13 +41,13 @@ export function WorkbuddyAccount({ url, token }: { url: string; token: string })
             try {
                 setStatus(await request(`/agent/workbuddy/status${probe ? "?probe=1" : ""}`));
             } catch (error) {
-                setStatus({ installed: false, loggedIn: false, cliPath: "", version: "", account: "", error: error instanceof Error ? error.message : "无法读取 WorkBuddy 状态" });
+                setStatus({ installed: false, loggedIn: false, cliPath: "", version: "", account: "", error: error instanceof Error ? error.message : t("agent.workbuddy.readFailed") });
             } finally {
                 if (probe) setProbing(false);
                 else setLoading(false);
             }
         },
-        [request, url, token],
+        [request, url, token, t],
     );
 
     useEffect(() => {
@@ -57,19 +62,19 @@ export function WorkbuddyAccount({ url, token }: { url: string; token: string })
         try {
             const body = (await request("/agent/workbuddy/login", { method: "POST", body: "{}" })) as unknown as { url?: string; openedLocally?: boolean; hint?: string };
             if (!body?.url && body?.openedLocally) {
-                message.info({ content: body.hint || "已打开 WorkBuddy 本地登录页，完成登录后回来点「验证登录」。", duration: 15 });
+                message.info({ content: body.hint || t("agent.workbuddy.loginHint"), duration: 15 });
                 return;
             }
             // 没有地址时不能说「已打开」，否则用户对着一个没开的页面等扫码
             if (!body?.url) {
-                message.warning("这次没拿到登录地址。请打开 WorkBuddy 客户端本体登录一次，回来点「验证登录」。");
+                message.warning(t("agent.workbuddy.readFailed"));
                 return;
             }
             window.open(body.url, "_blank", "noopener,noreferrer");
-            message.success("已打开 WorkBuddy 登录页，用手机扫码或在页面里完成登录，然后点「验证登录」。");
+            message.success(t("agent.workbuddy.loggedIn"));
         } catch (error) {
             message.error({
-                content: error instanceof Error ? error.message : "无法打开 WorkBuddy 登录页",
+                content: error instanceof Error ? error.message : t("agent.workbuddy.readFailed"),
                 duration: 12,
             });
         } finally {
@@ -83,38 +88,64 @@ export function WorkbuddyAccount({ url, token }: { url: string; token: string })
             return;
         }
         modal.confirm({
-            title: "切换 WorkBuddy 账号？",
-            content: "会先退出当前账号，再打开登录页。必须完成扫码登录，否则 WorkBuddy 引擎会暂时不可用。",
-            okText: "继续切换",
-            cancelText: "取消",
+            title: t("agent.workbuddy.switchConfirmTitle"),
+            content: t("agent.workbuddy.switchConfirmText"),
+            okText: t("agent.workbuddy.continueSwitch"),
+            cancelText: t("agent.workbuddy.cancel"),
             onOk: () => void openLoginPage(),
         });
     };
 
-    const statusText = !status ? "正在检查…" : !status.installed ? "未检测到 WorkBuddy 内置 CLI" : status.loggedIn ? "已登录，可在对话中使用" : "CLI 已就绪，但账号未登录";
+    const statusText = !status ? t("agent.workbuddy.checking") : !status.installed ? t("agent.workbuddy.notInstalled") : status.loggedIn ? t("agent.workbuddy.loggedIn") : t("agent.workbuddy.notLoggedIn");
+    const okColor = "#16a34a";
+    const dangerColor = "#dc2626";
+    const dotColor = !status ? theme.node.muted : !status.installed ? theme.node.muted : status.loggedIn ? okColor : "#d97706";
 
     return (
-        <section className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
-            <div className="text-sm font-semibold">WorkBuddy 账号</div>
-            <div className="mt-2 text-xs opacity-70">WorkBuddy 负责理解指令、规划与操作画布；图片和视频仍由下方配置的生成模型完成。</div>
-            <div className="mt-2 text-xs opacity-70">状态：{statusText}</div>
-            {status?.version ? <div className="mt-1 text-xs opacity-55">CodeBuddy CLI {status.version}</div> : null}
-            {status?.cliPath ? <div className="mt-1 break-all text-[11px] opacity-45">{status.cliPath}</div> : null}
-            {status?.error ? <div className="mt-2 text-xs text-red-500">{status.error}</div> : null}
+        <section className="rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>
+            <div className="flex items-center gap-2">
+                <span className="size-2 shrink-0 rounded-full" style={{ background: dotColor }} />
+                <span className="text-sm font-semibold" style={{ color: theme.node.text }}>
+                    {t("agent.workbuddy.title")}
+                </span>
+                <span className="truncate text-xs" style={{ color: theme.node.muted }}>
+                    {statusText}
+                </span>
+            </div>
+            <div className="mt-1.5 text-xs leading-5" style={{ color: theme.node.muted }}>
+                {t("agent.workbuddy.desc")}
+            </div>
+            {status?.version ? (
+                <div className="mt-1 text-xs" style={{ color: theme.node.muted }}>
+                    {t("agent.workbuddy.cliVersion", { version: status.version })}
+                </div>
+            ) : null}
+            {status?.cliPath ? (
+                <div className="mt-1 break-all text-[11px]" style={{ color: theme.node.muted, opacity: 0.7 }}>
+                    {status.cliPath}
+                </div>
+            ) : null}
+            {status?.error ? (
+                <div className="mt-2 text-xs" style={{ color: dangerColor }}>
+                    {status.error}
+                </div>
+            ) : null}
             <div className="mt-3 flex flex-wrap gap-2">
                 {status?.installed ? (
                     <Button type={status.loggedIn ? "default" : "primary"} size="small" loading={loggingIn} onClick={() => void login()}>
-                        {status.loggedIn ? "切换账号" : "登录 WorkBuddy"}
+                        {status.loggedIn ? t("agent.workbuddy.switchAccount") : t("agent.workbuddy.login")}
                     </Button>
                 ) : null}
                 <Button size="small" loading={probing} onClick={() => void refresh(true)}>
-                    验证登录
+                    {t("agent.workbuddy.verify")}
                 </Button>
                 <Button size="small" loading={loading} onClick={() => void refresh()}>
-                    刷新状态
+                    {t("agent.workbuddy.refresh")}
                 </Button>
             </div>
-            <div className="mt-2 text-xs opacity-55">登录会打开 WorkBuddy 官方登录页，用手机扫码或在页面里确认即可；账号凭证由 WorkBuddy 自行保管，画布不读取也不保存。</div>
+            <div className="mt-2 text-xs leading-5" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                {t("agent.workbuddy.loginHint")}
+            </div>
         </section>
     );
 }

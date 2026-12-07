@@ -1,8 +1,14 @@
 import { Button } from "antd";
 import { useEffect, useState } from "react";
-import { useConfigStore, modelOptionName } from "@/stores/use-config-store";
+import { useTranslation } from "react-i18next";
 
-export function CodexAccount() {
+import { useConfigStore, modelOptionName } from "@/stores/use-config-store";
+import { canvasThemes } from "@/lib/canvas-theme";
+
+type ConnectTheme = (typeof canvasThemes)[keyof typeof canvasThemes];
+
+export function CodexAccount({ theme }: { theme: ConnectTheme }) {
+    const { t } = useTranslation();
     const imageModel = useConfigStore((state) => state.config.imageModel);
     const videoModel = useConfigStore((state) => state.config.videoModel);
     const [status, setStatus] = useState<{ loggedIn: boolean; pending: boolean; error: string } | null>(null);
@@ -11,7 +17,7 @@ export function CodexAccount() {
             const response = await fetch("/local-codex/status", { headers: { "X-Canvas-Local": "1" }, cache: "no-store" });
             if (!response.ok) throw new Error();
             setStatus(await response.json());
-        } catch { setStatus({ loggedIn: false, pending: false, error: "无法读取 Codex 登录状态，请检查本地服务。" }); }
+        } catch { setStatus({ loggedIn: false, pending: false, error: t("agent.codex.readFailed") }); }
     };
     useEffect(() => { void refresh(); }, []);
     useEffect(() => { if (!status?.pending) return; const timer = setInterval(() => void refresh(), 2500); return () => clearInterval(timer); }, [status?.pending]);
@@ -20,15 +26,28 @@ export function CodexAccount() {
             const response = await fetch("/local-codex/login", { method: "POST", headers: { "X-Canvas-Local": "1" } });
             if (!response.ok) throw new Error();
             setStatus((current) => ({ loggedIn: current?.loggedIn || false, pending: true, error: "" }));
-        } catch { setStatus({ loggedIn: false, pending: false, error: "无法启动登录，请重试。" }); }
+        } catch { setStatus({ loggedIn: false, pending: false, error: t("agent.codex.loginFailed") }); }
     };
-    return <section className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
-        <div className="text-sm font-semibold">Codex 账号</div>
-        <div className="mt-2 text-xs opacity-70">Codex 负责理解指令、规划与操作画布；图片和视频由下方配置的生成模型完成。</div>
-        <div className="mt-2 space-y-1 text-xs opacity-70"><div>Agent 图片：{imageModel ? modelOptionName(imageModel) : "未配置"}</div><div>Agent 视频：{videoModel ? modelOptionName(videoModel) : "未配置"}</div></div>
-        <div className="mt-2 text-xs opacity-70">{!status ? "正在检查登录状态…" : status.pending ? "请在打开的浏览器中完成 ChatGPT 登录；完成后状态会自动更新。" : status.loggedIn ? "Codex 状态：已登录 ChatGPT，可在右侧对话中使用。" : "Codex 状态：未登录，请登录 ChatGPT。"}</div>
-        {status?.error ? <div className="mt-2 text-xs text-red-500">{status.error}</div> : null}
-        <div className="mt-3 flex gap-2">{status ? <Button type={status.loggedIn ? "default" : "primary"} size="small" loading={status.pending} onClick={() => void login()}>{status.loggedIn ? "ChatGPT 已登录 · 重新登录／换账号" : "登录 ChatGPT"}</Button> : null}<Button size="small" onClick={() => void refresh()}>刷新状态</Button></div>
-        <div className="mt-2 text-xs opacity-55">使用本机 Codex 的共享登录账号；换号也会影响使用同一账号配置的 Codex 应用。</div>
-    </section>;
+    const statusText = !status ? t("agent.codex.checking") : status.pending ? t("agent.codex.pending") : status.loggedIn ? t("agent.codex.loggedIn") : t("agent.codex.notLoggedIn");
+    const dotColor = !status ? theme.node.muted : status.pending ? "#d97706" : status.loggedIn ? "#16a34a" : theme.node.muted;
+    return (
+        <section className="rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>
+            <div className="flex items-center gap-2">
+                <span className="size-2 shrink-0 rounded-full" style={{ background: dotColor }} />
+                <span className="text-sm font-semibold" style={{ color: theme.node.text }}>{t("agent.codex.title")}</span>
+            </div>
+            <div className="mt-1.5 text-xs leading-5" style={{ color: theme.node.muted }}>{t("agent.codex.desc")}</div>
+            <div className="mt-2 space-y-1 text-xs" style={{ color: theme.node.muted }}>
+                <div>{t("agent.codex.imageModel", { model: imageModel ? modelOptionName(imageModel) : t("agent.codex.unset") })}</div>
+                <div>{t("agent.codex.videoModel", { model: videoModel ? modelOptionName(videoModel) : t("agent.codex.unset") })}</div>
+            </div>
+            <div className="mt-2 text-xs leading-5" style={{ color: theme.node.muted }}>{statusText}</div>
+            {status?.error ? <div className="mt-2 text-xs" style={{ color: "#dc2626" }}>{status.error}</div> : null}
+            <div className="mt-3 flex flex-wrap gap-2">
+                {status ? <Button type={status.loggedIn ? "default" : "primary"} size="small" loading={status.pending} onClick={() => void login()}>{status.loggedIn ? t("agent.codex.relogin") : t("agent.codex.login")}</Button> : null}
+                <Button size="small" onClick={() => void refresh()}>{t("agent.codex.refresh")}</Button>
+            </div>
+            <div className="mt-2 text-xs leading-5" style={{ color: theme.node.muted, opacity: 0.75 }}>{t("agent.codex.hint")}</div>
+        </section>
+    );
 }

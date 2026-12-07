@@ -78,10 +78,10 @@ export function AgentConnectView({
             <div className="space-y-4">
                 <div className="rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>
                     <div className="text-sm font-semibold" style={{ color: theme.node.text }}>
-                        对话引擎
+                        {t("agent.engineTitle")}
                     </div>
                     <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
-                        选择右侧对话使用的本机 Agent 引擎，切换后立即生效；两个引擎共用同一套画布工具。
+                        {t("agent.engineDesc")}
                     </div>
                     <Segmented
                         className="mt-2"
@@ -94,7 +94,7 @@ export function AgentConnectView({
                         ]}
                     />
                 </div>
-                {engine === "codex" ? <CodexAccount /> : <WorkbuddyAccount url={url} token={token} />}
+                {engine === "codex" ? <CodexAccount theme={theme} /> : <WorkbuddyAccount url={url} token={token} theme={theme} />}
                 <div>
                     <div className="text-base font-semibold leading-6">{t("agent.connect.title")}</div>
                     <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
@@ -106,8 +106,18 @@ export function AgentConnectView({
                         const command = "command" in step ? step.command : "";
                         return (
                             <Fragment key={step.title}>
-                                <div className="rounded-lg px-3 py-2.5">
-                                    <div className="text-sm font-medium leading-5">{step.title}</div>
+                                <div className="rounded-lg border px-3 py-2.5" style={{ borderColor: theme.node.stroke }}>
+                                    <div className="flex items-center gap-2">
+                                        <span
+                                            className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+                                            style={{ background: theme.toolbar.activeBg, color: theme.toolbar.activeText }}
+                                        >
+                                            {index + 1}
+                                        </span>
+                                        <div className="text-sm font-medium leading-5" style={{ color: theme.node.text }}>
+                                            {step.title}
+                                        </div>
+                                    </div>
                                     <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
                                         {step.text}
                                     </div>
