@@ -49,6 +49,125 @@ export function parseWav(buffer: Buffer): WavAudio {
     return { sampleRate, channels, samples };
 }
 
+/**
+ * 节拍检测：把一首歌按能量突变找出"拍点"，再估计 BPM。
+ * 纯离线、纯 JS，不依赖外部库。用于"智能卡点"——把视频切换卡在音乐节拍上。
+ *
+ * 做法（业界常用的 onset + 自相关，简化版）：
+ *   1. 混单声道、按帧（hop）算短时能量
+ *   2. 能量差分取正的一半 = "起音强度"（频谱/能量骤增处）
+ *   3. 对起音曲线做自相关，在 60–200 BPM 对应的滞回区间里找最强周期 → BPM
+ *   4. 再按 BPM 反推拍点时间（相位用能量前 5% 分位对齐到第一个强拍）
+ *
+ * 输入是任意采样率/声道的 WavAudio，返回 BPM、拍点（秒）与逐帧起音强度。
+ */
+export type BeatResult = {
+    /** 估计的速度（每分钟拍数） */
+    bpm: number;
+    /** 每拍间隔（秒） */
+    beatInterval: number;
+    /** 各拍点的时间（秒，升序） */
+    beats: number[];
+    /** 起音强度包络（供前端画卡点用，可选） */
+    onsets: number[];
+    /** 起音包络每帧时长（秒） */
+    onsetInterval: number;
+};
+
+export function detectBeats(audio: WavAudio, options: { hopSeconds?: number; minBpm?: number; maxBpm?: number } = {}): BeatResult {
+    const hopSeconds = options.hopSeconds ?? 0.01; // 10ms 帧
+    const minBpm = options.minBpm ?? 60;
+    const maxBpm = options.maxBpm ?? 200;
+    const { sampleRate, channels, samples } = audio;
+    const totalFrames = Math.floor(samples.length / channels);
+    const hop = Math.max(1, Math.round(sampleRate * hopSeconds));
+    const frameCount = Math.floor(totalFrames / hop);
+    if (frameCount < 8) {
+        return { bpm: 0, beatInterval: 0, beats: [], onsets: [], onsetInterval: hopSeconds };
+    }
+
+    // 1. 逐帧能量（RMS）
+    const energy = new Float32Array(frameCount);
+    for (let frame = 0; frame < frameCount; frame += 1) {
+        let sum = 0;
+        const base = frame * hop;
+        for (let i = 0; i < hop; i += 1) {
+            let mono = 0;
+            for (let c = 0; c < channels; c += 1) mono += (samples[(base + i) * channels + c] || 0) / 32768;
+            mono /= channels;
+            sum += mono * mono;
+        }
+        energy[frame] = Math.sqrt(sum / hop);
+    }
+
+    // 2. 起音强度 = 能量正向差分，抬一点底噪并做轻平滑
+    const onset = new Float32Array(frameCount);
+    for (let frame = 1; frame < frameCount; frame += 1) {
+        const diff = energy[frame] - energy[frame - 1];
+        onset[frame] = diff > 0 ? diff : 0;
+    }
+    let meanOnset = 0;
+    for (let frame = 0; frame < frameCount; frame += 1) meanOnset += onset[frame];
+    meanOnset /= frameCount;
+    for (let frame = 0; frame < frameCount; frame += 1) onset[frame] = Math.max(0, onset[frame] - meanOnset * 0.5);
+
+    // 3. 自相关找主周期：滞回区间对应 [60,200] BPM
+    const minLag = Math.max(1, Math.round(60 / maxBpm / hopSeconds));
+    const maxLag = Math.min(frameCount - 1, Math.round(60 / minBpm / hopSeconds));
+    let bestLag = 0;
+    let bestScore = -Infinity;
+    const scores: number[] = [];
+    for (let lag = minLag; lag <= maxLag; lag += 1) {
+        let sum = 0;
+        let norm = 0;
+        for (let frame = lag; frame < frameCount; frame += 1) {
+            sum += onset[frame] * onset[frame - lag];
+            norm += onset[frame] * onset[frame];
+        }
+        const score = norm > 0 ? sum / norm : 0;
+        scores[lag] = score;
+        if (score > bestScore) {
+            bestScore = score;
+            bestLag = lag;
+        }
+    }
+    if (bestLag <= 0) {
+        return { bpm: 0, beatInterval: 0, beats: [], onsets: Array.from(onset), onsetInterval: hopSeconds };
+    }
+    // 用抛物线插值微调 lag，得到更精确的周期
+    let refinedLag = bestLag;
+    if (scores[bestLag - 1] !== undefined && scores[bestLag + 1] !== undefined) {
+        const a = scores[bestLag - 1];
+        const b = scores[bestLag];
+        const c = scores[bestLag + 1];
+        const denom = a - 2 * b + c;
+        if (Math.abs(denom) > 1e-6) refinedLag = bestLag + (0.5 * (a - c)) / denom;
+    }
+    const beatInterval = refinedLag * hopSeconds;
+    const bpm = 60 / beatInterval;
+
+    // 4. 找相位：把第一拍对齐到起音最强的位置附近 —— 逐相位扫，选"拍点处起音总和"最大的偏移
+    const steps = Math.max(1, Math.floor(refinedLag));
+    let bestPhase = 0;
+    let bestPhaseScore = -Infinity;
+    for (let phase = 0; phase < steps; phase += 1) {
+        let sum = 0;
+        for (let frame = phase; frame < frameCount; frame += steps) sum += onset[frame];
+        if (sum > bestPhaseScore) {
+            bestPhaseScore = sum;
+            bestPhase = phase;
+        }
+    }
+    const beats: number[] = [];
+    const totalSeconds = totalFrames / sampleRate;
+    for (let frame = bestPhase; frame < frameCount; frame += refinedLag) {
+        const t = (frame * hop) / sampleRate;
+        if (t >= 0 && t <= totalSeconds + 1e-6) beats.push(t);
+    }
+
+    return { bpm, beatInterval, beats, onsets: Array.from(onset), onsetInterval: hopSeconds };
+}
+
 export function encodeWav(audio: WavAudio): Buffer {
     const { sampleRate, channels, samples } = audio;
     const dataBytes = samples.length * 2;

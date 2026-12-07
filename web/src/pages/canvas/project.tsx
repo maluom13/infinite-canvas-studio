@@ -1603,6 +1603,63 @@ const loadedProjectIdRef = useRef<string | null>(null);
     }, [exportTimeline, message, selectedNodeIds]);
 
 
+    /**
+     * 智能卡点：拿选中的音频当节拍源，把选中的视频/图片按"节拍"切成等长片段铺满整首歌。
+     *
+     * 为什么这么做：Muse 一段视频固定 10 秒左右，直接拼是"匀速流水账"。
+     * 智能卡点是先离线检测背景音乐的 BPM 和拍点，再把镜头切换卡在节拍上：
+     *   - 每段按"每 N 拍切一次"（默认 1 拍）算出目标时长
+     *   - 视频素材不够长就循环它，切出自己的入点/出点铺满拍的时长
+     *   - 素材按从 left→right 顺序循环使用
+     * 结果导出时带上这首歌，卡点成片。
+     */
+    const beatSyncedFilm = useCallback(async () => {
+        const picked = nodesRef.current.filter((node) => selectedNodeIds.has(node.id) && node.metadata?.content);
+        const videos = picked.filter((node) => node.type === CanvasNodeType.Video).sort((a, b) => a.position.x - b.position.x);
+        const audio = picked.find((node) => node.type === CanvasNodeType.Audio);
+        if (!videos.length) {
+            message.warning("先选中至少一段视频");
+            return;
+        }
+        if (!audio?.metadata?.content) {
+            message.warning("智能卡点需要选中一个音频节点当节拍源");
+            return;
+        }
+        const hide = message.loading("正在分析音乐节拍…", 0);
+        try {
+            const audioBlob = await (await fetch(audio.metadata.content)).blob();
+            const resp = await fetch("/local-beats", { method: "POST", body: audioBlob, headers: { "Content-Type": audioBlob.type || "audio/mpeg" } });
+            if (!resp.ok) {
+                const detail = await resp.json().catch(() => ({ error: "" }));
+                throw new Error(detail.error || `节拍分析失败（HTTP ${resp.status}）`);
+            }
+            const beat = (await resp.json()) as { bpm: number; beatInterval: number; beats: number[] };
+            if (!beat.beatInterval || beat.beatInterval <= 0.12) {
+                throw new Error("没检测到明显的节拍，换一首节奏更清晰的音乐试试");
+            }
+            const audioDuration = Math.max(1, (audio.metadata?.durationMs || 0) / 1000 || beat.beats[beat.beats.length - 1] + beat.beatInterval);
+            const slot = beat.beatInterval; // 每 1 拍切一次镜头
+            const clipCount = Math.max(1, Math.floor(audioDuration / slot));
+            const clips: TimelineClip[] = [];
+            for (let index = 0; index < clipCount; index += 1) {
+                const source = videos[index % videos.length];
+                const sourceDuration = Math.max(0.5, (source.metadata?.durationMs || 0) / 1000 || 10);
+                // 素材比一拍长：切出一拍的窗口；素材比一拍短：整段用（卡点会略快于素材，交给循环拼）
+                const span = Math.min(slot, sourceDuration);
+                const start = 0;
+                clips.push({ id: source.id, title: source.title || "片段", url: source.metadata?.content || "", thumb: "", duration: sourceDuration, start, end: start + span });
+            }
+            hide();
+            message.success(`检测到约 ${beat.bpm.toFixed(0)} BPM，按节拍铺了 ${clips.length} 个镜头`);
+            const music: TimelineMusic = { url: audio.metadata.content, name: audio.title || "背景音乐", loop: false, musicVolume: 1, originalVolume: 0, duck: false, duckDepth: 0 };
+            await exportTimeline(clips, "9:16", 0, music);
+        } catch (error) {
+            hide();
+            message.error(error instanceof Error ? error.message : "智能卡点失败");
+        }
+    }, [exportTimeline, message, selectedNodeIds]);
+
+
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
         if (!node.metadata?.content) {
             message.warning("这个节点还没有视频");
@@ -4278,6 +4335,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         onStitch={stitchSelectedVideos}
                         onOneClickFilm={oneClickFilm}
                         hasAudioInSelection={selectedNodes.some((node) => node.type === CanvasNodeType.Audio && node.metadata?.content)}
+                        onBeatSync={beatSyncedFilm}
                         onTimeline={openTimeline}
                         canCheckConsistency={selectedNodes.filter((node) => node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video).length >= 2}
                         onCheckConsistency={checkShotConsistency}

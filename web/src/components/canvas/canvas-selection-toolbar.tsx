@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Clapperboard, Film, ScanEye, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, Group, MoveHorizontal, MoveVertical, Ungroup, Wand2 } from "lucide-react";
+import { Clapperboard, Film, ScanEye, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, Group, MoveHorizontal, MoveVertical, Ungroup, Wand2, Music } from "lucide-react";
 import { Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -24,6 +24,7 @@ export function CanvasSelectionToolbar({
     onStitch,
     onOneClickFilm,
     hasAudioInSelection,
+    onBeatSync,
     canCheckConsistency,
     onCheckConsistency,
     onTimeline,
@@ -41,6 +42,7 @@ export function CanvasSelectionToolbar({
     onStitch: () => void;
     onOneClickFilm?: () => void;
     hasAudioInSelection?: boolean;
+    onBeatSync?: () => void;
     canCheckConsistency: boolean;
     onCheckConsistency: () => void;
     onTimeline: () => void;
@@ -95,6 +97,7 @@ export function CanvasSelectionToolbar({
                         </>
                     ) : null}
                     {canStitch && onOneClickFilm ? <SelectionAction title={hasAudioInSelection ? "一键成片：选中的视频按从左到右拼成竖屏成片，并自动拿选中的音频当背景音乐（循环铺满、自动压低原声），直接出片" : "一键成片：选中的视频按从左到右拼成竖屏成片直接出片（再选中一个音频节点即可自动配乐）"} label="一键成片" icon={<Wand2 className="size-4" />} onClick={onOneClickFilm} /> : null}
+                    {hasAudioInSelection && onBeatSync ? <SelectionAction title="智能卡点：分析背景音乐的节拍，把选中的视频按节拍切成等长镜头铺满整首歌，导出带节拍的成片" label="智能卡点" icon={<Music className="size-4" />} onClick={onBeatSync} /> : null}
                     {canStitch ? <SelectionAction title="按从左到右直接拼成一条成片（竖屏、响度归一）" label="合成成片" icon={<Clapperboard className="size-4" />} onClick={onStitch} /> : null}
                     {canStitch ? <SelectionAction title="时间线剪辑：排序、掐头去尾、看总时长再导出" label="时间线" icon={<Film className="size-4" />} onClick={onTimeline} /> : null}
                     {canCheckConsistency ? <SelectionAction title="逐镜比对结构/色调，标出跳戏的镜头" label="查一致性" icon={<ScanEye className="size-4" />} onClick={onCheckConsistency} /> : null}

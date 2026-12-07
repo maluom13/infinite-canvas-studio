@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import type { Plugin } from "vite";
 
 import { runFfmpeg } from "./ffmpeg-run";
-import { computeDuckGains, encodeWav, mixWithDuck, parseWav } from "./mix-audio";
+import { computeDuckGains, detectBeats, encodeWav, mixWithDuck, parseWav } from "./mix-audio";
 import { parseMultipart } from "./multipart-video";
 
 const run = promisify(execFile);
@@ -49,6 +49,11 @@ async function hasAudio(file: string) {
     }
 }
 
+/** 任意音频/视频文件解成 48k 单声道 16bit wav，供节拍检测用 */
+async function decodeToMonoWav(input: string, output: string) {
+    await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-vn", "-ac", "1", "-ar", "22050", "-c:a", "pcm_s16le", output], { maxBuffer: 1024 * 1024 * 64 });
+}
+
 /** 把一段归一成 720x1280@24（或保留原比例），统一 aac，方便 concat 直接 copy。 */
 type Trim = { start?: number; end?: number };
 
@@ -73,6 +78,37 @@ export function stitchBridge(): Plugin {
         configureServer(server) {
             server.middlewares.use((req, res, next) => {
                 const url = new URL(req.url || "", "http://127.0.0.1");
+                // 节拍检测：POST 原始音频/视频 body → 返回 { bpm, beatInterval, beats: [...] }
+                if (url.pathname === "/local-beats") {
+                    if (req.method !== "POST") {
+                        res.statusCode = 405;
+                        res.end();
+                        return;
+                    }
+                    void (async () => {
+                        const dir = await mkdtemp(path.join(os.tmpdir(), "canvas-beats-"));
+                        try {
+                            const body = await readBody(req);
+                            if (!body.length) throw new Error("没有收到音频数据");
+                            const source = path.join(dir, "in.bin");
+                            const wav = path.join(dir, "mono.wav");
+                            await writeFile(source, body);
+                            await decodeToMonoWav(source, wav);
+                            const parsed = parseWav(await readFile(wav));
+                            const result = detectBeats(parsed);
+                            res.statusCode = 200;
+                            res.setHeader("Content-Type", "application/json; charset=utf-8");
+                            res.end(JSON.stringify(result));
+                        } catch (error) {
+                            res.statusCode = 500;
+                            res.setHeader("Content-Type", "application/json; charset=utf-8");
+                            res.end(JSON.stringify({ error: error instanceof Error ? error.message : "节拍检测失败" }));
+                        } finally {
+                            void rm(dir, { recursive: true, force: true });
+                        }
+                    })();
+                    return;
+                }
                 if (url.pathname !== "/local-stitch") return next();
                 if (req.method !== "POST") {
                     res.statusCode = 405;

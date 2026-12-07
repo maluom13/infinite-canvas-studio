@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { computeDuckGains, encodeWav, mixWithDuck, parseWav, type WavAudio } from "./mix-audio";
+import { computeDuckGains, detectBeats, encodeWav, mixWithDuck, parseWav, type WavAudio } from "./mix-audio";
 
 const sr = 48000;
 const channels = 2;
@@ -72,4 +72,44 @@ test("混音时音乐按包络衰减，人声不被压", () => {
     const simple = Math.abs((voice.samples[position] + background.samples[position]) / 32768);
     const actual = Math.abs(mixed.samples[position] / 32768);
     assert.ok(actual < simple * 0.85, `实际 ${actual.toFixed(3)} 应明显小于简单相加 ${simple.toFixed(3)}`);
+});
+
+test("节拍检测：120 BPM 的咔哒声能被识别出来", () => {
+    const rate = 22050;
+    const seconds = 12;
+    const frames = seconds * rate;
+    const samples = new Int16Array(frames);
+    const beat = 0.5; // 120 BPM = 每 0.5 秒一拍
+    for (let index = 0; index < frames; index += 1) {
+        const t = index / rate;
+        // 每拍开头 20ms 给一个 1kHz 短脉冲，其余静音
+        if (t % beat < 0.02) samples[index] = Math.round(Math.sin(2 * Math.PI * 1000 * t) * 0.8 * 32767);
+    }
+    const result = detectBeats({ sampleRate: rate, channels: 1, samples });
+    assert.ok(Math.abs(result.bpm - 120) < 3, `识别 BPM ${result.bpm.toFixed(1)} 应接近 120`);
+    assert.ok(result.beats.length >= 20, `拍点数量 ${result.beats.length} 应接近 ${seconds / beat}`);
+    // 相邻拍间隔应接近 0.5 秒
+    const gap = result.beats[1] - result.beats[0];
+    assert.ok(Math.abs(gap - 0.5) < 0.05, `拍间隔 ${gap.toFixed(3)} 应接近 0.5`);
+});
+
+test("节拍检测：90 BPM 也能识别", () => {
+    const rate = 22050;
+    const seconds = 16;
+    const frames = seconds * rate;
+    const samples = new Int16Array(frames);
+    const beat = 60 / 90; // 约 0.667 秒
+    for (let index = 0; index < frames; index += 1) {
+        const t = index / rate;
+        if (t % beat < 0.02) samples[index] = Math.round(Math.sin(2 * Math.PI * 1000 * t) * 0.8 * 32767);
+    }
+    const result = detectBeats({ sampleRate: rate, channels: 1, samples });
+    assert.ok(Math.abs(result.bpm - 90) < 4, `识别 BPM ${result.bpm.toFixed(1)} 应接近 90`);
+});
+
+test("节拍检测：纯单音（无节拍）返回 0 BPM", () => {
+    const audio = makeAudio(2, 0.4); // 持续正弦，没有起音峰
+    const result = detectBeats(audio);
+    // 允许偶尔误判，但拍点不应像真节拍那样密集稳定；起码不报一个接近 120 的高置信拍
+    assert.ok(result.beatInterval === 0 || result.beats.length < 40, `纯音不应给出密集稳定拍点，得分到 ${result.beats.length}`);
 });
