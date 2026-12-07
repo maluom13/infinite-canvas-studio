@@ -1,0 +1,117 @@
+{
+    "version": 1,
+    "plugins": [
+        {
+            "id": "markdown",
+            "name": "Markdown 节点",
+            "version": "1.1.0",
+            "description": "在画布中编辑与渲染 Markdown",
+            "icon": "📝",
+            "entry": "markdown.js"
+        },
+        {
+            "id": "svg",
+            "name": "SVG 节点",
+            "version": "1.1.0",
+            "description": "透明背景渲染 SVG,可接收上游文本节点的 SVG 源码",
+            "icon": "🔷",
+            "entry": "svg.js"
+        },
+        {
+            "id": "html",
+            "name": "HTML 节点",
+            "version": "1.2.0",
+            "description": "沙箱 iframe 渲染 HTML,支持 {{input}} 注入上游文本",
+            "icon": "🌐",
+            "entry": "html.js"
+        },
+        {
+            "id": "panorama",
+            "name": "3D 全景节点",
+            "version": "1.1.0",
+            "description": "查看 360° 等距柱状全景图,可从上游图片节点取图",
+            "icon": "🧭",
+            "entry": "panorama.js"
+        },
+        {
+            "id": "sticky-note",
+            "name": "便利贴节点",
+            "version": "1.1.0",
+            "description": "可自选颜色、双击编辑、拖动即可移动的便利贴",
+            "icon": "📌",
+            "entry": "sticky-note.js"
+        },
+        {
+            "id": "prompt-compose",
+            "name": "提示词拼接节点",
+            "version": "1.0.0",
+            "description": "用模板把多个上游文本拼成一条提示词,支持 {{1}} {{all}}",
+            "icon": "🧩",
+            "entry": "prompt-compose.js"
+        },
+        {
+            "id": "contact-sheet",
+            "name": "分镜总览节点",
+            "version": "1.0.0",
+            "description": "把多个上游图片按网格铺成联系表总览,可导出 PNG",
+            "icon": "🧱",
+            "entry": "contact-sheet.js"
+        },
+        {
+            "id": "qr-code",
+            "name": "二维码节点",
+            "version": "1.0.0",
+            "description": "把文本或链接编码成二维码,可导出 PNG",
+            "icon": "🔗",
+            "entry": "qr-code.js"
+        },
+        {
+            "id": "image-crop",
+            "name": "裁剪节点",
+            "version": "1.0.0",
+            "description": "对上游图片框选裁剪并导出 PNG",
+            "icon": "✂️",
+            "entry": "image-crop.js"
+        },
+        {
+            "id": "audio-wave",
+            "name": "音频波形节点",
+            "version": "1.0.0",
+            "description": "可视化上游音频波形,可试听并导出波形图",
+            "icon": "🎵",
+            "entry": "audio-wave.js"
+        },
+        {
+            "id": "background-removal",
+            "name": "去背景节点",
+            "version": "1.0.0",
+            "description": "按颜色键/边缘泛洪去除纯色背景,输出透明 PNG",
+            "icon": "🪄",
+            "entry": "background-removal.js"
+        },
+        {
+            "id": "text-card",
+            "name": "文字排版卡节点",
+            "version": "1.0.0",
+            "description": "把文字排成可导出的标题/台词卡",
+            "icon": "🔤",
+            "entry": "text-card.js"
+        },
+        {
+            "id": "nine-grid",
+            "name": "九宫格切图节点",
+            "version": "1.0.0",
+            "description": "把一张图切成 N×M 网格并各自输出",
+            "icon": "🔲",
+            "entry": "nine-grid.js"
+        },
+        {
+            "id": "palette",
+            "name": "色板提取节点",
+            "version": "1.0.0",
+            "description": "从图片提取主色调色板",
+            "icon": "🎨",
+            "entry": "palette.js"
+        }
+    ]
+}
