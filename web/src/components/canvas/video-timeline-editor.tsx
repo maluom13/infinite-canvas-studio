@@ -17,6 +17,17 @@ export type TimelineClip = {
 
 export type TimelineRatio = "keep" | "9:16" | "1:1" | "16:9";
 
+/** 背景音乐：可以来自画布上的音频节点，也可以临时选一个本地文件 */
+export type TimelineMusic = {
+    /** 画布音频节点的 url（和 file 二选一） */
+    url?: string;
+    file?: File;
+    name: string;
+    loop: boolean;
+    musicVolume: number;
+    originalVolume: number;
+};
+
 const fmt = (seconds: number) => {
     const value = Math.max(0, seconds);
     return `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, "0")}.${String(Math.floor((value % 1) * 10))}`;
@@ -26,6 +37,7 @@ export function VideoTimelineEditor({
     open,
     clips,
     ratio,
+    musicOptions = [],
     exporting,
     onRatioChange,
     onClose,
@@ -35,9 +47,10 @@ export function VideoTimelineEditor({
     clips: TimelineClip[];
     ratio: TimelineRatio;
     exporting: boolean;
+    musicOptions?: Array<{ id: string; title: string; url: string }>;
     onRatioChange: (value: TimelineRatio) => void;
     onClose: () => void;
-    onExport: (clips: TimelineClip[], ratio: TimelineRatio, transition: number) => void;
+    onExport: (clips: TimelineClip[], ratio: TimelineRatio, transition: number, music?: TimelineMusic | null) => void;
 }) {
     const [items, setItems] = useState<TimelineClip[]>(clips);
     const [active, setActive] = useState(0);
@@ -46,6 +59,11 @@ export function VideoTimelineEditor({
     const [pendingFrom, setPendingFrom] = useState<number | null>(null);
     const [globalTime, setGlobalTime] = useState(0);
     const [transition, setTransition] = useState(0.3);
+    const [musicId, setMusicId] = useState("none");
+    const [musicFile, setMusicFile] = useState<File | null>(null);
+    const [musicLoop, setMusicLoop] = useState(true);
+    const [musicVolume, setMusicVolume] = useState(35);
+    const [originalVolume, setOriginalVolume] = useState(100);
     const videoRef = useRef<HTMLVideoElement | null>(null);
 
     useEffect(() => {
@@ -271,6 +289,56 @@ export function VideoTimelineEditor({
                 </div>
             ) : null}
 
+            <div className="mb-3 space-y-2 rounded-xl border border-black/10 p-3 dark:border-white/10">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-stone-500">
+                    <span className="flex items-center gap-2">
+                        背景音乐
+                        <Select
+                            size="small"
+                            value={musicId}
+                            style={{ width: 180 }}
+                            onChange={(value) => {
+                                setMusicId(value);
+                                if (value !== "local") setMusicFile(null);
+                            }}
+                            options={[
+                                { value: "none", label: "不加音乐" },
+                                ...musicOptions.map((item) => ({ value: item.id, label: item.title })),
+                                { value: "local", label: "选本地文件…" },
+                            ]}
+                        />
+                    </span>
+                    {musicId === "local" ? (
+                        <input
+                            type="file"
+                            accept="audio/*"
+                            className="text-[11px]"
+                            onChange={(event) => {
+                                const file = event.target.files?.[0] || null;
+                                setMusicFile(file);
+                            }}
+                        />
+                    ) : null}
+                    <span className="flex items-center gap-2">
+                        循环
+                        <Switch size="small" checked={musicLoop} onChange={setMusicLoop} />
+                    </span>
+                    {musicId !== "none" ? <span className="text-[11px] text-stone-400">整条铺满后自动淡出</span> : null}
+                </div>
+                {musicId !== "none" ? (
+                    <div className="grid grid-cols-2 gap-4">
+                        <label className="text-[11px] text-stone-500">
+                            原声音量 {originalVolume}%
+                            <Slider min={0} max={100} value={originalVolume} onChange={setOriginalVolume} tooltip={{ formatter: (value) => `${value}%` }} />
+                        </label>
+                        <label className="text-[11px] text-stone-500">
+                            音乐音量 {musicVolume}%
+                            <Slider min={0} max={100} value={musicVolume} onChange={setMusicVolume} tooltip={{ formatter: (value) => `${value}%` }} />
+                        </label>
+                    </div>
+                ) : null}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/10 pt-3 dark:border-white/10">
                 <div className="flex items-center gap-4 text-xs text-stone-500">
                     <span className="flex items-center gap-2">
@@ -299,7 +367,19 @@ export function VideoTimelineEditor({
                     <button
                         type="button"
                         disabled={exporting || !items.length}
-                        onClick={() => onExport(items.filter((clip) => clip.end - clip.start > 0.15), ratio, transition)}
+                        onClick={() => {
+                            const picked = musicOptions.find((item) => item.id === musicId);
+                            const music = musicId === "none"
+                                ? null
+                                : musicId === "local"
+                                  ? musicFile
+                                      ? { file: musicFile, name: musicFile.name, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100 }
+                                      : null
+                                  : picked
+                                    ? { url: picked.url, name: picked.title, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100 }
+                                    : null;
+                            onExport(items.filter((clip) => clip.end - clip.start > 0.15), ratio, transition, music);
+                        }}
                         className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-white transition disabled:opacity-50"
                     >
                         {exporting ? "正在合成…" : "导出成片"}

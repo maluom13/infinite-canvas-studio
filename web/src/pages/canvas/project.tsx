@@ -2,7 +2,7 @@ import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistenc
 
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
 import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/shot-consistency-modal";
-import { VideoTimelineEditor, type TimelineClip, type TimelineRatio } from "@/components/canvas/video-timeline-editor";
+import { VideoTimelineEditor, type TimelineClip, type TimelineMusic, type TimelineRatio } from "@/components/canvas/video-timeline-editor";
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
 import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
@@ -378,7 +378,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
     const [consistency, setConsistency] = useState<{ open: boolean; loading: boolean; rows: ConsistencyRow[] }>({ open: false, loading: false, rows: [] });
-    const [timeline, setTimeline] = useState<{ open: boolean; clips: TimelineClip[]; ratio: TimelineRatio; exporting: boolean }>({ open: false, clips: [], ratio: "keep", exporting: false });
+    const [timeline, setTimeline] = useState<{ open: boolean; clips: TimelineClip[]; ratio: TimelineRatio; exporting: boolean; musicOptions: Array<{ id: string; title: string; url: string }> }>({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
     /** 加字幕前的比例选择：默认保持原比例 */
     const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; running: boolean }>({ open: false, node: null, ratio: "keep", running: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
@@ -1509,12 +1509,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return { id: node.id, title: node.title || `片段 ${index + 1}`, url: node.metadata?.content || "", thumb, duration, start: 0, end: duration };
             }),
         );
-        setTimeline({ open: true, clips, ratio: "keep", exporting: false });
+        const musicOptions = nodesRef.current
+            .filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.content)
+            .slice(0, 20)
+            .map((node, index) => ({ id: node.id, title: node.title || `音频 ${index + 1}`, url: node.metadata?.content || "" }));
+        setTimeline({ open: true, clips, ratio: "keep", exporting: false, musicOptions });
     }, [message, selectedNodeIds]);
 
     /** 时间线导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
     const exportTimeline = useCallback(
-        async (clips: TimelineClip[], ratio: TimelineRatio, transition: number) => {
+        async (clips: TimelineClip[], ratio: TimelineRatio, transition: number, music?: TimelineMusic | null) => {
             if (!clips.length) return;
             setTimeline((prev) => ({ ...prev, exporting: true }));
             const hide = message.loading(`正在合成 ${clips.length} 段…（本地 ffmpeg）`, 0);
@@ -1524,6 +1528,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 form.append("loudness", "1");
                 form.append("trims", JSON.stringify(clips.map((clip) => ({ start: +clip.start.toFixed(2), end: +clip.end.toFixed(2) }))));
                 if (transition > 0) form.append("transition", transition.toFixed(2));
+                if (music) {
+                    const musicBlob = music.file || (music.url ? await (await fetch(music.url)).blob() : null);
+                    if (musicBlob) {
+                        form.append("music", new File([musicBlob], music.name.replace(/\.[^.]+$/, "") + ".mp3", { type: musicBlob.type || "audio/mpeg" }));
+                        form.append("loopMusic", music.loop ? "1" : "0");
+                        form.append("musicVolume", String(music.musicVolume));
+                        form.append("originalVolume", String(music.originalVolume));
+                    }
+                }
                 for (let index = 0; index < clips.length; index += 1) {
                     const response = await fetch(clips[index].url);
                     if (!response.ok) throw new Error(`第 ${index + 1} 段读不出来（可能已被清理）`);
@@ -1548,7 +1561,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     { ...videoMetadata({ url: URL.createObjectURL(output), storageKey, bytes: output.size, mimeType: "video/mp4", width: Number(result.headers.get("X-Video-Width")) || 720, height: Number(result.headers.get("X-Video-Height")) || 1280 }), posterKey: coverFile?.storageKey },
                 );
                 setNodes((prev) => [...prev, fitVideoNode({ ...created, title: `成片 · ${clips.length} 段` })]);
-                setTimeline({ open: false, clips: [], ratio: "keep", exporting: false });
+                setTimeline({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
                 message.success("成片已生成");
             } catch (error) {
                 setTimeline((prev) => ({ ...prev, exporting: false }));
@@ -4210,6 +4223,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     open={timeline.open}
                     clips={timeline.clips}
                     ratio={timeline.ratio}
+                    musicOptions={timeline.musicOptions}
                     exporting={timeline.exporting}
                     onRatioChange={(value) => setTimeline((prev) => ({ ...prev, ratio: value }))}
                     onClose={() => setTimeline((prev) => ({ ...prev, open: false }))}
