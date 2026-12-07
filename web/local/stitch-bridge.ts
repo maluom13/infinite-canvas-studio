@@ -57,14 +57,40 @@ async function decodeToMonoWav(input: string, output: string) {
 /** 把一段归一成 720x1280@24（或保留原比例），统一 aac，方便 concat 直接 copy。 */
 type Trim = { start?: number; end?: number };
 
-async function normalize(input: string, output: string, vertical: boolean, trim: Trim = {}) {
+async function probeSize(file: string) {
+    try {
+        const { stdout } = await run(FFPROBE, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file]);
+        const [w, h] = String(stdout).trim().split(",").map((item) => Number(item));
+        return { width: Number.isFinite(w) && w > 0 ? w : 720, height: Number.isFinite(h) && h > 0 ? h : 1280 };
+    } catch {
+        return { width: 720, height: 1280 };
+    }
+}
+
+/**
+ * 目标画幅：按比例裁剪填满，同时不放大画面。
+ * 竖的保持高度、横的保持宽度，另一边按比例算，偶数对齐。
+ */
+function targetSize(source: { width: number; height: number }, ratio: string) {
+    const value = ratio === "9:16" ? 9 / 16 : ratio === "1:1" ? 1 : ratio === "16:9" ? 16 / 9 : 0;
+    if (!value) return null;
+    const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+    if (value >= 1) {
+        const width = even(source.width);
+        return { width, height: even(width / value) };
+    }
+    const height = even(source.height);
+    return { width: even(height * value), height };
+}
+
+async function normalize(input: string, output: string, target: { width: number; height: number } | null, trim: Trim = {}) {
     const cut: string[] = [];
     if (typeof trim.start === "number" && trim.start > 0) cut.push("-ss", String(trim.start));
     const duration = typeof trim.end === "number" && typeof trim.start === "number" ? Math.max(0.2, trim.end - trim.start) : typeof trim.end === "number" ? trim.end : null;
     if (duration) cut.push("-t", String(duration));
     const withAudio = await hasAudio(input);
-    const vf = vertical
-        ? "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,fps=24"
+    const vf = target
+        ? `scale=${target.width}:${target.height}:force_original_aspect_ratio=increase,crop=${target.width}:${target.height},setsar=1,fps=24`
         : "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps=24";
     const args = ["-y", "-loglevel", "error", ...cut, "-i", input];
     if (!withAudio) args.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000");
@@ -125,7 +151,9 @@ export function stitchBridge(): Plugin {
                         if (!clips.length) throw new Error("没有收到视频文件");
                         if (clips.length > MAX_INPUTS) throw new Error(`一次最多拼 ${MAX_INPUTS} 段`);
 
-                        const vertical = field("ratio") === "9:16";
+                        // 画幅：用第一段的实际尺寸算目标尺寸，后续每段都按它归一
+                        const ratioField = field("ratio") || "";
+                        let targetCanvas: { width: number; height: number } | null = null;
                         // 时间线里每段的入点/出点（秒），和上传顺序一一对应
                         let trims: Trim[] = [];
                         try {
@@ -139,9 +167,10 @@ export function stitchBridge(): Plugin {
                         for (let index = 0; index < clips.length; index += 1) {
                             const source = path.join(dir, `in-${index}${path.extname(clips[index].filename) || ".mp4"}`);
                             await writeFile(source, clips[index].data);
-                            const target = path.join(dir, `seg-${String(index).padStart(3, "0")}.mp4`);
-                            await normalize(source, target, vertical, trims[index] || {});
-                            normalized.push(target);
+                            if (index === 0 && ratioField) targetCanvas = targetSize(await probeSize(source), ratioField);
+                            const segPath = path.join(dir, `seg-${String(index).padStart(3, "0")}.mp4`);
+                            await normalize(source, segPath, targetCanvas, trims[index] || {});
+                            normalized.push(segPath);
                         }
 
                         const listFile = path.join(dir, "list.txt");
