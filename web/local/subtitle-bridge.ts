@@ -46,7 +46,9 @@ async function readBody(req: import("node:http").IncomingMessage): Promise<Buffe
 /** 跑 ASR，返回 SRT 文本。 */
 async function transcribe(wav: string, maxChars: number, script: string) {
     return await new Promise<string>((resolve, reject) => {
-        const child = spawn(PYTHON, [script, MODEL(), wav, String(maxChars)], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        // Windows 上 python 输出到管道默认走 GBK，Node 按 UTF-8 解就成了替换符（画面上的方块）。
+        // 强制 utf-8 输出，比事后猜编码靠谱。
+        const child = spawn(PYTHON, [script, MODEL(), wav, String(maxChars)], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" } });
         // 必须按 Buffer 收集后再统一解码：逐块 String(chunk) 会把跨块的中文字符截断成乱码，
         // 乱码再写进文本文件，drawtext 就只能显示方块。
         const outChunks: Buffer[] = [];
