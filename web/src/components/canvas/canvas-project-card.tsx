@@ -48,7 +48,7 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     };
 
     return (
-        <article className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl bg-[#f1eee8] transition hover:bg-[#ebe6dc] dark:bg-white/5 dark:hover:bg-white/10" onClick={() => !editing && open()}>
+        <article className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl bg-[#eef1f7] transition hover:bg-[#e4e9f3] dark:bg-white/5 dark:hover:bg-white/10" onClick={() => !editing && open()}>
             <div className="relative aspect-[16/10] w-full overflow-hidden bg-stone-200/70 dark:bg-white/5">
                 {cover ? (
                     <img src={cover} alt="" className="size-full object-cover transition duration-300 group-hover:scale-[1.03]" loading="lazy" />
