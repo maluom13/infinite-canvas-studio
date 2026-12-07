@@ -1535,6 +1535,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         form.append("loopMusic", music.loop ? "1" : "0");
                         form.append("musicVolume", String(music.musicVolume));
                         form.append("originalVolume", String(music.originalVolume));
+                        form.append("duck", music.duck ? "1" : "0");
+                        form.append("duckDepth", String(music.duckDepth));
                     }
                 }
                 for (let index = 0; index < clips.length; index += 1) {

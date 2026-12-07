@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import type { Plugin } from "vite";
 
 import { runFfmpeg } from "./ffmpeg-run";
+import { encodeWav, mixWithDuck, parseWav } from "./mix-audio";
 import { parseMultipart } from "./multipart-video";
 
 const run = promisify(execFile);
@@ -146,7 +147,7 @@ export function stitchBridge(): Plugin {
                             await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", joined, "-af", "loudnorm=I=-14:TP=-1:LRA=11", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", output], { maxBuffer: 1024 * 1024 * 8 });
                         }
 
-                        // 背景音乐：循环铺满整条 + 双轨音量控制 + 0.6s 淡入淡出
+                        // 背景音乐：循环铺满整条 + 双轨音量 + 自动闪避（说话时把音乐压下去）
                         const music = parts.find((part) => part.name === "music" && part.filename && /\.(mp3|wav|m4a|aac|flac|ogg|opus)$/i.test(part.filename));
                         if (music) {
                             const mixed = path.join(dir, "mixed.mp4");
@@ -157,13 +158,32 @@ export function stitchBridge(): Plugin {
                             const musicVolume = Number(field("musicVolume")) || 0.35;
                             const originalVolume = Number(field("originalVolume")) || 1;
                             const fade = Math.min(1.5, Math.max(0, Number(field("musicFade")) || 0.6));
-                            const outAt = Math.max(0, total - fade);
-                            const filter = `[0:a]volume=${originalVolume}[a0];[1:a]volume=${musicVolume},afade=t=in:st=0:d=${fade},afade=t=out:st=${outAt.toFixed(2)}:d=${fade}[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=0[aout]`;
-                            await runFfmpeg(
-                                FFMPEG,
-                                ["-y", "-loglevel", "error", "-i", output, ...(loop ? ["-stream_loop", "-1"] : []), "-i", musicFile, "-t", total.toFixed(3), "-filter_complex", filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", mixed],
-                                { maxBuffer: 1024 * 1024 * 16 },
-                            );
+                            const duck = field("duck") !== "0";
+                            const duckDepth = Number(field("duckDepth")) || 12;
+
+                            if (duck) {
+                                // 自己算增益：把两条音轨解成 PCM，按原声电平做包络，再混音
+                                const voiceWav = path.join(dir, "voice.wav");
+                                const musicWav = path.join(dir, "bgm.wav");
+                                await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", output, "-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", voiceWav], { maxBuffer: 1024 * 1024 * 32 });
+                                await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", ...(loop ? ["-stream_loop", "-1"] : []), "-i", musicFile, "-t", total.toFixed(3), "-af", `afade=t=in:st=0:d=${fade},afade=t=out:st=${Math.max(0, total - fade).toFixed(2)}:d=${fade}`, "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", musicWav], { maxBuffer: 1024 * 1024 * 32 });
+
+                                const voice = parseWav(await readFile(voiceWav));
+                                const background = parseWav(await readFile(musicWav));
+                                const mixedAudio = mixWithDuck(voice, background, { originalVolume, musicVolume, depth: duckDepth });
+                                const mixedWav = path.join(dir, "mixed.wav");
+                                await writeFile(mixedWav, encodeWav(mixedAudio));
+
+                                await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", output, "-i", mixedWav, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", mixed], { maxBuffer: 1024 * 1024 * 16 });
+                            } else {
+                                const outAt = Math.max(0, total - fade);
+                                const filter = `[0:a]volume=${originalVolume}[a0];[1:a]volume=${musicVolume},afade=t=in:st=0:d=${fade},afade=t=out:st=${outAt.toFixed(2)}:d=${fade}[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=0[aout]`;
+                                await runFfmpeg(
+                                    FFMPEG,
+                                    ["-y", "-loglevel", "error", "-i", output, ...(loop ? ["-stream_loop", "-1"] : []), "-i", musicFile, "-t", total.toFixed(3), "-filter_complex", filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", mixed],
+                                    { maxBuffer: 1024 * 1024 * 16 },
+                                );
+                            }
                             output = mixed;
                         }
 

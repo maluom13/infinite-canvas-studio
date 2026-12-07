@@ -26,6 +26,9 @@ export type TimelineMusic = {
     loop: boolean;
     musicVolume: number;
     originalVolume: number;
+    /** 说话时自动把音乐压下去 */
+    duck: boolean;
+    duckDepth: number;
 };
 
 const fmt = (seconds: number) => {
@@ -64,6 +67,8 @@ export function VideoTimelineEditor({
     const [musicLoop, setMusicLoop] = useState(true);
     const [musicVolume, setMusicVolume] = useState(35);
     const [originalVolume, setOriginalVolume] = useState(100);
+    const [duck, setDuck] = useState(true);
+    const [duckDepth, setDuckDepth] = useState(12);
     const videoRef = useRef<HTMLVideoElement | null>(null);
 
     useEffect(() => {
@@ -337,6 +342,22 @@ export function VideoTimelineEditor({
                         </label>
                     </div>
                 ) : null}
+                {musicId !== "none" ? (
+                    <div className="flex items-center gap-3 text-[11px] text-stone-500">
+                        <span className="flex items-center gap-2">
+                            自动压低原声
+                            <Switch size="small" checked={duck} onChange={setDuck} />
+                        </span>
+                        {duck ? (
+                            <label className="flex flex-1 items-center gap-2">
+                                压深 {duckDepth} dB
+                                <Slider className="flex-1" min={4} max={24} value={duckDepth} onChange={setDuckDepth} tooltip={{ formatter: (value) => `${value} dB` }} />
+                            </label>
+                        ) : (
+                            <span className="text-stone-400">关掉后音乐与人声等音量叠加，可能出现人声被盖住</span>
+                        )}
+                    </div>
+                ) : null}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/10 pt-3 dark:border-white/10">
@@ -373,10 +394,10 @@ export function VideoTimelineEditor({
                                 ? null
                                 : musicId === "local"
                                   ? musicFile
-                                      ? { file: musicFile, name: musicFile.name, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100 }
+                                      ? { file: musicFile, name: musicFile.name, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100, duck, duckDepth }
                                       : null
                                   : picked
-                                    ? { url: picked.url, name: picked.title, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100 }
+                                    ? { url: picked.url, name: picked.title, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100, duck, duckDepth }
                                     : null;
                             onExport(items.filter((clip) => clip.end - clip.start > 0.15), ratio, transition, music);
                         }}
