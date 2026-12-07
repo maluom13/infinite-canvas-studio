@@ -3,7 +3,7 @@ import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/s
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
 import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
-import { computeVideoSize } from "@/lib/media-size";
+import { computeVideoSize, inferVideoRatio } from "@/lib/media-size";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -3986,7 +3986,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
                     viewport={viewport}
                     onAddSubtitle={addSubtitleToVideo}
-                    onRemakeVideo={(node) => { if (!remakeVideoBusy) { setRemakeVideoNode(node); remakeUploadId.current = null; } setRemakeVideoVisible(true); }}
+                    onRemakeVideo={(node) => {
+                        if (!remakeVideoBusy) {
+                            setRemakeVideoNode(node);
+                            remakeUploadId.current = null;
+                            // 以前比例固定跟着上次保存的 16:9，竖屏源视频会被强行做成横屏，
+                            // 画面整个对不上原片。打开时按源视频真实宽高推断最接近的比例。
+                            const width = node.metadata?.naturalWidth || node.width;
+                            const height = node.metadata?.naturalHeight || node.height;
+                            if (width > 0 && height > 0) setRemakeVideoRatio(inferVideoRatio(`${Math.round(width)}x${Math.round(height)}`));
+                        }
+                        setRemakeVideoVisible(true);
+                    }}
                     onSplitScenes={async (node) => {
                         if (!node.metadata?.content) return;
                         const notice = message.loading({ content: "正在检测并拆分镜头，请勿刷新页面…", duration: 0 });

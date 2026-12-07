@@ -25,6 +25,14 @@ if mode == "segments":
         end = min(start + 10, duration)
         scenes.append((start, end))
         start = end
+    # 尾段太短：Muse 视频有最小时长（约 4 秒），以前短尾段提交时会被拉到 4 秒，
+    # 结果比原片长、内容被拉伸，画面跟原片对不上。这里把不足最小时长的尾段并入上一段，
+    # 让每一段都是「按真实时长提交、不长于原片」。
+    MIN_SEGMENT_SECONDS = 4.0
+    if len(scenes) > 1 and scenes[-1][1] - scenes[-1][0] < MIN_SEGMENT_SECONDS:
+        last_start, _ = scenes.pop()
+        prev_start, _ = scenes[-1]
+        scenes[-1] = (prev_start, last_start + (duration - last_start))
 else:
     scenes = [(start.get_seconds(), end.get_seconds()) for start, end in detect(source, AdaptiveDetector())]
 
