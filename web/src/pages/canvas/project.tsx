@@ -1446,6 +1446,60 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
     }, [message, selectedNodeIds, setNodes]);
 
+    /** 本地给视频加字幕：离线识别 → SRT → ffmpeg 烧进画面 → 生成「字幕版」节点连在右侧。 */
+    const addSubtitleToVideo = useCallback(
+        async (node: CanvasNodeData) => {
+            const source = node.metadata?.content;
+            if (!source) {
+                message.warning("这个节点还没有视频");
+                return;
+            }
+            const hide = message.loading("正在本地识别语音并烧字幕…（离线运行，可能要一两分钟）", 0);
+            try {
+                const response = await fetch(source);
+                if (!response.ok) throw new Error("源视频读不出来（可能已被清理）");
+                const blob = await response.blob();
+                const form = new FormData();
+                form.append("video", new File([blob], "in.mp4", { type: blob.type || "video/mp4" }));
+                form.append("fontSize", "20");
+                form.append("maxChars", "14");
+                const result = await fetch("/local-subtitle", { method: "POST", body: form });
+                if (!result.ok) {
+                    const detail = await result.json().catch(() => ({ error: "" }));
+                    throw new Error(detail.error || `加字幕失败（HTTP ${result.status}）`);
+                }
+                const output = await result.blob();
+                const storageKey = `video:${nanoid()}`;
+                await setMediaBlob(storageKey, output);
+                const cover = await captureVideoCover(output).catch(() => null);
+                const coverFile = cover ? await uploadImage(cover).catch(() => null) : null;
+                const created = createCanvasNode(
+                    CanvasNodeType.Video,
+                    { x: node.position.x + node.width + 120, y: node.position.y },
+                    {
+                        ...videoMetadata({
+                            url: URL.createObjectURL(output),
+                            storageKey,
+                            width: node.metadata?.naturalWidth || 720,
+                            height: node.metadata?.naturalHeight || 1280,
+                            bytes: output.size,
+                            mimeType: "video/mp4",
+                        }),
+                        posterKey: coverFile?.storageKey,
+                    },
+                );
+                setNodes((prev) => [...prev, { ...created, title: "字幕版" }]);
+                setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: created.id }]);
+                message.success("字幕版已生成，连在原视频右侧");
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "加字幕失败");
+            } finally {
+                hide();
+            }
+        },
+        [message, setConnections, setNodes],
+    );
+
     const undoCanvas = useCallback(() => {
         const previous = historyRef.current.past.pop();
         const current = lastHistoryRef.current;
@@ -3899,6 +3953,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 <CanvasNodeHoverToolbar
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
                     viewport={viewport}
+                    onAddSubtitle={addSubtitleToVideo}
                     onRemakeVideo={(node) => { if (!remakeVideoBusy) { setRemakeVideoNode(node); remakeUploadId.current = null; } setRemakeVideoVisible(true); }}
                     onSplitScenes={async (node) => {
                         if (!node.metadata?.content) return;
