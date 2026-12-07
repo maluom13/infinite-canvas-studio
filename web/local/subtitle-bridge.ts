@@ -183,7 +183,15 @@ export function subtitleBridge(): Plugin {
                         await copyFile(font.file, path.join(dir, "fonts", "cjk.ttc"));
                         const fontFile = "fonts/cjk.ttc";
 
-                        const { width, height } = await probeSize(input);
+                        const source = await probeSize(input);
+                        const ratioKey = field("ratio") || "keep";
+                        const ratioValue = ratioKey === "9:16" ? 9 / 16 : ratioKey === "1:1" ? 1 : ratioKey === "16:9" ? 16 / 9 : 0;
+                        // 原比例就把源尺寸原样用；选了比例就按"保持高度、宽度按比例"来，偶数对齐
+                        const targetH = source.height - (source.height % 2);
+                        const targetW = ratioValue ? Math.max(2, Math.round((targetH * ratioValue) / 2) * 2) : source.width - (source.width % 2);
+                        const width = targetW;
+                        const height = targetH;
+                        const scaleFilter = ratioValue ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},setsar=1,` : "";
                         // 先把每句按 maxChars 折成多行：中文按字宽 ≈ 1em 估算，超出画面就会像之前那样被裁掉
                         const wrapped = cues.map((cue) => wrapText(cue.text, maxChars));
                         const longest = Math.max(...wrapped.map((lines) => Math.max(...lines.map((line) => line.length))), 1);
@@ -213,7 +221,7 @@ export function subtitleBridge(): Plugin {
 
                         await runFfmpeg(
                             SUBTITLE_FFMPEG,
-                            ["-y", "-loglevel", "error", "-i", "in.mp4", "-vf", filters.join(","), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"],
+                            ["-y", "-loglevel", "error", "-i", "in.mp4", "-vf", scaleFilter + filters.join(","), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"],
                             { cwd: dir },
                         );
 
@@ -222,6 +230,9 @@ export function subtitleBridge(): Plugin {
                         res.setHeader("Content-Type", "video/mp4");
                         res.setHeader("Content-Length", String(data.byteLength));
                         res.setHeader("X-Subtitle-Lines", String(cues.length));
+                        res.setHeader("X-Video-Width", String(width));
+                        res.setHeader("X-Video-Height", String(height));
+                        res.setHeader("Access-Control-Expose-Headers", "X-Subtitle-Lines, X-Video-Width, X-Video-Height");
                         if (field("debug") === "1") { res.setHeader("X-Cue-Text", encodeURIComponent(cues.map((cue) => cue.text).join(" | "))); }
                         res.end(data);
                     } catch (error) {

@@ -1,4 +1,6 @@
 import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistency";
+
+type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
 import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/shot-consistency-modal";
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
@@ -27,7 +29,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
-import { App, Button, Input, Modal, Select } from "antd";
+import { App, Button, Input, Modal, Radio, Select } from "antd";
 import { ModelPicker } from "@/components/model-picker";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { ActiveConnectionPath, ConnectionPath } from "@/components/canvas/canvas-connections";
@@ -375,6 +377,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
     const [consistency, setConsistency] = useState<{ open: boolean; loading: boolean; rows: ConsistencyRow[] }>({ open: false, loading: false, rows: [] });
+    /** 加字幕前的比例选择：默认保持原比例 */
+    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; running: boolean }>({ open: false, node: null, ratio: "keep", running: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [isNodeResizing, setIsNodeResizing] = useState(false);
@@ -1450,8 +1454,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
     }, [message, selectedNodeIds, setNodes]);
 
     /** 本地给视频加字幕：离线识别 → SRT → ffmpeg 烧进画面 → 生成「字幕版」节点连在右侧。 */
+    const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
+        if (!node.metadata?.content) {
+            message.warning("这个节点还没有视频");
+            return;
+        }
+        setSubtitleDialog({ open: true, node, ratio: "keep", running: false });
+    }, [message]);
+
     const addSubtitleToVideo = useCallback(
-        async (node: CanvasNodeData) => {
+        async (node: CanvasNodeData, ratio: SubtitleRatio) => {
             const source = node.metadata?.content;
             if (!source) {
                 message.warning("这个节点还没有视频");
@@ -1464,8 +1476,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const blob = await response.blob();
                 const form = new FormData();
                 form.append("video", new File([blob], "in.mp4", { type: blob.type || "video/mp4" }));
-                form.append("fontSize", "20");
                 form.append("maxChars", "14");
+                form.append("ratio", ratio);
                 const result = await fetch("/local-subtitle", { method: "POST", body: form });
                 if (!result.ok) {
                     const detail = await result.json().catch(() => ({ error: "" }));
@@ -1483,8 +1495,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         ...videoMetadata({
                             url: URL.createObjectURL(output),
                             storageKey,
-                            width: node.metadata?.naturalWidth || 720,
-                            height: node.metadata?.naturalHeight || 1280,
+                            width: Number(result.headers.get("X-Video-Width")) || node.metadata?.naturalWidth || 720,
+                            height: Number(result.headers.get("X-Video-Height")) || node.metadata?.naturalHeight || 1280,
                             bytes: output.size,
                             mimeType: "video/mp4",
                         }),
@@ -3985,7 +3997,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 <CanvasNodeHoverToolbar
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
                     viewport={viewport}
-                    onAddSubtitle={addSubtitleToVideo}
+                    onAddSubtitle={openSubtitleDialog}
                     onRemakeVideo={(node) => {
                         if (!remakeVideoBusy) {
                             setRemakeVideoNode(node);
@@ -4086,6 +4098,30 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ) : null}
 
                 <ShotConsistencyModal open={consistency.open} loading={consistency.loading} rows={consistency.rows} onClose={() => setConsistency((prev) => ({ ...prev, open: false }))} />
+
+                <Modal
+                    open={subtitleDialog.open}
+                    onCancel={() => setSubtitleDialog((prev) => ({ ...prev, open: false }))}
+                    title="加字幕"
+                    centered
+                    width={420}
+                    okText={subtitleDialog.running ? "识别中…" : "开始识别并烧录"}
+                    okButtonProps={{ loading: subtitleDialog.running }}
+                    onOk={() => {
+                        const target = subtitleDialog.node;
+                        if (!target) return;
+                        setSubtitleDialog((prev) => ({ ...prev, open: false }));
+                        void addSubtitleToVideo(target, subtitleDialog.ratio);
+                    }}
+                >
+                    <p className="mb-3 text-xs text-stone-500">画幅决定字幕落在什么尺寸的画面上：选「保持原比例」就完全不裁剪。</p>
+                    <Radio.Group value={subtitleDialog.ratio} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, ratio: event.target.value as SubtitleRatio }))} optionType="button" buttonStyle="solid">
+                        <Radio.Button value="keep">保持原比例</Radio.Button>
+                        <Radio.Button value="9:16">竖屏 9:16</Radio.Button>
+                        <Radio.Button value="1:1">方形 1:1</Radio.Button>
+                        <Radio.Button value="16:9">横屏 16:9</Radio.Button>
+                    </Radio.Group>
+                </Modal>
 
                 {selectedNodeIds.size > 1 ? (
                     <div
