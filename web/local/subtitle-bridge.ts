@@ -59,7 +59,21 @@ async function transcribe(wav: string, maxChars: number, script: string) {
         child.once("error", (error) => { clearTimeout(timer); reject(error); });
         child.once("close", (code) => {
             clearTimeout(timer);
-            if (code === 0) resolve(Buffer.concat(outChunks).toString("utf8").trim());
+            if (code === 0) {
+                const raw = Buffer.concat(outChunks);
+                // 双保险：脚本里虽然强制了 utf-8，但不同 python 版本/环境的 stdout 编码不一定听话。
+                // 先按 utf-8 解，出现替换符就试 GBK；都不行就把替换符剔掉，宁可少一个字也不要显示方块。
+                let text = raw.toString("utf8");
+                if (text.includes("\uFFFD")) {
+                    try {
+                        const alt = new TextDecoder("gbk").decode(raw);
+                        if (alt && !alt.includes("\uFFFD")) text = alt;
+                    } catch {
+                        // 没有 gbk 解码器就算了
+                    }
+                }
+                resolve(text.replace(/\uFFFD/g, "").trim());
+            }
             else reject(new Error(err.trim() || `语音识别退出码 ${code}`));
         });
     });
