@@ -20,7 +20,7 @@ export function ShotConsistencyModal({ open, loading, rows, onClose }: { open: b
     return (
         <Modal open={open} onCancel={onClose} footer={null} width={720} centered title="跨镜一致性检查" destroyOnHidden>
             <p className="mb-3 text-xs text-stone-500">
-                按从左到右的顺序两两比较：结构（构图/姿态）与色调（光线/色温）。只做提醒，不替你改判——人物脸是否同一张，仍要人眼确认。
+                按从左到右的顺序两两比较。判定主要看**色调差**（打光/场景/服色），结构差在有人物运动的镜头里噪声大，只作参考。只提醒、不改判——脸是不是同一张，仍要人眼确认。
             </p>
             {loading ? (
                 <div className="py-10 text-center text-sm text-stone-500">正在逐镜比对…</div>
@@ -40,8 +40,8 @@ export function ShotConsistencyModal({ open, loading, rows, onClose }: { open: b
                                     </div>
                                     {row.comparison ? (
                                         <div className="mt-1 flex items-center gap-3 text-stone-500">
-                                            <span>结构差 {(row.comparison.structure * 100).toFixed(0)}%</span>
-                                            <span>色调差 {(row.comparison.tone * 100).toFixed(0)}</span>
+                                            <span>结构 {(row.comparison.structure * 100).toFixed(0)}%（参考）</span>
+                                            <span>色调 {(row.comparison.tone * 100).toFixed(0)}</span>
                                         </div>
                                     ) : null}
                                 </div>

@@ -12,11 +12,20 @@
 
 export type ShotSignature = { dhash: string; tone: number[]; aspect: number };
 
+/**
+ * 阈值来自实测（同一段片子不同时间点 vs 跨片）：
+ *   同片 0s vs 4s：结构 0.50、色调 1.11   ｜ 同片 0s vs 8s：结构 0.375、色调 1.02
+ *   跨片对比：      结构 0.516、色调 1.63
+ * 结论：这类人像镜头里人一动，结构指纹就变，**结构指标分辨力有限，只作参考**；
+ * 色调差（打光/场景/服色）才是更稳的信号。所以判定主要看 tone，structure 只兜极端情况。
+ */
 export const THRESHOLDS = {
-    /** dHash 汉明距离占比；同一个人换机位通常 < 0.18，换人/换场景往往 > 0.3 */
-    structure: 0.2,
-    /** 色调直方图 L1 距离（0~2）；同一场光线下通常 < 0.25 */
-    tone: 0.28,
+    /** 结构差达到这个值才算"真跳"，普通运镜/肢体动作到不了 */
+    structure: 0.6,
+    /** 色调差 ≥ 这个值提示"可能不是同一条光线/场景" */
+    tone: 1.25,
+    /** 色调差 ≥ 这个值基本可以断定换场 */
+    toneStrong: 1.55,
 };
 
 const HUE_BINS = 12;
@@ -105,6 +114,6 @@ export function compareShots(a: ShotSignature, b: ShotSignature): ShotComparison
     let toneDiff = 0;
     for (let i = 0; i < a.tone.length; i += 1) toneDiff += Math.abs((a.tone[i] || 0) - (b.tone[i] || 0));
     const tone = toneDiff;
-    const verdict = structure > THRESHOLDS.structure * 1.6 || tone > THRESHOLDS.tone * 1.6 ? "diff" : structure > THRESHOLDS.structure || tone > THRESHOLDS.tone ? "warn" : "ok";
+    const verdict = tone >= THRESHOLDS.toneStrong || structure >= THRESHOLDS.structure ? "diff" : tone >= THRESHOLDS.tone ? "warn" : "ok";
     return { structure, tone, verdict };
 }

@@ -1,32 +1,49 @@
-import { describe, expect, test } from "bun:test";
+import assert from "node:assert/strict";
+import test from "node:test";
+
 import { compareShots, THRESHOLDS, type ShotSignature } from "./shot-consistency";
 
 const make = (bits: string, tone: number[]): ShotSignature => ({ dhash: bits, tone, aspect: 0.5625 });
-
-describe("跨镜一致性判定", () => {
-    test("结构色调都接近 → 一致", () => {
-        const a = make("1010101010101010", [0.5, 0.3, 0.2]);
-        const result = compareShots(a, a);
-        expect(result.verdict).toBe("ok");
-        expect(result.structure).toBe(0);
-        expect(result.tone).toBe(0);
+/** 20 桶的稠密直方图，方便按 L1 距离精确构造样本 */
+const dense = (bins: number[]) => {
+    const tone = new Array(20).fill(0);
+    bins.forEach((value, index) => {
+        tone[index] = value;
     });
+    return tone;
+};
 
-    test("结构略变、色调稳 → 可疑", () => {
-        const a = make("1010101010101010", [0.5, 0.3, 0.2]);
-        const b = make("1010101001100110", [0.52, 0.28, 0.2]); // 结构差 25%，色调几乎不变
-        const result = compareShots(a, b);
-        expect(result.verdict).toBe("warn");
-    });
+test("同一份签名 → 一致", () => {
+    const a = make("1010101010101010", dense([0.7, 0.1, 0.1, 0.1]));
+    const result = compareShots(a, a);
+    assert.equal(result.verdict, "ok");
+    assert.equal(result.structure, 0);
+    assert.equal(result.tone, 0);
+});
 
-    test("结构和色调同时大改 → 差异大", () => {
-        const a = make("1111111111111111", [0.9, 0.05, 0.05]);
-        const b = make("0000000000000000", [0.05, 0.9, 0.05]);
-        expect(compareShots(a, b).verdict).toBe("diff");
-    });
+test("结构整体翻转 → 差异大（极端情况靠结构兜）", () => {
+    const a = make("1010101010101010", dense([0.7, 0.1, 0.1, 0.1]));
+    const b = make("0101010101010101", dense([0.7, 0.1, 0.1, 0.1]));
+    assert.equal(compareShots(a, b).verdict, "diff");
+});
 
-    test("阈值本身是有意义的正数", () => {
-        expect(THRESHOLDS.structure).toBeGreaterThan(0);
-        expect(THRESHOLDS.tone).toBeGreaterThan(0);
-    });
+test("色调 L1 ≈ 1.3 → 可疑（实测同片 1.0~1.1、跨片 1.6+）", () => {
+    const a = make("1010101010101010", dense([0.7, 0.1, 0.1, 0.1]));
+    const b = make("1010101010101010", dense([0.05, 0.3, 0.3, 0.35]));
+    const result = compareShots(a, b);
+    assert.equal(result.verdict, "warn");
+    assert.ok(result.tone > THRESHOLDS.tone && result.tone < THRESHOLDS.toneStrong);
+});
+
+test("色调分布完全错开（L1 = 2）→ 差异大", () => {
+    const a = make("1010101010101010", dense([0.7, 0.1, 0.1, 0.1]));
+    const flat = new Array(20).fill(0);
+    flat[19] = 1;
+    const b = make("1010101010101010", flat);
+    assert.equal(compareShots(a, b).verdict, "diff");
+});
+
+test("阈值单调且为正", () => {
+    assert.ok(THRESHOLDS.structure > 0);
+    assert.ok(THRESHOLDS.tone < THRESHOLDS.toneStrong);
 });
