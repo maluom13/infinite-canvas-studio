@@ -225,8 +225,10 @@ export function subtitleBridge(): Plugin {
                         const ratioKey = field("ratio") || "keep";
                         const ratioValue = ratioKey === "9:16" ? 9 / 16 : ratioKey === "1:1" ? 1 : ratioKey === "16:9" ? 16 / 9 : 0;
                         // 原比例就把源尺寸原样用；选了比例就按"保持高度、宽度按比例"来，偶数对齐
-                        const targetH = source.height - (source.height % 2);
-                        const targetW = ratioValue ? Math.max(2, Math.round((targetH * ratioValue) / 2) * 2) : source.width - (source.width % 2);
+                        // 和成片拼接同一套规则：横的保宽、竖的保高，不放大画面
+                        const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
+                        const targetH = ratioValue && ratioValue >= 1 ? even((source.width - (source.width % 2)) / ratioValue) : source.height - (source.height % 2);
+                        const targetW = ratioValue ? (ratioValue >= 1 ? source.width - (source.width % 2) : even(targetH * ratioValue)) : source.width - (source.width % 2);
                         const width = targetW;
                         const height = targetH;
                         const scaleFilter = ratioValue ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},setsar=1,` : "";
