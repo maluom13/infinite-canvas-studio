@@ -29,6 +29,16 @@ async function readBody(req: import("node:http").IncomingMessage): Promise<Buffe
     return Buffer.concat(chunks);
 }
 
+async function probeDuration(file: string) {
+    try {
+        const { stdout } = await run(FFPROBE, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file]);
+        const value = Number(String(stdout).trim());
+        return Number.isFinite(value) && value > 0 ? value : 0;
+    } catch {
+        return 0;
+    }
+}
+
 async function hasAudio(file: string) {
     try {
         const { stdout } = await run(FFPROBE, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", file]);
@@ -100,7 +110,34 @@ export function stitchBridge(): Plugin {
                         const listFile = path.join(dir, "list.txt");
                         await writeFile(listFile, normalized.map((file) => `file '${file.replace(/\\/g, "/")}'`).join("\n"), "utf8");
                         const joined = path.join(dir, "joined.mp4");
-                        await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", joined], { maxBuffer: 1024 * 1024 * 8 });
+                        const fadeSeconds = Math.max(0, Math.min(1.2, Number(field("transition")) || 0));
+                        const durations = fadeSeconds ? await Promise.all(normalized.map((file) => probeDuration(file))) : [];
+                        const canFade = fadeSeconds > 0 && normalized.length > 1 && durations.every((item) => item > fadeSeconds * 2);
+
+                        if (canFade) {
+                            // 转场：xfade 逐段接，音轨 acrossfade；offset 按累计时长减掉已重叠的部分
+                            const inputs = normalized.flatMap((file) => ["-i", file]);
+                            const parts: string[] = [];
+                            let offset = durations[0] - fadeSeconds;
+                            let videoLabel = "0:v";
+                            let audioLabel = "0:a";
+                            for (let index = 1; index < normalized.length; index += 1) {
+                                const nextVideo = `v${index}`;
+                                const nextAudio = `a${index}`;
+                                parts.push(`[${videoLabel}][${index}:v]xfade=transition=fade:duration=${fadeSeconds.toFixed(2)}:offset=${offset.toFixed(3)}[${nextVideo}]`);
+                                parts.push(`[${audioLabel}][${index}:a]acrossfade=d=${fadeSeconds.toFixed(2)}:c1=tri:c2=tri[${nextAudio}]`);
+                                videoLabel = nextVideo;
+                                audioLabel = nextAudio;
+                                offset += durations[index] - fadeSeconds;
+                            }
+                            await runFfmpeg(
+                                FFMPEG,
+                                ["-y", "-loglevel", "error", ...inputs, "-filter_complex", parts.join(";"), "-map", `[${videoLabel}]`, "-map", `[${audioLabel}]`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", joined],
+                                { maxBuffer: 1024 * 1024 * 16 },
+                            );
+                        } else {
+                            await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", joined], { maxBuffer: 1024 * 1024 * 8 });
+                        }
 
                         let output = joined;
                         if (loudness) {

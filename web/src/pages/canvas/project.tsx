@@ -1514,7 +1514,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     /** 时间线导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
     const exportTimeline = useCallback(
-        async (clips: TimelineClip[], ratio: TimelineRatio) => {
+        async (clips: TimelineClip[], ratio: TimelineRatio, transition: number) => {
             if (!clips.length) return;
             setTimeline((prev) => ({ ...prev, exporting: true }));
             const hide = message.loading(`正在合成 ${clips.length} 段…（本地 ffmpeg）`, 0);
@@ -1523,6 +1523,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 form.append("ratio", ratio === "keep" ? "" : ratio);
                 form.append("loudness", "1");
                 form.append("trims", JSON.stringify(clips.map((clip) => ({ start: +clip.start.toFixed(2), end: +clip.end.toFixed(2) }))));
+                if (transition > 0) form.append("transition", transition.toFixed(2));
                 for (let index = 0; index < clips.length; index += 1) {
                     const response = await fetch(clips[index].url);
                     if (!response.ok) throw new Error(`第 ${index + 1} 段读不出来（可能已被清理）`);
