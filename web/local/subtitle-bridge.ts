@@ -1,40 +1,41 @@
 /**
- * 本地「加字幕」：视频 → 离线识别 → SRT → 烧进画面。
+ * 本地「加字幕」：视频 → 离线识别 → 带时间轴的句子 → 直接画在画面上。
  *
- * 全离线：vosk 小模型（data/asr）+ 本机 ffmpeg（libass 烧字幕），不花额度、不上传云端。
- * 只做一件事：把话说清楚的那几句压在画面下方，样式固定成短视频常见的样子。
+ * 为什么不用 libass（`subtitles` 滤镜）：
+ *   Windows 上 libass 找不到中文字体，烧出来全是问号方块；指定 fontsdir 时，
+ *   绝对路径的盘符冒号还要转义，而走命令行兜底时反斜杠会被吃掉。
+ *   试过三种写法都不稳，所以改成 `drawtext`：字体用**相对文件名**、文案用**文本文件**，
+ *   完全没有冒号转义和 text 转义的问题，同一条命令在服务和命令行里表现一致。
+ *
+ * 全离线：vosk 小模型（data/asr）+ 本机 ffmpeg，不花额度、不上传云端。
  */
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import type { Plugin } from "vite";
 
 import { runFfmpeg } from "./ffmpeg-run";
 import { parseMultipart } from "./multipart-video";
-import { dataPath, FFMPEG, PYTHON } from "./runtime-paths";
-
-const run = promisify(execFile);
+import { dataPath, FFMPEG, FFPROBE, PYTHON } from "./runtime-paths";
 
 const MODEL = () => dataPath("asr", "vosk-model-small-cn-0.22");
-/** 优先用系统里带 libass 的完整版 ffmpeg；video-tools 里那个 essentials 版偶尔在服务里起不来。 */
+/** 优先用系统里的完整版 ffmpeg；video-tools 里那个 essentials 版偶尔在服务里起不来。 */
 const SUBTITLE_FFMPEG = (() => {
-    const candidates = [process.env.CANVAS_FFMPEG_SUBTITLE, "C:/Users/" + (process.env.USERNAME || "") + "/AppData/Local/Microsoft/WinGet/Links/ffmpeg.exe", FFMPEG];
-    const existing = candidates.find((item) => item && existsSync(item));
-    return existing || FFMPEG;
+    const winget = `${process.env.LOCALAPPDATA || "C:/Users/" + (process.env.USERNAME || "")}/Microsoft/WinGet/Links/ffmpeg.exe`;
+    const candidates = [process.env.CANVAS_FFMPEG_SUBTITLE, winget, FFMPEG];
+    return candidates.find((item) => item && existsSync(item)) || FFMPEG;
 })();
-/**
- * libass 在 Windows 上默认找不到中文字体，烧出来全是问号方块。
- * 做法：把系统里的中文字体复制进临时目录，再用 fontsdir 指过去。
- */
-const FONT_CANDIDATES: Array<{ file: string; family: string }> = [
-    { file: "C:/Windows/Fonts/msyh.ttc", family: "Microsoft YaHei" },
-    { file: "C:/Windows/Fonts/msyhbd.ttc", family: "Microsoft YaHei" },
-    { file: "C:/Windows/Fonts/simhei.ttf", family: "SimHei" },
-    { file: "C:/Windows/Fonts/simsun.ttc", family: "SimSun" },
+/** 中文字体候选：msyhbd（粗）→ msyh（常规）→ simhei */
+const FONT_CANDIDATES = [
+    { file: "C:/Windows/Fonts/msyhbd.ttc" },
+    { file: "C:/Windows/Fonts/msyh.ttc" },
+    { file: "C:/Windows/Fonts/simhei.ttf" },
+    { file: "C:/Windows/Fonts/simsun.ttc" },
 ];
+
+type Cue = { start: number; end: number; text: string };
 
 async function readBody(req: import("node:http").IncomingMessage): Promise<Buffer> {
     const chunks: Buffer[] = [];
@@ -60,6 +61,38 @@ async function transcribe(wav: string, maxChars: number, script: string) {
     });
 }
 
+const toSeconds = (stamp: string) => {
+    const [h, m, rest] = stamp.split(":");
+    const seconds = Number(rest.replace(",", "."));
+    return Number(h) * 3600 + Number(m) * 60 + seconds;
+};
+
+/** 解析我们自己的 SRT（格式固定）。 */
+function parseSrt(text: string): Cue[] {
+    const cues: Cue[] = [];
+    for (const block of text.split(/\r?\n\r?\n/)) {
+        const lines = block.split(/\r?\n/).filter(Boolean);
+        if (lines.length < 2) continue;
+        const timeLine = lines.find((line) => line.includes("-->"));
+        if (!timeLine) continue;
+        const [from, to] = timeLine.split("-->").map((item) => item.trim());
+        const body = lines.slice(lines.indexOf(timeLine) + 1).join(" ").trim();
+        if (!body) continue;
+        cues.push({ start: toSeconds(from), end: toSeconds(to), text: body });
+    }
+    return cues;
+}
+
+async function probeHeight(video: string) {
+    try {
+        const { stdout } = await runFfmpeg(FFPROBE, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height", "-of", "csv=p=0", video]);
+        const value = Number(String(stdout).trim());
+        return Number.isFinite(value) && value > 0 ? value : 1280;
+    } catch {
+        return 1280;
+    }
+}
+
 export function subtitleBridge(): Plugin {
     return {
         name: "local-subtitle-bridge",
@@ -83,44 +116,52 @@ export function subtitleBridge(): Plugin {
                         const video = parts.find((part) => part.filename && /\.(mp4|mov|webm|m4v)$/i.test(part.filename));
                         const field = (name: string) => parts.find((part) => part.name === name && !part.filename)?.data.toString("utf8") ?? "";
                         if (!video) throw new Error("没有收到视频文件");
-                        const fontSize = Number(field("fontSize")) || 20;
-                        const marginV = Number(field("marginV")) || 48;
                         const maxChars = Number(field("maxChars")) || 14;
+                        const marginRatio = Number(field("marginRatio")) || 0.07;
 
                         const input = path.join(dir, "in.mp4");
                         await writeFile(input, video.data);
-                        if (video.data.byteLength < 1024) throw new Error(`收到的视频只有 ${video.data.byteLength} 字节，上传可能失败`);
                         const wav = path.join(dir, "audio.wav");
-                        await runFfmpeg(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav], { maxBuffer: 1024 * 1024 * 8 });
+                        await runFfmpeg(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
 
                         const srt = await transcribe(wav, maxChars, script);
                         if (!srt.trim()) throw new Error("没有识别到说话内容（可能是纯音乐或无人声）");
-                        await writeFile(path.join(dir, "sub.srt"), srt, "utf8");
+                        const cues = parseSrt(srt);
+                        if (!cues.length) throw new Error("识别结果里没有可用的句子");
 
+                        // 字体：复制成相对文件名，drawtext 只认文件，不查系统字体库
                         const font = FONT_CANDIDATES.find((item) => existsSync(item.file));
-                        // 不用绝对路径：subtitles 滤镜里的盘符冒号要转义，而走 cmd 兜底时反斜杠会被吃掉。
-                        // 直接把字体复制到临时目录，用相对目录 "fonts"，两条调用路径都不会出问题。
-                        let fontDir = "";
-                        if (font) {
-                            await mkdir(path.join(dir, "fonts"), { recursive: true });
-                            const copied = path.join(dir, "fonts", path.basename(font.file));
-                            try {
-                                await copyFile(font.file, copied);
-                                if (existsSync(copied)) fontDir = "fonts";
-                            } catch {
-                                fontDir = "";
-                            }
-                        }
-                        const style = `FontName=${font?.family || "Microsoft YaHei"},FontSize=${fontSize},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=${marginV},Bold=1`;
-                        const output = path.join(dir, "out.mp4");
-                        // cwd 设在临时目录、用相对文件名，绕开 Windows 盘符冒号在 subtitles 滤镜里的转义坑
-                        await runFfmpeg(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", "in.mp4", "-vf", (fontDir ? `subtitles=sub.srt:fontsdir=${fontDir}:force_style='${style}'` : `subtitles=sub.srt:force_style='${style}'`), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"], { cwd: dir, maxBuffer: 1024 * 1024 * 8 });
+                        if (!font) throw new Error("系统里找不到中文字体（msyh / simhei / simsun）");
+                        await mkdir(path.join(dir, "fonts"), { recursive: true });
+                        await copyFile(font.file, path.join(dir, "fonts", "cjk.ttc"));
+                        const fontFile = "fonts/cjk.ttc";
 
-                        const data = await readFile(output);
+                        const height = await probeHeight(input);
+                        const fontSize = Math.max(26, Math.min(76, Math.round(height * 0.042)));
+                        const border = Math.max(2, Math.round(fontSize * 0.1));
+                        const margin = Math.round(height * marginRatio);
+
+                        // 每句一个 drawtext，串在一条滤镜链里；文案写进文件，避开转义
+                        const filters: string[] = [];
+                        for (let index = 0; index < cues.length; index += 1) {
+                            const name = `cue-${index}.txt`;
+                            await writeFile(path.join(dir, name), cues[index].text, "utf8");
+                            filters.push(
+                                `drawtext=fontfile=${fontFile}:textfile=${name}:expansion=none:x=(w-text_w)/2:y=h-text_h-${margin}:fontsize=${fontSize}:fontcolor=white:borderw=${border}:bordercolor=black@0.9:enable='between(t,${cues[index].start.toFixed(3)},${cues[index].end.toFixed(3)})'`,
+                            );
+                        }
+
+                        await runFfmpeg(
+                            SUBTITLE_FFMPEG,
+                            ["-y", "-loglevel", "error", "-i", "in.mp4", "-vf", filters.join(","), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"],
+                            { cwd: dir },
+                        );
+
+                        const data = await readFile(path.join(dir, "out.mp4"));
                         res.statusCode = 200;
                         res.setHeader("Content-Type", "video/mp4");
                         res.setHeader("Content-Length", String(data.byteLength));
-                        res.setHeader("X-Subtitle-Lines", String(srt.split("\n\n").length));
+                        res.setHeader("X-Subtitle-Lines", String(cues.length));
                         res.end(data);
                     } catch (error) {
                         failed = true;
