@@ -98,6 +98,16 @@ function wrapText(text: string, maxChars: number): string[] {
     return result;
 }
 
+/**
+ * 只保留字体一定有字形的字符：ASCII 可见字符、CJK 汉字、CJK 标点、全角符号。
+ * vosk 偶尔会吐出一个字体里没有的码位（画面上就是一个空方块），这里直接剔掉。
+ */
+function sanitizeText(text: string): string {
+    return text
+        .replace(/[\uFFFD\u200B-\u200F\u2028\u2029\uFEFF]/g, "")
+        .replace(/[^\u0020-\u007E\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF\u2010-\u201F\u00B7]/g, "");
+}
+
 const toSeconds = (stamp: string) => {
     const [h, m, rest] = stamp.split(":");
     const seconds = Number(rest.replace(",", "."));
@@ -113,7 +123,7 @@ function parseSrt(text: string): Cue[] {
         const timeLine = lines.find((line) => line.includes("-->"));
         if (!timeLine) continue;
         const [from, to] = timeLine.split("-->").map((item) => item.trim());
-        const body = lines.slice(lines.indexOf(timeLine) + 1).join(" ").trim();
+        const body = sanitizeText(lines.slice(lines.indexOf(timeLine) + 1).join(" ").trim());
         if (!body) continue;
         cues.push({ start: toSeconds(from), end: toSeconds(to), text: body });
     }
@@ -204,6 +214,7 @@ export function subtitleBridge(): Plugin {
                         res.setHeader("Content-Type", "video/mp4");
                         res.setHeader("Content-Length", String(data.byteLength));
                         res.setHeader("X-Subtitle-Lines", String(cues.length));
+                        if (field("debug") === "1") { res.setHeader("X-Cue-Text", encodeURIComponent(cues.map((cue) => cue.text).join(" | "))); }
                         res.end(data);
                     } catch (error) {
                         failed = true;
