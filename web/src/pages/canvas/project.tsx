@@ -1652,10 +1652,87 @@ const loadedProjectIdRef = useRef<string | null>(null);
             hide();
             message.success(`检测到约 ${beat.bpm.toFixed(0)} BPM，按节拍铺了 ${clips.length} 个镜头`);
             const music: TimelineMusic = { url: audio.metadata.content, name: audio.title || "背景音乐", loop: false, musicVolume: 1, originalVolume: 0, duck: false, duckDepth: 0 };
-            await exportTimeline(clips, "9:16", 0, music);
+            await exportTimeline(clips, "9:16", 0, "fade", music);
         } catch (error) {
             hide();
             message.error(error instanceof Error ? error.message : "智能卡点失败");
+        }
+    }, [exportTimeline, message, selectedNodeIds]);
+
+
+    /**
+     * 批量生成成片：选中的是一堆「生成配置」节点（每个配置=一条提示词=一段视频），
+     * 一键把它们依次生成出来，全部完成后按从左到右拼成一条带配乐的成片。
+     *
+     * 为什么这么做：Muse 一次只能出 10 秒，想拍一个多镜头的短片，得一段段点生成、再手动拼。
+     * 这里把「逐个生成 + 等全部完成 + 拼接 + 配乐」串成一次点击：
+     *   - 只挑选中的、生成模式为视频的配置节点，按 x 排序
+     *   - 若选里带一个音频节点，最后自动拿它当背景音乐
+     *   - 生成是串行的（Muse 本来就串行），每段完成走同一个 handleGenerateNode
+     *   - 全部完成后，从每个配置节点连出去的视频子节点里取结果，交给 exportTimeline 成片
+     */
+    const batchFilm = useCallback(async () => {
+        const picked = nodesRef.current.filter((node) => selectedNodeIds.has(node.id));
+        const configs = picked
+            .filter((node) => node.type === CanvasNodeType.Config && (node.metadata?.generationMode || "video") === "video")
+            .sort((a, b) => a.position.x - b.position.x);
+        if (!configs.length) {
+            message.warning("请选中至少一个视频「生成配置」节点（每个配置一行提示词，生成一段视频）");
+            return;
+        }
+        const audio = picked.find((node) => node.type === CanvasNodeType.Audio && node.metadata?.content);
+        const generate = generateNodeRef.current;
+        if (!generate) {
+            message.warning("生成器还没准备好，请稍后重试");
+            return;
+        }
+        const hide = message.loading(`正在批量生成 ${configs.length} 段视频…（Muse 串行出片，请耐心等待）`, 0);
+        const results: CanvasNodeData[] = [];
+        const failures: string[] = [];
+        try {
+            // 串行生成：Muse 排队处理，并发提交反而互相拖慢
+            for (let index = 0; index < configs.length; index += 1) {
+                const config = configs[index];
+                const prompt = config.metadata?.composerContent || config.metadata?.prompt || "";
+                try {
+                    await generate(config.id, "video", prompt);
+                    // 生成完成后，配置节点连出去的视频子节点里取有内容的那个
+                    const childId = connectionsRef.current.find((edge) => edge.fromNodeId === config.id)?.toNodeId;
+                    const child = childId ? nodesRef.current.find((node) => node.id === childId) : undefined;
+                    if (child && child.type === CanvasNodeType.Video && child.metadata?.content) {
+                        results.push(child);
+                    } else {
+                        // 有的配置是复用自身节点（overwrite），结果就在原地
+                        const self = nodesRef.current.find((node) => node.id === config.id);
+                        if (self && self.type === CanvasNodeType.Video && self.metadata?.content) {
+                            results.push(self);
+                        } else {
+                            failures.push(config.title || `配置 ${index + 1}`);
+                        }
+                    }
+                } catch (error) {
+                    failures.push(config.title || `配置 ${index + 1}`);
+                    console.warn("批量生成某段失败", error);
+                }
+            }
+            hide();
+            if (!results.length) {
+                message.error("一段都没生成成功，检查生成配置或稍后重试");
+                return;
+            }
+            const ordered = [...results].sort((a, b) => a.position.x - b.position.x);
+            const clips: TimelineClip[] = ordered.map((node) => {
+                const duration = Math.max(0.5, (node.metadata?.durationMs || 0) / 1000 || 10);
+                return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", thumb: "", duration, start: 0, end: duration };
+            });
+            const music: TimelineMusic | null = audio?.metadata?.content
+                ? { url: audio.metadata.content, name: audio.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
+                : null;
+            if (failures.length) message.warning(`${failures.length} 段生成失败，先用成功的 ${results.length} 段成片`);
+            await exportTimeline(clips, "9:16", 0, "fade", music);
+        } catch (error) {
+            hide();
+            message.error(error instanceof Error ? error.message : "批量成片失败");
         }
     }, [exportTimeline, message, selectedNodeIds]);
 
@@ -4336,6 +4413,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         onOneClickFilm={oneClickFilm}
                         hasAudioInSelection={selectedNodes.some((node) => node.type === CanvasNodeType.Audio && node.metadata?.content)}
                         onBeatSync={beatSyncedFilm}
+                        canBatchFilm={selectedNodes.filter((node) => node.type === CanvasNodeType.Config && (node.metadata?.generationMode || "video") === "video").length >= 1}
+                        onBatchFilm={batchFilm}
                         onTimeline={openTimeline}
                         canCheckConsistency={selectedNodes.filter((node) => node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video).length >= 2}
                         onCheckConsistency={checkShotConsistency}
