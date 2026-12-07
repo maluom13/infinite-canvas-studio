@@ -155,12 +155,13 @@ export function stitchBridge(): Plugin {
                             await writeFile(musicFile, music.data);
                             const total = await probeDuration(output);
                             const loop = field("loopMusic") === "1";
-                            const musicVolume = Number(field("musicVolume")) || 0.35;
-                            const originalVolume = Number(field("originalVolume")) || 1;
+                            // 注意：不能用 `Number(x) || 默认值` —— 用户把音量拉到 0 时会被当成没填，回落到默认值
+                            const musicVolume = Number.isFinite(Number(field("musicVolume"))) && field("musicVolume") !== "" ? Number(field("musicVolume")) : 0.35;
+                            const originalVolume = Number.isFinite(Number(field("originalVolume"))) && field("originalVolume") !== "" ? Number(field("originalVolume")) : 1;
                             const fade = Math.min(1.5, Math.max(0, Number(field("musicFade")) || 0.6));
                             const duck = field("duck") !== "0";
-                            const duckDepth = Number(field("duckDepth")) || 12;
-                            const duckThreshold = Number(field("duckThreshold")) || -34;
+                            const duckDepth = Number.isFinite(Number(field("duckDepth"))) && field("duckDepth") !== "" ? Number(field("duckDepth")) : 12;
+                            const duckThreshold = Number.isFinite(Number(field("duckThreshold"))) && field("duckThreshold") !== "" ? Number(field("duckThreshold")) : -34;
 
                             if (duck) {
                                 // 自己算增益：把两条音轨解成 PCM，按原声电平做包络，再混音
