@@ -193,14 +193,22 @@ export function subtitleBridge(): Plugin {
                         const border = Math.max(2, Math.round(fontSize * 0.1));
                         const margin = Math.round(height * marginRatio);
 
-                        // 每句一个 drawtext，串在一条滤镜链里；文案写进文件，避开转义
+                        // 每句、每行各一个 drawtext：文本文件里**不能带换行**，
+                        // 这个 ffmpeg 版本会把 \n 也当字形画成一个空方块。
+                        // 多行就靠 y 偏移排，比复杂的排版参数稳。
+                        const lineHeight = Math.round(fontSize * 1.28);
                         const filters: string[] = [];
                         for (let index = 0; index < cues.length; index += 1) {
-                            const name = `cue-${index}.txt`;
-                            await writeFile(path.join(dir, name), wrapped[index].join("\n"), "utf8");
-                            filters.push(
-                                `drawtext=fontfile=${fontFile}:textfile=${name}:expansion=none:x=(w-text_w)/2:y=h-text_h-${margin}:fontsize=${fontSize}:fontcolor=white:borderw=${border}:bordercolor=black@0.9:enable='between(t,${cues[index].start.toFixed(3)},${cues[index].end.toFixed(3)})'`,
-                            );
+                            const lines = wrapped[index];
+                            for (let line = 0; line < lines.length; line += 1) {
+                                const name = `cue-${index}-${line}.txt`;
+                                await writeFile(path.join(dir, name), lines[line], "utf8");
+                                const fromBottom = lines.length - line; // 1 = 最下面一行
+                                const y = `h-text_h-${margin + (fromBottom - 1) * lineHeight}`;
+                                filters.push(
+                                    `drawtext=fontfile=${fontFile}:textfile=${name}:expansion=none:x=(w-text_w)/2:y=${y}:fontsize=${fontSize}:fontcolor=white:borderw=${border}:bordercolor=black@0.9:enable='between(t,${cues[index].start.toFixed(3)},${cues[index].end.toFixed(3)})'`,
+                                );
+                            }
                         }
 
                         await runFfmpeg(
