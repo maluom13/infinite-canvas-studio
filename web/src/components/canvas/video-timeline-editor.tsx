@@ -400,7 +400,19 @@ export function VideoTimelineEditor({
                                 { value: "smoothleft", label: "平滑左移" },
                             ]}
                         />
-                        <span className="tabular-nums">{transition ? "0.3s" : "无"}</span>
+                        <Select
+                            size="small"
+                            value={transition ? String(transition) : "0"}
+                            disabled={!transition}
+                            style={{ width: 74 }}
+                            onChange={(value) => setTransition(Number(value))}
+                            options={[
+                                { value: "0", label: "无" },
+                                { value: "0.3", label: "0.3s" },
+                                { value: "0.5", label: "0.5s" },
+                                { value: "0.8", label: "0.8s" },
+                            ]}
+                        />
                     </span>
                 </div>
                 <div className="flex items-center gap-2">

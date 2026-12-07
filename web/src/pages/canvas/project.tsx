@@ -1599,7 +1599,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const music: TimelineMusic | null = audio?.metadata?.content
             ? { url: audio.metadata.content, name: audio.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
             : null;
-        await exportTimeline(clips, "9:16", 0, music);
+        await exportTimeline(clips, "9:16", 0, "fade", music);
     }, [exportTimeline, message, selectedNodeIds]);
 
 
