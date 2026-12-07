@@ -17,6 +17,16 @@ export type TimelineClip = {
 
 export type TimelineRatio = "keep" | "9:16" | "1:1" | "16:9";
 
+export type TimelineExportOptions = {
+    ratio: TimelineRatio;
+    transition: number;
+    transitionStyle: string;
+    music?: TimelineMusic | null;
+    /** 导出时一并烧字幕，省掉第二遍编码 */
+    burnSubtitles: boolean;
+    subtitleStyle: string;
+};
+
 /** 背景音乐：可以来自画布上的音频节点，也可以临时选一个本地文件 */
 export type TimelineMusic = {
     /** 画布音频节点的 url（和 file 二选一） */
@@ -53,7 +63,7 @@ export function VideoTimelineEditor({
     musicOptions?: Array<{ id: string; title: string; url: string }>;
     onRatioChange: (value: TimelineRatio) => void;
     onClose: () => void;
-    onExport: (clips: TimelineClip[], ratio: TimelineRatio, transition: number, style: string, music?: TimelineMusic | null) => void;
+    onExport: (clips: TimelineClip[], options: TimelineExportOptions) => void;
 }) {
     const [items, setItems] = useState<TimelineClip[]>(clips);
     const [active, setActive] = useState(0);
@@ -63,6 +73,8 @@ export function VideoTimelineEditor({
     const [globalTime, setGlobalTime] = useState(0);
     const [transition, setTransition] = useState(0.3);
     const [transitionStyle, setTransitionStyle] = useState("fade");
+    const [burnSubtitles, setBurnSubtitles] = useState(true);
+    const [subtitleStyle, setSubtitleStyle] = useState("outline");
     const [musicId, setMusicId] = useState("none");
     const [musicFile, setMusicFile] = useState<File | null>(null);
     const [musicLoop, setMusicLoop] = useState(true);
@@ -414,6 +426,24 @@ export function VideoTimelineEditor({
                             ]}
                         />
                     </span>
+                    <span className="flex items-center gap-2">
+                        同时烧字幕
+                        <Switch size="small" checked={burnSubtitles} onChange={setBurnSubtitles} />
+                        <Select
+                            size="small"
+                            value={subtitleStyle}
+                            disabled={!burnSubtitles}
+                            style={{ width: 96 }}
+                            onChange={setSubtitleStyle}
+                            options={[
+                                { value: "outline", label: "描边" },
+                                { value: "bar", label: "底条" },
+                                { value: "punch", label: "大字" },
+                                { value: "yellow", label: "黄字" },
+                                { value: "minimal", label: "细字" },
+                            ]}
+                        />
+                    </span>
                 </div>
                 <div className="flex items-center gap-2">
                     <span className="text-xs text-stone-500">合计 {fmt(total)}</span>
@@ -431,7 +461,7 @@ export function VideoTimelineEditor({
                                   : picked
                                     ? { url: picked.url, name: picked.title, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100, duck, duckDepth }
                                     : null;
-                            onExport(items.filter((clip) => clip.end - clip.start > 0.15), ratio, transition, transitionStyle, music);
+                            onExport(items.filter((clip) => clip.end - clip.start > 0.15), { ratio, transition, transitionStyle, music, burnSubtitles, subtitleStyle });
                         }}
                         className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-white transition disabled:opacity-50"
                     >

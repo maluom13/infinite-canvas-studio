@@ -3,7 +3,7 @@ import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistenc
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
 type SubtitleStyleKey = "outline" | "bar" | "punch" | "yellow" | "minimal";
 import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/shot-consistency-modal";
-import { VideoTimelineEditor, type TimelineClip, type TimelineMusic, type TimelineRatio } from "@/components/canvas/video-timeline-editor";
+import { VideoTimelineEditor, type TimelineClip, type TimelineExportOptions, type TimelineMusic, type TimelineRatio } from "@/components/canvas/video-timeline-editor";
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
 import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
@@ -1519,7 +1519,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     /** 时间线导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
     const exportTimeline = useCallback(
-        async (clips: TimelineClip[], ratio: TimelineRatio, transition: number, style: string, music?: TimelineMusic | null) => {
+        async (clips: TimelineClip[], options: TimelineExportOptions) => {
+            const { ratio, transition, transitionStyle: style, music, burnSubtitles, subtitleStyle } = options;
             if (!clips.length) return;
             setTimeline((prev) => ({ ...prev, exporting: true }));
             const hide = message.loading(`正在合成 ${clips.length} 段…（本地 ffmpeg）`, 0);
@@ -1531,6 +1532,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 if (transition > 0) {
                     form.append("transition", transition.toFixed(2));
                     form.append("transitionStyle", style);
+                }
+                if (burnSubtitles) {
+                    form.append("burnSubtitles", "1");
+                    form.append("subtitleStyle", subtitleStyle);
                 }
                 if (music) {
                     const musicBlob = music.file || (music.url ? await (await fetch(music.url)).blob() : null);
@@ -1599,7 +1604,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const music: TimelineMusic | null = audio?.metadata?.content
             ? { url: audio.metadata.content, name: audio.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
             : null;
-        await exportTimeline(clips, "9:16", 0, "fade", music);
+        await exportTimeline(clips, { ratio: "9:16", transition: 0, transitionStyle: "fade", music, burnSubtitles: true, subtitleStyle: "outline" });
     }, [exportTimeline, message, selectedNodeIds]);
 
 
@@ -1652,7 +1657,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             hide();
             message.success(`检测到约 ${beat.bpm.toFixed(0)} BPM，按节拍铺了 ${clips.length} 个镜头`);
             const music: TimelineMusic = { url: audio.metadata.content, name: audio.title || "背景音乐", loop: false, musicVolume: 1, originalVolume: 0, duck: false, duckDepth: 0 };
-            await exportTimeline(clips, "9:16", 0, "fade", music);
+            await exportTimeline(clips, { ratio: "9:16", transition: 0, transitionStyle: "fade", music, burnSubtitles: true, subtitleStyle: "outline" });
         } catch (error) {
             hide();
             message.error(error instanceof Error ? error.message : "智能卡点失败");
@@ -1729,7 +1734,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ? { url: audio.metadata.content, name: audio.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
                 : null;
             if (failures.length) message.warning(`${failures.length} 段生成失败，先用成功的 ${results.length} 段成片`);
-            await exportTimeline(clips, "9:16", 0, "fade", music);
+            await exportTimeline(clips, { ratio: "9:16", transition: 0, transitionStyle: "fade", music, burnSubtitles: true, subtitleStyle: "outline" });
         } catch (error) {
             hide();
             message.error(error instanceof Error ? error.message : "批量成片失败");

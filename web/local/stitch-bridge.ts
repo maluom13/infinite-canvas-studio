@@ -18,6 +18,7 @@ import type { Plugin } from "vite";
 import { runFfmpeg } from "./ffmpeg-run";
 import { computeDuckGains, detectBeats, encodeWav, mixWithDuck, parseWav } from "./mix-audio";
 import { parseMultipart } from "./multipart-video";
+import { burnSubtitles } from "./subtitle-render";
 
 const run = promisify(execFile);
 const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
@@ -276,6 +277,18 @@ export function stitchBridge(): Plugin {
                                 );
                             }
                             output = mixed;
+                        }
+
+                        // 导出时同时烧字幕：省掉"出成片再点一次加字幕"的第二遍编码
+                        if (field("burnSubtitles") === "1") {
+                            const burned = path.join(dir, "burned.mp4");
+                            const lines = await burnSubtitles(dir, output, burned, { maxChars: 14, style: field("subtitleStyle") || "outline" });
+                            if (lines) {
+                                output = burned;
+                                res.setHeader("X-Subtitle-Lines", String(lines));
+                            } else {
+                                res.setHeader("X-Subtitle-Lines", "0");
+                            }
                         }
 
                         const data = await readFile(output);
