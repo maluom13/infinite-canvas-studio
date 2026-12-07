@@ -1701,20 +1701,32 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const prompt = config.metadata?.composerContent || config.metadata?.prompt || "";
                 try {
                     await generate(config.id, "video", prompt);
-                    // 生成完成后，配置节点连出去的视频子节点里取有内容的那个
-                    const childId = connectionsRef.current.find((edge) => edge.fromNodeId === config.id)?.toNodeId;
-                    const child = childId ? nodesRef.current.find((node) => node.id === childId) : undefined;
-                    if (child && child.type === CanvasNodeType.Video && child.metadata?.content) {
-                        results.push(child);
-                    } else {
-                        // 有的配置是复用自身节点（overwrite），结果就在原地
+                    // generate() 内部是 setNodes 后立刻返回，此时 React 可能还没提交，
+                    // nodesRef.current 里可能还没有新建的视频子节点（以前直接读 ref 会漏掉，
+                    // 导致 results 为空、整个批量成片直接 return，白生成两段）。
+                    // 这里轮询等子节点出现（最多约 8 秒），拿不到再从 store 兜底。
+                    const findChild = () => {
+                        const edge = connectionsRef.current.find((item) => item.fromNodeId === config.id);
+                        const child = edge ? nodesRef.current.find((node) => node.id === edge.toNodeId) : undefined;
+                        if (child && child.type === CanvasNodeType.Video && child.metadata?.content) return child;
                         const self = nodesRef.current.find((node) => node.id === config.id);
-                        if (self && self.type === CanvasNodeType.Video && self.metadata?.content) {
-                            results.push(self);
-                        } else {
-                            failures.push(config.title || `配置 ${index + 1}`);
-                        }
+                        if (self && self.type === CanvasNodeType.Video && self.metadata?.content) return self;
+                        return null;
+                    };
+                    let found: CanvasNodeData | null = findChild();
+                    for (let wait = 0; !found && wait < 16; wait += 1) {
+                        await new Promise((resolve) => setTimeout(resolve, 500));
+                        found = findChild();
                     }
+                    if (!found) {
+                        // 最后一招：直接从画布 store 里按"从该配置连出的视频节点"找
+                        const stored = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+                        const edge = stored?.connections?.find((item) => item.fromNodeId === config.id);
+                        const node = edge ? stored?.nodes?.find((item) => item.id === edge.toNodeId) : undefined;
+                        if (node && node.type === CanvasNodeType.Video && node.metadata?.content) found = node as CanvasNodeData;
+                    }
+                    if (found) results.push(found);
+                    else failures.push(config.title || `配置 ${index + 1}`);
                 } catch (error) {
                     failures.push(config.title || `配置 ${index + 1}`);
                     console.warn("批量生成某段失败", error);
