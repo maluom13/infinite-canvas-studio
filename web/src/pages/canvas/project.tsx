@@ -14,7 +14,7 @@ import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audi
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig, modelCapabilityOf } from "@/stores/use-config-store";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { setMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
@@ -1364,6 +1364,50 @@ const loadedProjectIdRef = useRef<string | null>(null);
         },
         [selectedNodeIds, setNodes],
     );
+
+    /** 把选中的视频按从左到右拼成一条成片：本地 ffmpeg 归一 → 拼接 → 9:16 → 响度归一。 */
+    const stitchSelectedVideos = useCallback(async () => {
+        const videos = nodesRef.current
+            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content)
+            .sort((a, b) => a.position.x - b.position.x);
+        if (videos.length < 2) {
+            message.warning("至少选中两段视频再合成");
+            return;
+        }
+        const hide = message.loading(`正在拼接 ${videos.length} 段…（本地 ffmpeg，可能要几十秒）`, 0);
+        try {
+            const form = new FormData();
+            form.append("ratio", "9:16");
+            form.append("loudness", "1");
+            for (let index = 0; index < videos.length; index += 1) {
+                const source = videos[index].metadata?.content || "";
+                const response = await fetch(source);
+                if (!response.ok) throw new Error(`第 ${index + 1} 段读不出来（可能已被清理）`);
+                const blob = await response.blob();
+                form.append("clip", new File([blob], `clip-${index}.mp4`, { type: blob.type || "video/mp4" }));
+            }
+            const result = await fetch("/local-stitch", { method: "POST", body: form });
+            if (!result.ok) {
+                const detail = await result.json().catch(() => ({ error: "" }));
+                throw new Error(detail.error || `拼接失败（HTTP ${result.status}）`);
+            }
+            const output = await result.blob();
+            const storageKey = `video:${nanoid()}`;
+            await setMediaBlob(storageKey, output);
+            const last = videos[videos.length - 1];
+            const node = createCanvasNode(
+                CanvasNodeType.Video,
+                { x: last.position.x, y: last.position.y + last.height + 120 },
+                videoMetadata({ url: URL.createObjectURL(output), storageKey, width: 720, height: 1280, bytes: output.size, mimeType: "video/mp4" }),
+            );
+            setNodes((prev) => [...prev, { ...node, title: `成片 · ${videos.length} 段` }]);
+            message.success(`成片已生成：${videos.length} 段拼成一条`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "拼片失败");
+        } finally {
+            hide();
+        }
+    }, [message, selectedNodeIds, setNodes]);
 
     const undoCanvas = useCallback(() => {
         const previous = historyRef.current.past.pop();
@@ -3892,6 +3936,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     <CanvasSelectionToolbar
                         onAlign={alignSelectedNodes}
                         onDistribute={distributeSelectedNodes}
+                        canStitch={selectedNodes.filter((node) => node.type === CanvasNodeType.Video).length >= 2}
+                        onStitch={stitchSelectedVideos}
                         nodes={selectedNodes}
                         viewport={viewport}
                         showToolbar={!isNodeDragging && !isNodeResizing}

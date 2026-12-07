@@ -19,6 +19,7 @@ import { asrBridge } from "./local/asr-bridge";
 import { videoStoryBridge } from "./local/video-story-bridge";
 import { canvasClassifyBridge } from "./local/canvas-classify-bridge";
 import { remakeBridge } from "./local/remake-bridge";
+import { stitchBridge } from "./local/stitch-bridge";
 import { usageBridge } from "./local/usage-bridge";
 import { updateBridge } from "./local/update-bridge";
 
@@ -56,7 +57,7 @@ function localPluginsManifest(): Plugin {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), localPluginsManifest(), museBridge(), muse2apiBridge(), localAgentConnection(), codexLogin(), depthBridge(), flowBridge(), grokBridge(), asrBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), publicationCopyBridge(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge()],
+    plugins: [react(), localPluginsManifest(), museBridge(), muse2apiBridge(), localAgentConnection(), codexLogin(), depthBridge(), flowBridge(), grokBridge(), asrBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), stitchBridge(), publicationCopyBridge(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge()],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),

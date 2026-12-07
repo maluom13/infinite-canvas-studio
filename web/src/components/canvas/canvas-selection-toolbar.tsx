@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, Group, MoveHorizontal, MoveVertical, Ungroup } from "lucide-react";
+import { Clapperboard, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, Group, MoveHorizontal, MoveVertical, Ungroup } from "lucide-react";
 import { Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -20,6 +20,8 @@ export function CanvasSelectionToolbar({
     onUngroup,
     onAlign,
     onDistribute,
+    canStitch,
+    onStitch,
 }: {
     nodes: CanvasNodeData[];
     viewport: ViewportTransform;
@@ -30,6 +32,8 @@ export function CanvasSelectionToolbar({
     onUngroup: () => void;
     onAlign: (mode: "left" | "right" | "top" | "bottom" | "centerX" | "centerY") => void;
     onDistribute: (axis: "x" | "y") => void;
+    canStitch: boolean;
+    onStitch: () => void;
 }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -80,6 +84,7 @@ export function CanvasSelectionToolbar({
                             <SelectionIcon title="垂直等距" icon={<MoveVertical className="size-4" />} onClick={() => onDistribute("y")} />
                         </>
                     ) : null}
+                    {canStitch ? <SelectionAction title="把选中的视频按从左到右拼成一条成片（9:16、响度归一）" label="合成成片" icon={<Clapperboard className="size-4" />} onClick={onStitch} /> : null}
                     <span className="mx-1 h-6 w-px bg-black/10" />
                     {canGroup ? <SelectionAction title={t("canvas.nodeToolbar.groupTitle")} label={t("canvas.nodeToolbar.group")} icon={<Group className="size-4" />} onClick={onGroup} /> : null}
                     {canUngroup ? <SelectionAction title={t("canvas.nodeToolbar.ungroupTitle")} label={t("canvas.nodeToolbar.ungroup")} icon={<Ungroup className="size-4" />} onClick={onUngroup} /> : null}
