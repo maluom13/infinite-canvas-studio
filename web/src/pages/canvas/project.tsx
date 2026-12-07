@@ -1575,7 +1575,30 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [fitVideoNode, message, setNodes],
     );
 
-    /** 本地给视频加字幕：离线识别 → SRT → ffmpeg 烧进画面 → 生成「字幕版」节点连在右侧。 */
+    /**
+     * 一键成片：选中的视频按从左到右拼成一条竖屏成片；
+     * 如果选里还带了音频节点，自动拿它当背景音乐（循环铺满 + 自动压低原声），
+     * 不用再进时间线一步步设。适合「生成好几段 10 秒 → 直接出带乐的成片」。
+     */
+    const oneClickFilm = useCallback(async () => {
+        const picked = nodesRef.current.filter((node) => selectedNodeIds.has(node.id) && node.metadata?.content);
+        const videos = picked.filter((node) => node.type === CanvasNodeType.Video).sort((a, b) => a.position.x - b.position.x);
+        if (videos.length < 2) {
+            message.warning("至少选中两段视频再一键成片");
+            return;
+        }
+        const audio = picked.find((node) => node.type === CanvasNodeType.Audio);
+        const clips: TimelineClip[] = videos.map((node) => {
+            const duration = Math.max(0.5, (node.metadata?.durationMs || 0) / 1000 || 10);
+            return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", thumb: "", duration, start: 0, end: duration };
+        });
+        const music: TimelineMusic | null = audio?.metadata?.content
+            ? { url: audio.metadata.content, name: audio.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
+            : null;
+        await exportTimeline(clips, "9:16", 0, music);
+    }, [exportTimeline, message, selectedNodeIds]);
+
+
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
         if (!node.metadata?.content) {
             message.warning("这个节点还没有视频");
@@ -1636,6 +1659,45 @@ const loadedProjectIdRef = useRef<string | null>(null);
         },
         [message, setConnections, setNodes],
     );
+
+    /** 音频/视频转文字：本地离线识别说话内容，生成一个文字节点连在右侧，方便拿来做脚本/配音稿/复用。 */
+    const audioNodeToText = useCallback(async (node: CanvasNodeData) => {
+        const source = node.metadata?.content;
+        if (!source) {
+            message.warning("这个节点还没有音频或视频");
+            return;
+        }
+        const hide = message.loading("正在本地识别语音…（离线运行，可能要一两分钟）", 0);
+        try {
+            const response = await fetch(source);
+            if (!response.ok) throw new Error("源文件读不出来（可能已被清理）");
+            const blob = await response.blob();
+            const result = await fetch("/local-asr", { method: "POST", headers: { "X-Canvas-Local": "1", "Content-Type": blob.type || "application/octet-stream" }, body: blob });
+            if (!result.ok) {
+                const detail = await result.json().catch(() => ({ error: "" }));
+                throw new Error(detail.error || `识别失败（HTTP ${result.status}）`);
+            }
+            const data = await result.json() as { text?: string };
+            const text = (data.text || "").trim();
+            if (!text) {
+                message.warning("没有识别到说话内容");
+                return;
+            }
+            const created = createCanvasNode(
+                CanvasNodeType.Text,
+                { x: node.position.x + node.width + 120, y: node.position.y },
+                { content: text, status: NODE_STATUS_SUCCESS, fontSize: 14 },
+            );
+            setNodes((prev) => [...prev, { ...created, title: `${node.title || "音频"} · 文字稿`, width: 360, height: 300 }]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: created.id }]);
+            void navigator.clipboard?.writeText(text).catch(() => undefined);
+            message.success("已识别并生成文字节点，内容也复制到了剪贴板");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "识别失败");
+        } finally {
+            hide();
+        }
+    }, [message, setConnections, setNodes]);
 
     /** 跨镜一致性：按从左到右两两比对结构/色调，弹出清单。离线计算，不花额度。 */
     const checkShotConsistency = useCallback(async () => {
@@ -4121,6 +4183,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
                     viewport={viewport}
                     onAddSubtitle={openSubtitleDialog}
+                    onAudioToText={audioNodeToText}
                     onRemakeVideo={(node) => {
                         if (!remakeVideoBusy) {
                             setRemakeVideoNode(node);
@@ -4208,6 +4271,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         onDistribute={distributeSelectedNodes}
                         canStitch={selectedNodes.filter((node) => node.type === CanvasNodeType.Video).length >= 2}
                         onStitch={stitchSelectedVideos}
+                        onOneClickFilm={oneClickFilm}
+                        hasAudioInSelection={selectedNodes.some((node) => node.type === CanvasNodeType.Audio && node.metadata?.content)}
                         onTimeline={openTimeline}
                         canCheckConsistency={selectedNodes.filter((node) => node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video).length >= 2}
                         onCheckConsistency={checkShotConsistency}
