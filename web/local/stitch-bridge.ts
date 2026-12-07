@@ -172,6 +172,10 @@ export function stitchBridge(): Plugin {
                                 const voice = parseWav(await readFile(voiceWav));
                                 const background = parseWav(await readFile(musicWav));
                                 const mixedAudio = mixWithDuck(voice, background, { originalVolume, musicVolume, depth: duckDepth, thresholdDb: duckThreshold });
+                                // 调参用：把"实际最小增益 / 原声电平"带出去，方便确认到底压没压
+                                let peak = 0;
+                                for (let index = 0; index < voice.samples.length; index += 97) peak = Math.max(peak, Math.abs(voice.samples[index]) / 32768);
+                                res.setHeader("X-Duck-Debug", `${duckDepth}dB th=${duckThreshold} peak=${peak.toFixed(3)} len=${voice.samples.length}`);
                                 const mixedWav = path.join(dir, "mixed.wav");
                                 await writeFile(mixedWav, encodeWav(mixedAudio));
 
