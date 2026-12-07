@@ -160,6 +160,7 @@ export function stitchBridge(): Plugin {
                             const fade = Math.min(1.5, Math.max(0, Number(field("musicFade")) || 0.6));
                             const duck = field("duck") !== "0";
                             const duckDepth = Number(field("duckDepth")) || 12;
+                            const duckThreshold = Number(field("duckThreshold")) || -34;
 
                             if (duck) {
                                 // 自己算增益：把两条音轨解成 PCM，按原声电平做包络，再混音
@@ -170,7 +171,7 @@ export function stitchBridge(): Plugin {
 
                                 const voice = parseWav(await readFile(voiceWav));
                                 const background = parseWav(await readFile(musicWav));
-                                const mixedAudio = mixWithDuck(voice, background, { originalVolume, musicVolume, depth: duckDepth });
+                                const mixedAudio = mixWithDuck(voice, background, { originalVolume, musicVolume, depth: duckDepth, thresholdDb: duckThreshold });
                                 const mixedWav = path.join(dir, "mixed.wav");
                                 await writeFile(mixedWav, encodeWav(mixedAudio));
 

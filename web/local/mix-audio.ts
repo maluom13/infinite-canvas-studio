@@ -73,7 +73,9 @@ export function encodeWav(audio: WavAudio): Buffer {
 export type DuckOptions = {
     /** 压深 dB（12 = 说话时音乐降到 25%） */
     depth: number;
-    /** 判定为"有人在说"的阈值（dBFS），默认 -26 */
+    /** 判定为"有人在说"的阈值（dBFS），默认 -34。
+     *  取 -34 而不是 -26：成片经过 loudnorm/归一后，普通人声往往只有 -25~-30 dB，
+     *  阈值定太高会完全不触发（实测踩过这个坑）。 */
     thresholdDb?: number;
     /** 起始时间 ms，默认 20 */
     attackMs?: number;
@@ -91,7 +93,7 @@ export function computeDuckGains(original: WavAudio, options: DuckOptions): Floa
     const frameMs = options.frameMs ?? 20;
     const attackMs = options.attackMs ?? 20;
     const releaseMs = options.releaseMs ?? 350;
-    const threshold = Math.pow(10, (options.thresholdDb ?? -26) / 20);
+    const threshold = Math.pow(10, (options.thresholdDb ?? -34) / 20);
     const floorGain = Math.pow(10, -Math.abs(options.depth) / 20);
     const frameSize = Math.max(1, Math.round((sampleRate * frameMs) / 1000));
     const frames = Math.max(1, Math.ceil(samples.length / channels / frameSize));
