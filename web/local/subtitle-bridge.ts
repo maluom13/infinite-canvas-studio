@@ -108,6 +108,40 @@ function sanitizeText(text: string): string {
         .replace(/[^\u0020-\u007E\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF\u2010-\u201F\u00B7]/g, "");
 }
 
+/**
+ * 把一句拆成更短的"分段"：短视频字幕是一小段一小段冒出来的，不能整句杵 20 秒。
+ * 先按标点切，再按字数切；时间按字数比例分配，段间留 60ms 空隙。
+ */
+function splitCue(cue: Cue, maxChars: number): Cue[] {
+    const parts = cue.text.split(/(?<=[，。？！、；：,?!;:])/).map((item) => item.trim()).filter(Boolean);
+    const pieces = parts.length > 1 ? parts : [cue.text];
+    const out: Cue[] = [];
+    let cursor = cue.start;
+    const total = cue.text.length || 1;
+    const span = Math.max(0.3, cue.end - cue.start);
+    for (const piece of pieces) {
+        const share = (piece.length / total) * span;
+        out.push({ start: cursor, end: Math.min(cue.end, cursor + share), text: piece });
+        cursor += share;
+    }
+    // 单段太长再按字数切，时间继续按比例分
+    return out.flatMap((segment) => {
+        if (segment.text.length <= maxChars) return [segment];
+        const chunks: Cue[] = [];
+        const duration = segment.end - segment.start;
+        const count = Math.ceil(segment.text.length / maxChars);
+        for (let index = 0; index < count; index += 1) {
+            const from = index * maxChars;
+            chunks.push({
+                start: segment.start + (duration * index) / count,
+                end: segment.start + (duration * (index + 1)) / count,
+                text: segment.text.slice(from, from + maxChars),
+            });
+        }
+        return chunks;
+    }).map((segment) => ({ ...segment, end: Math.max(segment.start + 0.35, segment.end - 0.06) }));
+}
+
 const toSeconds = (stamp: string) => {
     const [h, m, rest] = stamp.split(":");
     const seconds = Number(rest.replace(",", "."));
@@ -193,7 +227,8 @@ export function subtitleBridge(): Plugin {
                         const height = targetH;
                         const scaleFilter = ratioValue ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},setsar=1,` : "";
                         // 先把每句按 maxChars 折成多行：中文按字宽 ≈ 1em 估算，超出画面就会像之前那样被裁掉
-                        const wrapped = cues.map((cue) => wrapText(cue.text, maxChars));
+                        const segments = cues.flatMap((cue) => splitCue(cue, maxChars));
+                        const wrapped = segments.map((cue) => wrapText(cue.text, maxChars));
                         const longest = Math.max(...wrapped.map((lines) => Math.max(...lines.map((line) => line.length))), 1);
                         const baseFont = height * 0.036;
                         const widthFit = (width * 0.84) / (longest * 1.12); // 中文字宽约为字号 1.1 倍，留边
@@ -206,7 +241,7 @@ export function subtitleBridge(): Plugin {
                         // 多行就靠 y 偏移排，比复杂的排版参数稳。
                         const lineHeight = Math.round(fontSize * 1.28);
                         const filters: string[] = [];
-                        for (let index = 0; index < cues.length; index += 1) {
+                        for (let index = 0; index < segments.length; index += 1) {
                             const lines = wrapped[index];
                             for (let line = 0; line < lines.length; line += 1) {
                                 const name = `cue-${index}-${line}.txt`;
@@ -214,7 +249,7 @@ export function subtitleBridge(): Plugin {
                                 const fromBottom = lines.length - line; // 1 = 最下面一行
                                 const y = `h-text_h-${margin + (fromBottom - 1) * lineHeight}`;
                                 filters.push(
-                                    `drawtext=fontfile=${fontFile}:textfile=${name}:expansion=none:x=(w-text_w)/2:y=${y}:fontsize=${fontSize}:fontcolor=white:borderw=${border}:bordercolor=black@0.9:enable='between(t,${cues[index].start.toFixed(3)},${cues[index].end.toFixed(3)})'`,
+                                    `drawtext=fontfile=${fontFile}:textfile=${name}:expansion=none:x=(w-text_w)/2:y=${y}:fontsize=${fontSize}:fontcolor=white:borderw=${border}:bordercolor=black@0.9:enable='between(t,${segments[index].start.toFixed(3)},${segments[index].end.toFixed(3)})'`,
                                 );
                             }
                         }
@@ -229,11 +264,11 @@ export function subtitleBridge(): Plugin {
                         res.statusCode = 200;
                         res.setHeader("Content-Type", "video/mp4");
                         res.setHeader("Content-Length", String(data.byteLength));
-                        res.setHeader("X-Subtitle-Lines", String(cues.length));
+                        res.setHeader("X-Subtitle-Lines", String(segments.length));
                         res.setHeader("X-Video-Width", String(width));
                         res.setHeader("X-Video-Height", String(height));
                         res.setHeader("Access-Control-Expose-Headers", "X-Subtitle-Lines, X-Video-Width, X-Video-Height");
-                        if (field("debug") === "1") { res.setHeader("X-Cue-Text", encodeURIComponent(cues.map((cue) => cue.text).join(" | "))); }
+                        if (field("debug") === "1") { res.setHeader("X-Cue-Text", encodeURIComponent(segments.map((cue) => `${cue.start.toFixed(1)}-${cue.end.toFixed(1)} ${cue.text}`).join(" | "))); }
                         res.end(data);
                     } catch (error) {
                         failed = true;
