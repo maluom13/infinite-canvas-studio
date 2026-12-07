@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
+import { ChevronRight, Copy, Download, Play, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
@@ -732,7 +732,46 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
             </div>
         );
-    return <video src={node.metadata.content} poster={poster} preload="metadata" controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom />;
+    // 暂停时盖一个播放按钮：原生控件在画布里太难点，点一下就能放
+    const videoRef = useRef<HTMLVideoElement | null>(null);
+    const [paused, setPaused] = useState(true);
+    const stop = (event: React.PointerEvent | React.MouseEvent) => event.stopPropagation();
+    return (
+        <div className="relative h-full w-full" data-canvas-no-zoom>
+            <video
+                ref={videoRef}
+                src={node.metadata.content}
+                poster={poster}
+                preload="metadata"
+                controls
+                playsInline
+                onPlay={() => setPaused(false)}
+                onPause={() => setPaused(true)}
+                onEnded={() => setPaused(true)}
+                className="h-full w-full rounded-[18px] bg-black object-contain"
+                data-canvas-video={node.id}
+                data-canvas-no-zoom
+            />
+            {paused ? (
+                <button
+                    type="button"
+                    aria-label="播放"
+                    title="播放"
+                    onPointerDown={stop}
+                    onMouseDown={stop}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        const video = videoRef.current;
+                        if (!video) return;
+                        void video.play().catch(() => undefined);
+                    }}
+                    className="absolute left-1/2 top-1/2 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-black/45 text-white shadow-lg backdrop-blur transition hover:scale-105 hover:bg-black/60"
+                >
+                    <Play className="ml-0.5 size-6" fill="currentColor" />
+                </button>
+            ) : null}
+        </div>
+    );
 }
 
 function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
