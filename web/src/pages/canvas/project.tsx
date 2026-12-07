@@ -881,7 +881,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     if (!cover) continue;
                     const image = await uploadImage(cover);
                     if (cancelled) continue;
-                    setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, posterKey: image.storageKey } } : item)));
+                    setNodes((prev) => prev.map((item) => (item.id === node.id ? fitVideoNode({ ...item, metadata: { ...item.metadata, posterKey: image.storageKey } }, node.metadata?.naturalWidth, node.metadata?.naturalHeight) : item)));
                 } catch {
                     // 读不到（已失效的 blob、跨域、解码失败）就跳过，别在控制台刷错
                 }
@@ -1444,7 +1444,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 { x: last.position.x, y: last.position.y + last.height + 120 },
                 { ...videoMetadata({ url: URL.createObjectURL(output), storageKey, width: 720, height: 1280, bytes: output.size, mimeType: "video/mp4" }), posterKey: coverFile?.storageKey },
             );
-            setNodes((prev) => [...prev, { ...node, title: `成片 · ${videos.length} 段` }]);
+            setNodes((prev) => [...prev, fitVideoNode({ ...node, title: `成片 · ${videos.length} 段` })]);
             message.success(`成片已生成：${videos.length} 段拼成一条`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "拼片失败");
@@ -1503,7 +1503,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         posterKey: coverFile?.storageKey,
                     },
                 );
-                setNodes((prev) => [...prev, { ...created, title: "字幕版" }]);
+                setNodes((prev) => [...prev, fitVideoNode({ ...created, title: "字幕版" })]);
                 setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: created.id }]);
                 message.success("字幕版已生成，连在原视频右侧");
             } catch (error) {
@@ -1543,6 +1543,23 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }));
         setConsistency({ open: true, loading: false, rows });
     }, [message, selectedNodeIds]);
+
+    /**
+     * 视频节点默认尺寸是 420×236（横版），竖屏视频塞进去就会两边出现黑边。
+     * 已知真实宽高时，按比例把节点框改成贴合画面的形状；只动默认尺寸的节点，避免覆盖用户手改的大小。
+     */
+    const fitVideoNode = useCallback(<T extends CanvasNodeData>(node: T, width?: number, height?: number): T => {
+        const w = width || node.metadata?.naturalWidth;
+        const h = height || node.metadata?.naturalHeight;
+        if (!w || !h) return node;
+        const isDefaultBox = Math.abs(node.width - 420) < 2 && Math.abs(node.height - 236) < 2;
+        if (!isDefaultBox) return node;
+        const ratio = w / h;
+        const base = 420;
+        const nextW = ratio >= 1 ? base : Math.round(base * ratio);
+        const nextH = ratio >= 1 ? Math.round(base / ratio) : base;
+        return { ...node, width: nextW, height: nextH };
+    }, []);
 
     const undoCanvas = useCallback(() => {
         const previous = historyRef.current.past.pop();
