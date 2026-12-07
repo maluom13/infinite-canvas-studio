@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, Dropdown, Tooltip } from "antd";
+import { Button, Dropdown, Select as AntSelect, Tooltip } from "antd";
 import { ArrowUp, Check, ChevronUp, Cpu, Gauge, Hand, ImagePlus, LoaderCircle, Mic, RefreshCw, ShieldAlert, ShieldCheck, ShieldOff, Sparkles, Square, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { ModelPicker } from "@/components/model-picker";
+import { normalizeVideoShotValue, videoResolutionOptions, videoShotOptions } from "@/components/video-settings-panel";
+import { clampVideoSeconds, computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN } from "@/lib/media-size";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useAgentStore, type AgentModel, type AgentPermissionMode, type AgentReasoningEffort } from "@/stores/use-agent-store";
 import type { AgentChatAttachment } from "./agent-chat-message";
@@ -261,12 +263,47 @@ export function AgentChatComposer({
     const config = useConfigStore((state) => state.config);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    // Agent 侧媒体生成参数：分辨率/时长/镜头/画质/张数，与生图·视频工作台保持同一套配置项
+    const secondsOptions = useMemo(() => {
+        const list: { value: string; label: string }[] = [];
+        for (let s = VIDEO_SECONDS_MIN; s <= VIDEO_SECONDS_MAX; s += 1) list.push({ value: String(s), label: `${s}s` });
+        return list;
+    }, []);
+    const imageResolutionOptions = useMemo(() => mediaScaleOptions.map((value) => ({ value, label: value === "auto" ? t("settingsPanels.common.auto") : value.toUpperCase() })), [t]);
+    const imageQualityOptions = useMemo(
+        () => [
+            { value: "auto", label: t("settingsPanels.common.auto") },
+            { value: "low", label: t("settingsPanels.common.low") },
+            { value: "medium", label: t("settingsPanels.common.medium") },
+            { value: "high", label: t("settingsPanels.common.high") },
+        ],
+        [t],
+    );
+    const imageCountOptions = useMemo(() => Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: `${i + 1}` })), []);
     const canSubmit = !disabled && !sending && Boolean(prompt.trim() || attachments.length || canvasReferences.length);
     return (
         <div className="px-2 pb-2 pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-            <div className="mb-2 space-y-1.5 px-1" style={{ color: theme.node.text }}>
-                <div className="flex items-center gap-2"><span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.agentVideo")}</span><ModelPicker config={config} value={config.videoModel} capability="video" fullWidth onChange={(value) => updateConfig("videoModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
-                <div className="flex items-center gap-2"><span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.agentImage")}</span><ModelPicker config={config} value={config.imageModel} capability="image" fullWidth onChange={(value) => updateConfig("imageModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
+            <div className="mb-2 space-y-2 rounded-2xl border px-3 py-2.5" style={{ background: theme.node.panel, borderColor: theme.node.stroke }}>
+                <div className="flex items-center gap-2">
+                    <span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.agentVideo")}</span>
+                    <div className="min-w-0 flex-1"><ModelPicker config={config} value={config.videoModel} capability="video" fullWidth onChange={(value) => updateConfig("videoModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
+                </div>
+                <div className="flex items-center gap-2">
+                    <span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.videoSettings")}</span>
+                    <AntSelect size="small" className="min-w-0 flex-1" value={parseVideoResolution(config.vquality)} options={videoResolutionOptions} onChange={(value: string) => updateConfig("vquality", value)} popupMatchSelectWidth={false} />
+                    <AntSelect size="small" className="min-w-0 flex-1" value={String(clampVideoSeconds(config.videoSeconds || "6"))} options={secondsOptions} onChange={(value: string) => updateConfig("videoSeconds", value)} popupMatchSelectWidth={false} />
+                    <AntSelect size="small" className="min-w-0 flex-[1.3]" value={normalizeVideoShotValue(config.videoShot)} options={videoShotOptions(t)} onChange={(value: string) => updateConfig("videoShot", value)} popupMatchSelectWidth={false} />
+                </div>
+                <div className="flex items-center gap-2">
+                    <span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.agentImage")}</span>
+                    <div className="min-w-0 flex-1"><ModelPicker config={config} value={config.imageModel} capability="image" fullWidth onChange={(value) => updateConfig("imageModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
+                </div>
+                <div className="flex items-center gap-2">
+                    <span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.imageSettings")}</span>
+                    <AntSelect size="small" className="min-w-0 flex-1" value={inferMediaScale(config.size)} options={imageResolutionOptions} onChange={(scale: string) => updateConfig("size", computeMediaSize(scale, inferMediaRatio(config.size)))} popupMatchSelectWidth={false} />
+                    <AntSelect size="small" className="min-w-0 flex-1" value={config.quality || "auto"} options={imageQualityOptions} onChange={(value: string) => updateConfig("quality", value)} popupMatchSelectWidth={false} />
+                    <AntSelect size="small" className="min-w-0 flex-1" value={config.canvasImageCount || "1"} options={imageCountOptions} onChange={(value: string) => updateConfig("canvasImageCount", value)} popupMatchSelectWidth={false} />
+                </div>
                 <p className="text-xs leading-5" style={{ color: theme.node.muted }}>{t("agent.composer.agentMediaNote")}</p>
             </div>
             <div className="rounded-[24px] border px-3 pb-3 pt-3 shadow-lg" style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke }}>
