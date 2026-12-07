@@ -178,7 +178,20 @@ export function stitchBridge(): Plugin {
                                 const dbg = computeDuckGains(voice, { depth: duckDepth, thresholdDb: duckThreshold });
                                 let gmin = 1;
                                 for (const value of dbg) gmin = Math.min(gmin, value);
-                                res.setHeader("X-Duck-Debug", `${duckDepth}dB th=${duckThreshold} peak=${peak.toFixed(3)} gmin=${gmin.toFixed(3)} n=${dbg.length}`);
+                                const rmsOf = (audio: typeof mixedAudio, from: number, to: number) => {
+                                    const rate = audio.sampleRate;
+                                    let sum = 0;
+                                    let count = 0;
+                                    for (let i = Math.floor(from * rate); i < Math.floor(to * rate); i += 1) {
+                                        for (let c = 0; c < audio.channels; c += 1) {
+                                            const value = (audio.samples[i * audio.channels + c] || 0) / 32768;
+                                            sum += value * value;
+                                            count += 1;
+                                        }
+                                    }
+                                    return count ? Math.sqrt(sum / count) : 0;
+                                };
+                                res.setHeader("X-Duck-Debug", `${duckDepth}dB th=${duckThreshold} peak=${peak.toFixed(3)} gmin=${gmin.toFixed(3)} mixed=${rmsOf(mixedAudio, 0, 3).toFixed(4)}/${rmsOf(mixedAudio, 5, 7).toFixed(4)} voice=${rmsOf(voice, 0, 3).toFixed(4)} bgm=${rmsOf(background, 0, 3).toFixed(4)}`);
                                 const mixedWav = path.join(dir, "mixed.wav");
                                 await writeFile(mixedWav, encodeWav(mixedAudio));
 
