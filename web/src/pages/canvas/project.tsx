@@ -859,10 +859,48 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
 
     /**
+     * 视频节点默认尺寸是 420×236（横版），竖屏视频塞进去就会两边出现黑边。
+     * 已知真实宽高时，按比例把节点框改成贴合画面的形状；只动默认尺寸的节点，避免覆盖用户手改的大小。
+     */
+    const fitVideoNode = useCallback(<T extends CanvasNodeData>(node: T, width?: number, height?: number): T => {
+        const w = width || node.metadata?.naturalWidth;
+        const h = height || node.metadata?.naturalHeight;
+        if (!w || !h) return node;
+        const ratio = w / h;
+        const isDefaultBox = Math.abs(node.width - 420) < 2 && Math.abs(node.height - 236) < 2;
+        const currentRatio = node.width / node.height;
+        const badlyOff = Math.abs(currentRatio - ratio) / ratio > 0.15;
+        if (!isDefaultBox && !badlyOff) return node;
+        const base = 420;
+        const nextW = ratio >= 1 ? base : Math.round(base * ratio);
+        const nextH = ratio >= 1 ? Math.round(base / ratio) : base;
+        return { ...node, width: nextW, height: nextH };
+    }, []);
+
+    /**
      * 给视频节点补首帧封面（含历史节点）。
      * 放在这里而不是生成回调里：生成、上传、超分、成片、导入五条路都经过 nodes，
      * 一处兜住就不会再漏掉某条路径。只在节点可见时补，每次最多 3 个，避免一次性拖几十 MB。
      */
+    /**
+     * 只在补封面时顺手修尺寸还不够：封面早就有了的老节点永远轮不到。
+     * 这里单独一趟：可见的视频节点如果框比例和画面比例差得多，直接把框改成贴合形状。
+     */
+    useEffect(() => {
+        const wrong = visibleNodes.filter((node) => {
+            if (node.type !== CanvasNodeType.Video) return false;
+            const w = node.metadata?.naturalWidth;
+            const h = node.metadata?.naturalHeight;
+            if (!w || !h) return false;
+            const target = w / h;
+            const current = node.width / node.height;
+            const isDefaultBox = Math.abs(node.width - 420) < 2 && Math.abs(node.height - 236) < 2;
+            return isDefaultBox || Math.abs(current - target) / target > 0.15;
+        });
+        if (!wrong.length) return;
+        setNodes((prev) => prev.map((node) => (wrong.some((item) => item.id === node.id) ? fitVideoNode(node) : node)));
+    }, [fitVideoNode, setNodes, visibleNodes]);
+
     const posterBusyRef = useRef<Set<string>>(new Set());
     useEffect(() => {
         const targets = visibleNodes
@@ -1544,22 +1582,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setConsistency({ open: true, loading: false, rows });
     }, [message, selectedNodeIds]);
 
-    /**
-     * 视频节点默认尺寸是 420×236（横版），竖屏视频塞进去就会两边出现黑边。
-     * 已知真实宽高时，按比例把节点框改成贴合画面的形状；只动默认尺寸的节点，避免覆盖用户手改的大小。
-     */
-    const fitVideoNode = useCallback(<T extends CanvasNodeData>(node: T, width?: number, height?: number): T => {
-        const w = width || node.metadata?.naturalWidth;
-        const h = height || node.metadata?.naturalHeight;
-        if (!w || !h) return node;
-        const isDefaultBox = Math.abs(node.width - 420) < 2 && Math.abs(node.height - 236) < 2;
-        if (!isDefaultBox) return node;
-        const ratio = w / h;
-        const base = 420;
-        const nextW = ratio >= 1 ? base : Math.round(base * ratio);
-        const nextH = ratio >= 1 ? Math.round(base / ratio) : base;
-        return { ...node, width: nextW, height: nextH };
-    }, []);
 
     const undoCanvas = useCallback(() => {
         const previous = historyRef.current.past.pop();
