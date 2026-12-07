@@ -127,18 +127,14 @@ function splitCue(cue: Cue, maxChars: number): Cue[] {
     // 单段太长再按字数切，时间继续按比例分
     return out.flatMap((segment) => {
         if (segment.text.length <= maxChars) return [segment];
-        const chunks: Cue[] = [];
+        // 均分而不是硬切：15 个字按 14 切会剩一个"觉"单独成段，很难看
+        const lines = wrapText(segment.text, maxChars);
         const duration = segment.end - segment.start;
-        const count = Math.ceil(segment.text.length / maxChars);
-        for (let index = 0; index < count; index += 1) {
-            const from = index * maxChars;
-            chunks.push({
-                start: segment.start + (duration * index) / count,
-                end: segment.start + (duration * (index + 1)) / count,
-                text: segment.text.slice(from, from + maxChars),
-            });
-        }
-        return chunks;
+        return lines.map((line, index) => ({
+            start: segment.start + (duration * index) / lines.length,
+            end: segment.start + (duration * (index + 1)) / lines.length,
+            text: line,
+        }));
     }).map((segment) => ({ ...segment, end: Math.max(segment.start + 0.35, segment.end - 0.06) }));
 }
 
