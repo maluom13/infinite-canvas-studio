@@ -22,12 +22,19 @@ async function runWithDetail(file: string, args: string[], options: Record<strin
     try {
         return await run(file, args, options);
     } catch (error) {
-        const detail = (error as { stderr?: string }).stderr?.trim();
-        const exit = (error as { code?: number }).code;
-        throw new Error(`${detail || (error as Error).message}（退出码 ${exit ?? "?"}）`);
+        const err = error as { stderr?: string; stdout?: string; code?: number | string; signal?: string; message?: string };
+        const detail = [err.stderr, err.stdout].map((item) => (item || "").trim()).filter(Boolean).join(" | ");
+        const plain = (err.stderr || "").trim() ? `${detail}（退出码 ${err.code ?? "?"}）` : `无输出，退出码 ${err.code ?? "?"}，信号 ${err.signal || "-"}，命令：${err.message || ""}`;
+        throw new Error(plain);
     }
 }
 const MODEL = () => dataPath("asr", "vosk-model-small-cn-0.22");
+/** 优先用系统里带 libass 的完整版 ffmpeg；video-tools 里那个 essentials 版偶尔在服务里起不来。 */
+const SUBTITLE_FFMPEG = (() => {
+    const candidates = [process.env.CANVAS_FFMPEG_SUBTITLE, "C:/Users/" + (process.env.USERNAME || "") + "/AppData/Local/Microsoft/WinGet/Links/ffmpeg.exe", FFMPEG];
+    const existing = candidates.find((item) => item && existsSync(item));
+    return existing || FFMPEG;
+})();
 /**
  * libass 在 Windows 上默认找不到中文字体，烧出来全是问号方块。
  * 做法：把系统里的中文字体复制进临时目录，再用 fontsdir 指过去。
@@ -94,7 +101,7 @@ export function subtitleBridge(): Plugin {
                         await writeFile(input, video.data);
                         if (video.data.byteLength < 1024) throw new Error(`收到的视频只有 ${video.data.byteLength} 字节，上传可能失败`);
                         const wav = path.join(dir, "audio.wav");
-                        await runWithDetail(FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav], { maxBuffer: 1024 * 1024 * 8 });
+                        await runWithDetail(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav], { maxBuffer: 1024 * 1024 * 8 });
 
                         const srt = await transcribe(wav, maxChars, script);
                         if (!srt.trim()) throw new Error("没有识别到说话内容（可能是纯音乐或无人声）");
@@ -110,7 +117,7 @@ export function subtitleBridge(): Plugin {
                         const style = `FontName=${font?.family || "Microsoft YaHei"},FontSize=${fontSize},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=${marginV},Bold=1`;
                         const output = path.join(dir, "out.mp4");
                         // cwd 设在临时目录、用相对文件名，绕开 Windows 盘符冒号在 subtitles 滤镜里的转义坑
-                        await runWithDetail(FFMPEG, ["-y", "-loglevel", "error", "-i", "in.mp4", "-vf", (fontDir ? `subtitles=sub.srt:fontsdir=${fontDir}:force_style='${style}'` : `subtitles=sub.srt:force_style='${style}'`), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"], { cwd: dir, maxBuffer: 1024 * 1024 * 8 });
+                        await runWithDetail(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", "in.mp4", "-vf", (fontDir ? `subtitles=sub.srt:fontsdir=${fontDir}:force_style='${style}'` : `subtitles=sub.srt:force_style='${style}'`), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "out.mp4"], { cwd: dir, maxBuffer: 1024 * 1024 * 8 });
 
                         const data = await readFile(output);
                         res.statusCode = 200;
