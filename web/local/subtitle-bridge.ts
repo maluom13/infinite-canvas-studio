@@ -47,15 +47,17 @@ async function readBody(req: import("node:http").IncomingMessage): Promise<Buffe
 async function transcribe(wav: string, maxChars: number, script: string) {
     return await new Promise<string>((resolve, reject) => {
         const child = spawn(PYTHON, [script, MODEL(), wav, String(maxChars)], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-        let out = "";
+        // 必须按 Buffer 收集后再统一解码：逐块 String(chunk) 会把跨块的中文字符截断成乱码，
+        // 乱码再写进文本文件，drawtext 就只能显示方块。
+        const outChunks: Buffer[] = [];
         let err = "";
-        child.stdout.on("data", (chunk) => { out += String(chunk); });
+        child.stdout.on("data", (chunk: Buffer) => outChunks.push(Buffer.from(chunk)));
         child.stderr.on("data", (chunk) => { err += String(chunk).slice(-4000); });
         const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } }, 180_000);
         child.once("error", (error) => { clearTimeout(timer); reject(error); });
         child.once("close", (code) => {
             clearTimeout(timer);
-            if (code === 0) resolve(out.trim());
+            if (code === 0) resolve(Buffer.concat(outChunks).toString("utf8").trim());
             else reject(new Error(err.trim() || `语音识别退出码 ${code}`));
         });
     });
