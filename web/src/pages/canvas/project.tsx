@@ -851,6 +851,40 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
 
+    /**
+     * 给视频节点补首帧封面（含历史节点）。
+     * 放在这里而不是生成回调里：生成、上传、超分、成片、导入五条路都经过 nodes，
+     * 一处兜住就不会再漏掉某条路径。只在节点可见时补，每次最多 3 个，避免一次性拖几十 MB。
+     */
+    const posterBusyRef = useRef<Set<string>>(new Set());
+    useEffect(() => {
+        const targets = visibleNodes
+            .filter((node) => node.type === CanvasNodeType.Video && node.metadata?.content && !node.metadata?.posterKey && !posterBusyRef.current.has(node.id))
+            .slice(0, 3);
+        if (!targets.length) return;
+        let cancelled = false;
+        void (async () => {
+            for (const node of targets) {
+                if (cancelled) break;
+                posterBusyRef.current.add(node.id);
+                try {
+                    const response = await fetch(node.metadata?.content || "");
+                    if (!response.ok) continue;
+                    const cover = await captureVideoCover(await response.blob());
+                    if (!cover) continue;
+                    const image = await uploadImage(cover);
+                    if (cancelled) continue;
+                    setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, posterKey: image.storageKey } } : item)));
+                } catch {
+                    // 读不到（已失效的 blob、跨域、解码失败）就跳过，别在控制台刷错
+                }
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [setNodes, visibleNodes]);
+
     // Connections are culled like nodes; a cubic curve stays inside its control-point hull, so endpoint bounds widened by the curvature is a safe test.
     const visibleConnections = useMemo(
         () =>
