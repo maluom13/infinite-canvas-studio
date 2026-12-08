@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Plugin } from "vite";
 
@@ -429,6 +429,65 @@ export function videoModelFor(model: string, seconds: number, frames: number, re
     return `${family}-${suffix}`;
 }
 
+/** 积分用量：每跑一次视频就记一笔"这次扣了多少"，攒成价目表。 */
+type UsageRow = { calls: number; total: number; last: number; updatedAt: number };
+type UsageBook = Record<string, UsageRow>;
+
+const usageFile = () => dataPath("flow-usage.json");
+
+async function readUsage(): Promise<UsageBook> {
+    try {
+        const raw = await readFile(usageFile(), "utf8");
+        const parsed = JSON.parse(raw) as UsageBook;
+        return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+async function writeUsage(book: UsageBook) {
+    try {
+        await mkdir(path.dirname(usageFile()), { recursive: true });
+        await writeFile(usageFile(), JSON.stringify(book, null, 2), "utf8");
+    } catch {
+        // 记账失败不影响生成
+    }
+}
+
+/** 当前账号剩余积分；读不到就返回 null（不把 0 当成"没额度"） */
+async function creditsOf(setting: FlowSetting): Promise<number | null> {
+    try {
+        const list = await listTokens(setting);
+        const total = list.reduce((sum, item) => sum + (Number(item.credits) || 0), 0);
+        return list.length ? total : null;
+    } catch {
+        return null;
+    }
+}
+
+/** 让服务端去 Google 刷新一次余额（生成后才准） */
+async function refreshCredits(setting: FlowSetting) {
+    try {
+        const token = await getAdminToken(setting);
+        const list = await listTokens(setting);
+        for (let index = 0; index < list.length; index += 1) {
+            const id = (list[index] as { id?: number }).id ?? index + 1;
+            await localFetch(setting.port, `/api/tokens/${id}/refresh-credits`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, timeout: 20000 }).catch(() => undefined);
+        }
+    } catch {
+        // 刷新失败就用旧值
+    }
+}
+
+/** 记一笔：这次生成扣了多少积分 */
+async function recordUsage(model: string, delta: number) {
+    if (!Number.isFinite(delta) || delta < 0) return;
+    const book = await readUsage();
+    const row = book[model] || { calls: 0, total: 0, last: 0, updatedAt: 0 };
+    book[model] = { calls: row.calls + 1, total: row.total + delta, last: delta, updatedAt: Date.now() };
+    await writeUsage(book);
+}
+
 type VideoJob = { id: string; status: "queued" | "running" | "completed" | "failed"; url?: string; error?: string; model: string; createdAt: number; updatedAt: number };
 
 const videoJobs = new Map<string, VideoJob>();
@@ -440,8 +499,12 @@ function startVideoJob(setting: FlowSetting, model: string, prompt: string, imag
     void (async () => {
         job.status = "running";
         job.updatedAt = Date.now();
+        const before = await creditsOf(setting);
         try {
             const text = await generate(setting, { model, prompt, images, timeout: 20 * 60 * 1000 });
+            await refreshCredits(setting);
+            const after = await creditsOf(setting);
+            if (before !== null && after !== null && before >= after) void recordUsage(model, before - after);
             const url = VIDEO_URL.exec(text)?.[1] || /(https?:\/\/[^\s)'"]+\.mp4[^\s)'"]*)/i.exec(text)?.[1] || "";
             if (!url) throw new Error("Flow 没有返回视频地址，可能这一段被上游拒绝");
             job.status = "completed";
@@ -577,6 +640,18 @@ export function flowBridge(): Plugin {
                         return;
                     }
 
+                    if (url.pathname === "/flow/usage") {
+                        const setting = await readSetting();
+                        const book = await readUsage();
+                        const credits = setting ? await creditsOf(setting) : null;
+                        json(200, {
+                            credits,
+                            models: Object.entries(book)
+                                .map(([model, row]) => ({ model, calls: row.calls, total: row.total, last: row.last, avg: row.calls ? Math.round((row.total / row.calls) * 10) / 10 : 0, updatedAt: row.updatedAt }))
+                                .sort((a, b) => b.calls - a.calls),
+                        });
+                        return;
+                    }
                     if (url.pathname === "/flow/v1/models") {
                         const response = await localFetch(setting.port, "/v1/models", { headers: { Authorization: `Bearer ${setting.apiKey}` }, timeout: 20000 });
                         json(response.status, await response.json().catch(() => ({ data: [] })));

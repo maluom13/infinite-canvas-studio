@@ -13,6 +13,30 @@ import { syncFlow2apiChannel } from "@/services/flow2api-sync";
  */
 
 type Account = { id?: number; email?: string; credits?: number; active?: boolean };
+type UsageModel = { model: string; calls: number; last: number; avg: number; total: number; updatedAt: number };
+type Usage = { credits: number | null; models: UsageModel[] };
+
+/** Flow 界面上能看到的参考点数（图片不计，按用户要求只看视频）。
+ *  值是"720p、10 秒、×1"这一档的实测值；分辨率/时长/条数变化时 Flow 会另外报价。 */
+const VIDEO_PRICES: Array<{ name: string; note: string; credits?: number; retired?: boolean }> = [
+    { name: "Omni 1.2 Flash", note: "最新，长视频 3–15s" },
+    { name: "Omni 1.1 Flash", note: "720p · 10s · ×1", credits: 15, retired: true },
+    { name: "Veo 3.1 · Lite", note: "轻量，便宜档" },
+    { name: "Veo 3.1 · Fast", note: "快速档", retired: true },
+    { name: "Veo 3.1 · Quality", note: "画质档，最贵", retired: true },
+];
+
+const modelLabel = (model: string) => {
+    const text = model
+        .replace(/-i2v-/, " · 图生视频 · ")
+        .replace(/-r2v-/, " · 参考图 · ")
+        .replace(/-(\d+)s-/, " · $1s · ")
+        .replace("landscape", "横屏")
+        .replace("portrait", "竖屏")
+        .replace(/veo-3\.1-/i, "Veo 3.1 · ")
+        .replace(/omni-/i, "Omni ");
+    return text || model;
+};
 type Status = {
     installed?: boolean;
     python?: boolean;
@@ -31,6 +55,7 @@ export function ConfigFlow2api() {
     const [busy, setBusy] = useState("");
     const [message, setMessage] = useState("");
     const [error, setError] = useState("");
+    const [usage, setUsage] = useState<Usage | null>(null);
 
     const load = useCallback(async () => {
         try {
@@ -51,6 +76,20 @@ export function ConfigFlow2api() {
         const timer = window.setInterval(() => void load(), 8000);
         return () => window.clearInterval(timer);
     }, [load]);
+
+    useEffect(() => {
+        const pull = async () => {
+            try {
+                const response = await fetch("/flow/usage", { cache: "no-store", headers: { "X-Canvas-Local": "1" } });
+                setUsage((await response.json()) as Usage);
+            } catch {
+                // 读不到就保持上一次
+            }
+        };
+        void pull();
+        const timer = window.setInterval(() => void pull(), 12000);
+        return () => window.clearInterval(timer);
+    }, []);
 
     const run = async (action: "install" | "start" | "login" | "import", success: string) => {
         setBusy(action);
@@ -153,6 +192,54 @@ export function ConfigFlow2api() {
                     ))}
                 </div>
             ) : null}
+
+            {/* 点数：只列视频，图片按用户要求不关心 */}
+            <div className="rounded-lg border p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium">视频点数</span>
+                    <span className="text-xs opacity-65">
+                        余额 {usage?.credits ?? status.accounts?.[0]?.credits ?? "未知"} 点
+                    </span>
+                </div>
+                <table className="w-full text-xs">
+                    <thead className="opacity-55">
+                        <tr className="text-left">
+                            <th className="py-1 font-normal">模型</th>
+                            <th className="py-1 font-normal">参考点数</th>
+                            <th className="py-1 font-normal">你的实测</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {VIDEO_PRICES.map((item) => {
+                            const measured = usage?.models.find((row) => modelLabel(row.model).includes(item.name.split(" · ")[0]));
+                            return (
+                                <tr key={item.name} className="border-t border-black/5 dark:border-white/10">
+                                    <td className="py-1.5">
+                                        <span className={item.retired ? "opacity-55" : ""}>{item.name}</span>
+                                        <span className="ml-1 opacity-50">{item.note}</span>
+                                    </td>
+                                    <td className="py-1.5">{typeof item.credits === "number" ? `${item.credits} 点/条` : "按界面报价"}</td>
+                                    <td className="py-1.5">{measured ? `${measured.avg} 点（${measured.calls} 次）` : "还没跑过"}</td>
+                                </tr>
+                            );
+                        })}
+                        {(usage?.models || [])
+                            .filter((row) => !VIDEO_PRICES.some((item) => modelLabel(row.model).includes(item.name.split(" · ")[0])))
+                            .map((row) => (
+                                <tr key={row.model} className="border-t border-black/5 dark:border-white/10">
+                                    <td className="py-1.5">{modelLabel(row.model)}</td>
+                                    <td className="py-1.5 opacity-55">—</td>
+                                    <td className="py-1.5">
+                                        {row.avg} 点（{row.calls} 次，最近 {row.last}）
+                                    </td>
+                                </tr>
+                            ))}
+                    </tbody>
+                </table>
+                <p className="mt-2 text-[11px] opacity-55">
+                    点数随分辨率、时长、条数变化，Flow 界面每次都会给出确切数字；「你的实测」是从你这台机器实际生成里扣出来的，越跑越准。
+                </p>
+            </div>
 
             {net ? (
                 <Alert
