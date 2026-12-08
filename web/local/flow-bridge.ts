@@ -252,6 +252,16 @@ async function openLoginBrowser() {
     return { ok: true };
 }
 
+/** 读 flow2api 里已有的账号（重复导入时用来回显邮箱/额度） */
+async function listTokens(setting: FlowSetting): Promise<Array<{ email?: string; credits?: number }>> {
+    const token = await getAdminToken(setting);
+    const response = await localFetch(setting.port, "/api/tokens", { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 });
+    if (!response.ok) return [];
+    const data = (await response.json().catch(() => ({}))) as { tokens?: Array<{ email?: string; credits?: number }>; items?: Array<{ email?: string; credits?: number }> } | Array<{ email?: string; credits?: number }>;
+    if (Array.isArray(data)) return data;
+    return data.tokens || data.items || [];
+}
+
 async function importCookies(setting: FlowSetting) {
     const { payload, hasLogin } = await readBrowserCookies();
     if (!hasLogin) throw new Error("浏览器里还没登录 Google：先在打开的窗口里登录，再点「我已登录」");
@@ -264,8 +274,18 @@ async function importCookies(setting: FlowSetting) {
         timeout: 120000,
     });
     const result = (await response.json().catch(() => ({}))) as { success?: boolean; message?: string; detail?: string; token?: { email?: string; credits?: number } };
-    if (!response.ok || result.success === false) throw new Error(result.detail || result.message || `导入失败（HTTP ${response.status}）`);
-    return { email: result.token?.email || "", credits: result.token?.credits ?? 0 };
+    const failure = `${result.detail || ""} ${result.message || ""}`.trim();
+    if (!response.ok || result.success === false) {
+        // 同一个号重复点「导入」不该是红色报错：Cookie 已经验证通过，账号就在库里
+        if (failure.includes("已存在")) {
+            const email = /([^\s:：]+@[^\s]+)/.exec(failure)?.[1] || "";
+            const existing = await listTokens(setting).catch(() => []);
+            const hit = existing.find((item) => !email || item.email === email) || {};
+            return { email: email || hit.email || "", credits: hit.credits ?? 0, existed: true };
+        }
+        throw new Error(failure || `导入失败（HTTP ${response.status}）`);
+    }
+    return { email: result.token?.email || "", credits: result.token?.credits ?? 0, existed: false };
 }
 
 type Part = { name: string; filename?: string; contentType: string; bytes: Buffer };

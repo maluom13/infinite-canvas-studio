@@ -58,10 +58,11 @@ export function ConfigFlow2api() {
         setMessage("");
         try {
             const response = await fetch(`/flow/${action}`, { method: "POST", headers: { "X-Canvas-Local": "1" } });
-            const data = (await response.json()) as { ok?: boolean; message?: string; email?: string; credits?: number; error?: { message?: string } };
+            const data = (await response.json()) as { ok?: boolean; message?: string; email?: string; credits?: number; existed?: boolean; error?: { message?: string } };
             if (!response.ok || data.ok === false) throw new Error(data.error?.message || data.message || "操作失败");
             if (action === "import") {
-                setMessage(data.email ? `已导入 ${data.email}${typeof data.credits === "number" ? `，剩余 ${data.credits} 额度` : ""}` : "已导入账号");
+                const suffix = typeof data.credits === "number" && data.credits > 0 ? `，剩余 ${data.credits} 额度` : "";
+                setMessage(data.existed ? `这个账号已经在库里，已确认可用${data.email ? `：${data.email}` : ""}${suffix}` : data.email ? `已导入 ${data.email}${suffix}` : "已导入账号");
                 void syncFlow2apiChannel();
             } else if (action === "login") {
                 setMessage("已打开登录窗口：登录 Google 并进入 Flow，然后回来点「我已登录，导入账号」。");
