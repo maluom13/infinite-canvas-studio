@@ -8,7 +8,7 @@ import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
 import { findVideoShot, VIDEO_SHOT_AUTO, VIDEO_SHOT_ROTATE, VIDEO_SHOTS, videoShotLabel } from "@/lib/video-shots";
-import { modelOptionLabel, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
+import { selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
 
 const resolutionOptions = [
     { value: "480", label: "480p" },
@@ -53,18 +53,6 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
      * 选中「Veo 3.1 Lite · 4s · 横屏」就把秒数设 4、比例设 16:9；
      * 反过来改秒数/比例，也会把模型换成对应的变体，避免胶囊和参数对不上。
      */
-    const modelGroups = (() => {
-        const groups = new Map<string, Array<{ value: string; label: string }>>();
-        for (const value of selectableModelsByCapability(config, "video")) {
-            const label = modelOptionLabel(config, value);
-            const key = label.split(" · ")[0];
-            const list = groups.get(key) || [];
-            list.push({ value, label });
-            groups.set(key, list);
-        }
-        return [...groups.entries()].map(([label, options]) => ({ label, options }));
-    })();
-
     const variantOf = (model: string) => {
         const match = /-(\d+)s-(landscape|portrait)$/.exec(model);
         return match ? { seconds: match[1], ratio: match[2] === "portrait" ? "portrait" : "landscape" } : null;
@@ -79,13 +67,6 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         if (selectableModelsByCapability(config, "video").includes(wanted)) onConfigChange("videoModel", wanted);
     };
 
-    const pickModel = (value: string) => {
-        onConfigChange("videoModel", value);
-        const variant = variantOf(value);
-        if (!variant) return;
-        onConfigChange("videoSeconds", variant.seconds);
-        applySize(`${parseVideoResolution(config.vquality)}p`, variant.ratio);
-    };
     const selectResolution = (nextResolution: string) => {
         if (selectedRatio === "auto") onConfigChange("vquality", nextResolution);
         else applySize(nextResolution, selectedRatio);
@@ -95,31 +76,6 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.video.title")}</div> : null}
-                {modelGroups.length ? (
-                    <SettingGroup title={t("settingsPanels.video.model")} color={theme.node.muted}>
-                        {/*
-                            这里用原生 select：antd 的弹层挂在画布面板里会被层叠上下文压住（试过一次没修好），
-                            原生下拉由系统绘制，永远在最上面，也不用跟 z-index 打架。
-                        */}
-                        <select
-                            value={config.videoModel || ""}
-                            onChange={(event) => pickModel(event.target.value)}
-                            className="w-full rounded-lg border px-2 py-1.5 text-sm outline-none"
-                            style={{ background: theme.node.fill, color: theme.node.text, borderColor: theme.node.stroke }}
-                        >
-                            {modelGroups.map((group) => (
-                                <optgroup key={group.label || "single"} label={group.label || ""}>
-                                    {group.options.map((option) => (
-                                        <option key={option.value} value={option.value}>
-                                            {option.label}
-                                        </option>
-                                    ))}
-                                </optgroup>
-                            ))}
-                        </select>
-                    </SettingGroup>
-                ) : null}
-
                 <SettingGroup title={t("settingsPanels.video.quality")} color={theme.node.muted}>
                     <div className="grid grid-cols-4 gap-2.5">
                         {resolutionOptions.map((item) => (
