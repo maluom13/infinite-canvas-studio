@@ -97,22 +97,26 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.video.title")}</div> : null}
                 {modelGroups.length ? (
                     <SettingGroup title={t("settingsPanels.video.model")} color={theme.node.muted}>
-                        <Select
-                            size="small"
-                            className="w-full"
-                            value={config.videoModel}
-                            showSearch
-                            optionFilterProp="label"
-                            onChange={pickModel}
-                            options={modelGroups}
-                            popupMatchSelectWidth={300}
-                            // 弹层挂到 body 并抬高层级：否则会被画布面板的层叠上下文压在后面（看起来"在后面"）
-                            getPopupContainer={() => document.body}
-                            classNames={{ popup: { root: "z-[3000]" } }}
-                        />
-                        <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
-                            {t("settingsPanels.video.modelHint")}
-                        </p>
+                        {/*
+                            这里用原生 select：antd 的弹层挂在画布面板里会被层叠上下文压住（试过一次没修好），
+                            原生下拉由系统绘制，永远在最上面，也不用跟 z-index 打架。
+                        */}
+                        <select
+                            value={config.videoModel || ""}
+                            onChange={(event) => pickModel(event.target.value)}
+                            className="w-full rounded-lg border px-2 py-1.5 text-sm outline-none"
+                            style={{ background: theme.node.fill, color: theme.node.text, borderColor: theme.node.stroke }}
+                        >
+                            {modelGroups.map((group) => (
+                                <optgroup key={group.label || "single"} label={group.label || ""}>
+                                    {group.options.map((option) => (
+                                        <option key={option.value} value={option.value}>
+                                            {option.label}
+                                        </option>
+                                    ))}
+                                </optgroup>
+                            ))}
+                        </select>
                     </SettingGroup>
                 ) : null}
 
