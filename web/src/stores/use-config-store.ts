@@ -431,7 +431,10 @@ export function modelOptionLabel(config: AiConfig, value: string) {
     if (!decoded) return value;
     const channel = config.channels.find((item) => item.id === decoded.channelId);
     const name = prettyModelLabel(decoded.model);
-    return channel ? `${name}（${channel.name}）` : name;
+    if (!channel) return name;
+    // 同一个模型名只有这一个渠道提供时，不拼渠道名：胶囊本来就窄，多几个字就被省略号吃掉
+    const providers = config.channels.filter((item) => item.models.some((model) => model.name === decoded.model));
+    return providers.length > 1 ? `${name}（${channel.name}）` : name;
 }
 
 export function modelOptionsFromChannels(channels: ModelChannel[]) {
