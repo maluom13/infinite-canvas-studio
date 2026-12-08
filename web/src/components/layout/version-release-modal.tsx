@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Modal, Tag, Timeline } from "antd";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -24,6 +24,30 @@ type VersionReleaseModalProps = {
 };
 
 /**
+ * CHANGELOG 里的 `**加粗**` 和行内 `代码` 原样显示会带一堆星号反引号，
+ * 读起来像乱码。这里只处理这两种最常用的行内标记，不引入 Markdown 渲染器。
+ */
+function renderItemText(content: string) {
+    return content.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, index) => {
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+            return (
+                <strong key={index} className="font-semibold text-stone-900 dark:text-stone-100">
+                    {part.slice(2, -2)}
+                </strong>
+            );
+        }
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+            return (
+                <code key={index} className="rounded bg-stone-100 px-1 py-0.5 font-mono text-[0.85em] text-stone-800 dark:bg-stone-800 dark:text-stone-200">
+                    {part.slice(1, -1)}
+                </code>
+            );
+        }
+        return <span key={index}>{part}</span>;
+    });
+}
+
+/**
  * 自动提示只做一次，按版本号记住。
  * 这个组件在「画布顶栏」和「应用导航」各挂了一份，模块级标记保证只弹一个窗。
  */
@@ -32,7 +56,14 @@ let notifyShownThisSession = false;
 
 export function VersionReleaseModal({ className, style }: VersionReleaseModalProps) {
     const { t } = useTranslation();
-    const { open, setOpen, openReleaseModal, latestVersion, releases, checking, hasNewVersion, checkLatestRelease } = useVersionCheck();
+    const { open, setOpen, openReleaseModal, latestVersion, releases: rawReleases, checking, hasNewVersion, checkLatestRelease } = useVersionCheck();
+    // 打开弹窗先看「我这一版改了什么」：当前版本块排在最前，其余按 CHANGELOG 原顺序。
+    // 以前直接按文件顺序渲染，最近一次更新反而被压在几十条历史下面，等于看不到。
+    const releases = useMemo(() => {
+        const current = rawReleases.find((release) => release.version === APP_VERSION);
+        if (!current) return rawReleases;
+        return [current, ...rawReleases.filter((release) => release !== current)];
+    }, [rawReleases]);
     const downloadUrl = "https://github.com/maluom13/infinite-canvas-studio/archive/refs/heads/main.zip";
 
     // 一键更新：只有从本机程序目录打开时才有 /update/apply（静态托管没有）
@@ -315,7 +346,7 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                                                 <Tag color={getTagColor(item.type)} className="m-0 mt-0.5 shrink-0 whitespace-nowrap">
                                                     {releaseTypeLabel(item.type, t)}
                                                 </Tag>
-                                                <span className="min-w-0 flex-1">{item.content}</span>
+                                                <span className="min-w-0 flex-1">{renderItemText(item.content)}</span>
                                             </div>
                                         ))}
                                     </div>

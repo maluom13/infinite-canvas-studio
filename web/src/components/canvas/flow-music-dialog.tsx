@@ -30,14 +30,14 @@ function base64ToBlob(base64: string, mimeType: string) {
 /**
  * 从 Flow Music 导入自己账号里的歌曲。
  *
- * 官方没有开放 API，所以走"粘贴本机浏览器 Cookie"的方式读自己的曲库：
+ * 官方没有开放 API，所以走"粘贴本机浏览器里的 Bearer token"的方式读自己的曲库：
  * 只读作品列表和可下载的音频，不做生成、不改动对方数据。
  */
 export function FlowMusicDialog({ open, onClose, onImported }: Props) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const [saved, setSaved] = useState(false);
-    const [cookie, setCookie] = useState("");
+    const [token, setToken] = useState("");
     const [clips, setClips] = useState<FlowClip[]>([]);
     const [selected, setSelected] = useState<Set<string>>(new Set());
     const [loading, setLoading] = useState(false);
@@ -80,21 +80,21 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
         })();
     }, [open, loadStatus, loadClips]);
 
-    const saveCookie = async () => {
-        const value = cookie.trim();
+    const saveToken = async () => {
+        const value = token.trim();
         if (!value) {
-            message.warning(t("canvas.flowMusic.cookieRequired"));
+            message.warning(t("canvas.flowMusic.tokenRequired"));
             return;
         }
         setLoading(true);
         setError("");
         try {
-            const response = await fetch("/local-flow-music/cookie", { method: "POST", headers: { ...LOCAL_HEADERS, "Content-Type": "application/json" }, body: JSON.stringify({ cookie: value }) });
+            const response = await fetch("/local-flow-music/token", { method: "POST", headers: { ...LOCAL_HEADERS, "Content-Type": "application/json" }, body: JSON.stringify({ token: value }) });
             const data = (await response.json()) as { ok?: boolean; error?: string };
             if (!response.ok || !data.ok) throw new Error(data.error || t("canvas.flowMusic.failed"));
             setSaved(true);
-            setCookie("");
-            message.success(t("canvas.flowMusic.cookieSaved"));
+            setToken("");
+            message.success(t("canvas.flowMusic.tokenSaved"));
             await loadClips();
         } catch (err) {
             setError(err instanceof Error ? err.message : t("canvas.flowMusic.failed"));
@@ -103,9 +103,9 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
         }
     };
 
-    const clearCookie = async () => {
+    const clearToken = async () => {
         try {
-            await fetch("/local-flow-music/cookie", { method: "DELETE", headers: LOCAL_HEADERS });
+            await fetch("/local-flow-music/token", { method: "DELETE", headers: LOCAL_HEADERS });
         } catch {
             /* 清不掉也不影响，下次粘贴会覆盖 */
         }
@@ -162,8 +162,8 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
                           <Button key="refresh" icon={<RefreshCw className="size-4" />} onClick={() => void loadClips()} loading={loading}>
                               {t("canvas.flowMusic.refresh")}
                           </Button>,
-                          <Button key="clear" icon={<Trash2 className="size-4" />} onClick={() => void clearCookie()}>
-                              {t("canvas.flowMusic.clearCookie")}
+                          <Button key="clear" icon={<Trash2 className="size-4" />} onClick={() => void clearToken()}>
+                              {t("canvas.flowMusic.clearToken")}
                           </Button>,
                           <Button key="import" type="primary" disabled={!selected.size} loading={importing} onClick={() => void doImport()}>
                               {t("canvas.flowMusic.importSelected", { count: selected.size })}
@@ -173,8 +173,8 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
                           <Button key="cancel" onClick={onClose}>
                               {t("common.cancel")}
                           </Button>,
-                          <Button key="save" type="primary" loading={loading} onClick={() => void saveCookie()}>
-                              {t("canvas.flowMusic.saveCookie")}
+                          <Button key="save" type="primary" loading={loading} onClick={() => void saveToken()}>
+                              {t("canvas.flowMusic.saveToken")}
                           </Button>,
                       ]
             }
@@ -186,7 +186,7 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
                         <li>{t("canvas.flowMusic.step2")}</li>
                         <li>{t("canvas.flowMusic.step3")}</li>
                     </ol>
-                    <Input.TextArea rows={5} value={cookie} onChange={(event) => setCookie(event.target.value)} placeholder={t("canvas.flowMusic.cookiePlaceholder")} className="font-mono text-xs" />
+                    <Input.TextArea rows={5} value={token} onChange={(event) => setToken(event.target.value)} placeholder={t("canvas.flowMusic.tokenPlaceholder")} className="font-mono text-xs" />
                     <p className="text-[11px] leading-5 text-stone-500 dark:text-stone-500">{t("canvas.flowMusic.privacyHint")}</p>
                 </div>
             ) : (

@@ -106,7 +106,14 @@ export function useVersionCheck() {
             try {
                 const [version, changelog] = await Promise.all([fetchLatestVersion(), fetchFirstAvailable(latestChangelogUrls)]);
                 setLatestVersion(version || currentVersion);
-                if (changelog.trim()) setReleases(parseChangelog(changelog));
+                if (changelog.trim()) {
+                    // 本地这份是跟着当前代码一起打进来的，一定比远程新（远程要等推送后才有）。
+                    // 以前远程一回来就整份覆盖，刚构建的这版改了什么反而被冲掉，弹窗里看不到。
+                    // 现在以本地为准，远程只用来补本地缺的版本块。
+                    const remote = parseChangelog(changelog);
+                    const localVersions = new Set(localReleases.map((release) => release.version));
+                    setReleases([...localReleases, ...remote.filter((release) => !localVersions.has(release.version))]);
+                }
                 if (showMessage) message.success(t("version.updated"));
                 return true;
             } catch {
