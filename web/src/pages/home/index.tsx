@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, FolderOpen, ImagePlus, Sparkles, Upload, Video } from "lucide-react";
+import { ArrowRight, ArrowUpRight, AudioLines, Image as ImageIcon, ImagePlus, Plus, Sparkles, Type, Upload, Video } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Button, Image, Tag } from "antd";
 import { useNavigate } from "react-router-dom";
@@ -24,28 +24,40 @@ function Highlighter({ action, color, children }: { action: "highlight" | "under
     );
 }
 
-/** 项目封面：取画布里第一张有内容的图；没有就退回渐变底。 */
+/** 项目封面：取画布里第一张有内容的图；没有就退回节点摘要。 */
 function projectCover(nodes: { type: string; metadata?: { content?: string } }[]) {
     return nodes.find((node) => node.type === CanvasNodeType.Image && node.metadata?.content)?.metadata?.content || "";
 }
 
+/** 没有封面时用来代替空白的一块纯灰：按节点类型数出几类，让卡片也能看出这是条什么流程。 */
+const NODE_SUMMARY_ORDER = [CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Audio, CanvasNodeType.Text];
+
+function nodeSummary(nodes: { type: string }[]) {
+    const counts = new Map<string, number>();
+    for (const node of nodes) counts.set(node.type, (counts.get(node.type) || 0) + 1);
+    return NODE_SUMMARY_ORDER.map((type) => ({ type, count: counts.get(type) || 0 })).filter((item) => item.count > 0);
+}
+
 type ProjectLike = { id: string; title: string; updatedAt: string; nodes: { type: string; metadata?: { content?: string } }[] };
 
-function ProjectCard({ project, onOpen, large = false }: { project: ProjectLike; onOpen: () => void; large?: boolean }) {
+function ProjectCard({ project, onOpen, wide = false }: { project: ProjectLike; onOpen: () => void; wide?: boolean }) {
     const { t, i18n } = useTranslation();
     const cover = projectCover(project.nodes);
     // 封面可能是已失效的 blob/本地地址，加载失败就退回占位，别显示破图
     const [broken, setBroken] = useState(false);
+    const showCover = Boolean(cover) && !broken;
+    const summary = nodeSummary(project.nodes);
     return (
         <button
             type="button"
             onClick={onOpen}
             className={cn(
                 "group relative w-full overflow-hidden rounded-2xl border border-white/[0.09] bg-[#131315] text-left transition duration-300 hover:-translate-y-0.5 hover:border-white/20 hover:bg-[#191a1d]",
-                large ? "aspect-[16/10]" : "aspect-[4/3]",
+                // 只有一张画布时铺满整块宽度，4:3 会高得离谱，改用更扁的 16:6
+                wide ? "aspect-[16/6]" : "aspect-[4/3]",
             )}
         >
-            {cover && !broken ? (
+            {showCover ? (
                 <img
                     src={cover}
                     alt={project.title}
@@ -54,13 +66,31 @@ function ProjectCard({ project, onOpen, large = false }: { project: ProjectLike;
                     className="absolute inset-0 size-full object-cover opacity-90 transition duration-500 group-hover:scale-[1.03] group-hover:opacity-100"
                 />
             ) : (
-                <div className="absolute inset-0 grid place-items-center bg-gradient-to-br from-[#1d1e22] to-[#131315]">
-                    <FolderOpen className="size-7 text-stone-600" />
+                // 没封面的大片纯灰最显空：铺一层柔和渐变 + 节点构成，卡片仍有内容可看
+                <div className="absolute inset-0 overflow-hidden bg-[radial-gradient(120%_100%_at_100%_0%,rgba(59,130,246,.16),transparent_60%),linear-gradient(160deg,#1b1d23,#111214)]">
+                    <div className="absolute inset-0 opacity-[0.06] [background-image:linear-gradient(rgba(255,255,255,.9)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.9)_1px,transparent_1px)] [background-size:18px_18px]" />
+                    {summary.length ? (
+                        <div className="absolute inset-0 flex flex-wrap content-center items-center justify-center gap-2 px-4">
+                            {summary.slice(0, 4).map((item) => (
+                                <span key={item.type} className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.05] px-2.5 py-1 text-[11px] text-white/60">
+                                    <NodeGlyph type={item.type} />
+                                    {item.count}
+                                </span>
+                            ))}
+                        </div>
+                    ) : (
+                        <div className="absolute inset-0 grid place-items-center">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] text-white/35">
+                                <Plus className="size-3" />
+                                {t("home.emptyCanvasHint")}
+                            </span>
+                        </div>
+                    )}
                 </div>
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
+            <div className={cn("absolute inset-0", showCover ? "bg-gradient-to-t from-black/85 via-black/25 to-transparent" : "bg-gradient-to-t from-black/80 via-transparent to-transparent")} />
             <div className="absolute inset-x-0 bottom-0 p-4">
-                <h3 className={cn("truncate font-medium text-white", large ? "text-lg" : "text-sm")}>{project.title}</h3>
+                <h3 className="truncate text-sm font-medium text-white">{project.title}</h3>
                 <p className="mt-1 text-[11px] text-white/55">
                     {t("home.projectStats", { nodes: project.nodes.length, date: new Date(project.updatedAt).toLocaleDateString(i18n.resolvedLanguage, { month: "2-digit", day: "2-digit" }) })}
                 </p>
@@ -70,6 +100,15 @@ function ProjectCard({ project, onOpen, large = false }: { project: ProjectLike;
             </span>
         </button>
     );
+}
+
+/** 节点类型的小图标，只用于无封面卡片的构成提示。 */
+function NodeGlyph({ type }: { type: string }) {
+    const className = "size-2.5";
+    if (type === CanvasNodeType.Image) return <ImageIcon className={className} />;
+    if (type === CanvasNodeType.Video) return <Video className={className} />;
+    if (type === CanvasNodeType.Audio) return <AudioLines className={className} />;
+    return <Type className={className} />;
 }
 
 export default function IndexPage() {
@@ -113,8 +152,9 @@ export default function IndexPage() {
             </div>
 
             <div className="relative mx-auto max-w-[1180px] px-6 pb-20 pt-10">
-                {/* 首屏：左边一句话说清楚，右边直接给最近的画布 */}
-                <section className={cn("grid gap-10 lg:items-center", recent.length ? "lg:grid-cols-[1.15fr_0.85fr]" : "max-w-3xl")}>
+                {/* 首屏：左边一句话说清楚，右边直接给最近的画布。
+                    只有 1 个画布时右栏放一张卡会很空，改成整块居中、卡片横向铺在下方。 */}
+                <section className={cn("grid gap-10 lg:items-center", recent.length >= 2 ? "lg:grid-cols-[1.15fr_0.85fr]" : "max-w-3xl")}>
                     <div>
                         <span className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[11px] text-stone-400">
                             <Sparkles className="size-3 text-blue-400" />
@@ -146,33 +186,22 @@ export default function IndexPage() {
                     </div>
 
                     {recent.length ? (
-                    <div className="relative">
-                        <div className="space-y-3">
-                                <div className="mb-1 flex items-end justify-between">
-                                    <h2 className="text-sm font-medium text-stone-300">{t("home.recentTitle")}</h2>
-                                    <button type="button" onClick={() => navigate("/canvas")} className="inline-flex items-center gap-1 text-xs text-stone-500 transition hover:text-white">
-                                        {t("home.openAllProjects")}
-                                        <ArrowRight className="size-3" />
-                                    </button>
-                                </div>
-                                {recent.length >= 3 ? (
-                                    <>
-                                        <ProjectCard project={recent[0]} large onOpen={() => openProject(recent[0].id)} />
-                                        <div className="grid grid-cols-2 gap-3">
-                                            {recent.slice(1, 3).map((project) => (
-                                                <ProjectCard key={project.id} project={project} onOpen={() => openProject(project.id)} />
-                                            ))}
-                                        </div>
-                                    </>
-                                ) : (
-                                    <div className={cn("grid gap-3", recent.length > 1 && "grid-cols-2")}>
-                                        {recent.slice(0, 2).map((project) => (
-                                            <ProjectCard key={project.id} project={project} large={recent.length === 1} onOpen={() => openProject(project.id)} />
-                                        ))}
-                                    </div>
-                                )}
+                        <div className="relative">
+                            <div className="mb-3 flex items-center justify-between gap-3">
+                                <h2 className="text-sm font-medium text-stone-300">{t("home.recentTitle")}</h2>
+                                <button type="button" onClick={() => navigate("/canvas")} className="inline-flex items-center gap-1 text-xs text-stone-500 transition hover:text-white">
+                                    {t("home.openAllProjects")}
+                                    <ArrowRight className="size-3" />
+                                </button>
+                            </div>
+                            {/* 按实际数量铺满：只有 1 个画布时用 3 列网格会缩成窄条，右边空一大片。
+                                右上这一栏宽度有限，最多放 2 张，否则卡片被压到 150px 以内、标题和提示会叠在一起。 */}
+                            <div className={cn("grid gap-3", recent.length === 1 ? "grid-cols-1" : "grid-cols-2")}>
+                                {recent.slice(0, 2).map((project) => (
+                                    <ProjectCard key={project.id} project={project} wide={recent.length === 1} onOpen={() => openProject(project.id)} />
+                                ))}
+                            </div>
                         </div>
-                    </div>
                     ) : null}
                 </section>
 
@@ -190,17 +219,23 @@ export default function IndexPage() {
                     </div>
                 </section>
 
-                {/* 更多画布：紧凑网格，只在超过 3 个时出现，避免和右上重复太多 */}
-                {recent.length > 3 ? (
+                {/* 更多画布：只在还有没露出来的画布时才补这一块，
+                    标题不再叫「查看全部画布」（那是右上角入口的说法，重复出现两次很像导航出错）。 */}
+                {recent.length > 2 ? (
                     <section className="mt-14">
-                        <div className="mb-4 flex items-end justify-between">
+                        <div className="mb-4 flex items-end justify-between gap-4">
                             <div>
-                                <h2 className="text-base font-medium text-stone-200">{t("home.openAllProjects")}</h2>
+                                <h2 className="text-base font-medium text-stone-200">{t("home.moreProjects")}</h2>
                                 <p className="mt-1 text-xs text-stone-500">{t("home.recentDescription")}</p>
                             </div>
+                            <button type="button" onClick={() => navigate("/canvas")} className="inline-flex shrink-0 items-center gap-1 text-xs text-stone-500 transition hover:text-white">
+                                {t("home.openAllProjects")}
+                                <ArrowRight className="size-3" />
+                            </button>
                         </div>
-                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                            {recent.slice(3).map((project) => (
+                        {/* 按实际张数定列数：固定 4 列时只有 3 张会在右边空出一格，看着像没加载完 */}
+                        <div className={cn("grid gap-3 sm:grid-cols-2", recent.length - 2 >= 4 ? "lg:grid-cols-4" : recent.length - 2 === 3 ? "lg:grid-cols-3" : "lg:grid-cols-2")}>
+                            {recent.slice(2).map((project) => (
                                 <ProjectCard key={project.id} project={project} onOpen={() => openProject(project.id)} />
                             ))}
                         </div>
