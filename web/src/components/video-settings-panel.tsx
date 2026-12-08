@@ -106,6 +106,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             onChange={pickModel}
                             options={modelGroups}
                             popupMatchSelectWidth={300}
+                            // 弹层挂到 body 并抬高层级：否则会被画布面板的层叠上下文压在后面（看起来"在后面"）
+                            getPopupContainer={() => document.body}
+                            classNames={{ popup: { root: "z-[3000]" } }}
                         />
                         <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
                             {t("settingsPanels.video.modelHint")}

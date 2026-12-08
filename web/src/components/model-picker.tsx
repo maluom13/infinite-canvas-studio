@@ -3,7 +3,7 @@ import { Cpu, Plug } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 
@@ -33,6 +33,20 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
         const supportsDoubao = !capability || capability === "image" || capability === "video";
         return base.length && !doubaoConnected && supportsDoubao ? [...base, DOUBAO_ENTRY] : base;
     }, [capability, config, value, doubaoConnected]);
+    // 同族多于一条时分组显示：9 个 Veo/Omni 组合平铺太长，看不出档次差异
+    const groups = useMemo(() => {
+        const map = new Map<string, string[]>();
+        for (const model of options) {
+            if (model === DOUBAO_ENTRY) {
+                map.set("", [...(map.get("") || []), model]);
+                continue;
+            }
+            const label = modelOptionLabel(config, model);
+            const key = label.includes(" · ") ? label.split(" · ")[0] : "";
+            map.set(key, [...(map.get(key) || []), model]);
+        }
+        return [...map.entries()].map(([label, models]) => ({ label, models }));
+    }, [config, options]);
     const current = value || "";
     const pickerPlaceholder = placeholder || t("settingsPanels.model.select");
 
@@ -87,20 +101,25 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 {options.length ? (
-                    options.map((model) =>
-                        model === DOUBAO_ENTRY ? (
-                            <SelectItem key={model} value={model} textValue={t("settingsPanels.model.doubaoConnect")}>
-                                <span className="flex min-w-0 items-center gap-2">
-                                    <Plug className="size-4 shrink-0 opacity-70" />
-                                    <span className="truncate">{t("settingsPanels.model.doubaoConnect")}</span>
-                                </span>
-                            </SelectItem>
-                        ) : (
-                            <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)}>
-                                <ModelLabel config={config} model={model} />
-                            </SelectItem>
-                        ),
-                    )
+                    groups.map((group) => (
+                        <SelectGroup key={group.label || "single"}>
+                            {group.label ? <SelectLabel className="px-2 pt-2 pb-1 text-[11px] font-normal opacity-50">{group.label}</SelectLabel> : null}
+                            {group.models.map((model) =>
+                                model === DOUBAO_ENTRY ? (
+                                    <SelectItem key={model} value={model} textValue={t("settingsPanels.model.doubaoConnect")}>
+                                        <span className="flex min-w-0 items-center gap-2">
+                                            <Plug className="size-4 shrink-0 opacity-70" />
+                                            <span className="truncate">{t("settingsPanels.model.doubaoConnect")}</span>
+                                        </span>
+                                    </SelectItem>
+                                ) : (
+                                    <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)}>
+                                        <ModelLabel config={config} model={model} />
+                                    </SelectItem>
+                                ),
+                            )}
+                        </SelectGroup>
+                    ))
                 ) : (
                     <SelectItem value="__empty__" disabled>
                         {emptyModelLabel(config, capability)}
