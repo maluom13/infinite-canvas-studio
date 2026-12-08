@@ -183,12 +183,19 @@ async function listAccounts(setting: FlowSetting): Promise<FlowAccount[]> {
     }));
 }
 
-/** 浏览器里读 Cookie：用 CDP 的 Storage.getCookies，能拿到 httpOnly，不用手抄。 */
-async function readBrowserCookies(): Promise<{ header: string; hasLogin: boolean }> {
+/**
+ * 浏览器里读 Cookie：用 CDP 的 Storage.getCookies，能拿到 httpOnly，不用手抄。
+ *
+ * 为什么交 **带 domain 的 JSON** 而不是 `a=1; b=2` 的扁平串：
+ * flow2api 按域把 Cookie 塞进 cookie jar。扁平串丢失域信息，`.google.com` 上的 SID 与
+ * `flow.google.com` 上的 OSID 会被混成同一域，重复同名值互相覆盖 —— 表现就是"登录态被重定向"。
+ * 换成 Cookie-Editor 那种 JSON（domain/path/secure/httpOnly/expirationDate）后一次通过。
+ */
+async function readBrowserCookies(): Promise<{ payload: string; hasLogin: boolean }> {
     const version = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`, { signal: AbortSignal.timeout(5000) }).then((response) => response.json()) as { webSocketDebuggerUrl?: string };
     if (!version.webSocketDebuggerUrl) throw new Error("没连上登录用的浏览器，请先点「打开登录页」");
 
-    const result = await new Promise<{ cookies?: Array<{ name: string; value: string; domain: string }> }>((resolve, reject) => {
+    const result = await new Promise<{ cookies?: Array<{ name: string; value: string; domain: string; path?: string; secure?: boolean; httpOnly?: boolean; expires?: number }> }>((resolve, reject) => {
         const socket = new WebSocket(version.webSocketDebuggerUrl!);
         const timer = setTimeout(() => { try { socket.close(); } catch { } reject(new Error("读取浏览器 Cookie 超时")); }, 15000);
         socket.addEventListener("open", () => socket.send(JSON.stringify({ id: 1, method: "Storage.getCookies" })));
@@ -206,9 +213,19 @@ async function readBrowserCookies(): Promise<{ header: string; hasLogin: boolean
     });
 
     const cookies = (result.cookies || []).filter((cookie) => cookie.domain.includes("google.com"));
-    const header = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
     const hasLogin = cookies.some((cookie) => ["SID", "__Secure-1PSID", "__Secure-3PSID"].includes(cookie.name));
-    return { header, hasLogin };
+    const payload = JSON.stringify(cookies.map((cookie) => ({
+        domain: cookie.domain,
+        name: cookie.name,
+        value: cookie.value,
+        path: cookie.path || "/",
+        secure: Boolean(cookie.secure),
+        httpOnly: Boolean(cookie.httpOnly),
+        ...(cookie.expires && cookie.expires > 0 ? { expirationDate: cookie.expires } : {}),
+        hostOnly: !String(cookie.domain).startsWith("."),
+        session: !(cookie.expires && cookie.expires > 0),
+    })));
+    return { payload, hasLogin };
 }
 
 /** 打开独立 profile 的 Chrome：和画布自己的登录互不干扰，登录一次长期有效。 */
@@ -236,19 +253,19 @@ async function openLoginBrowser() {
 }
 
 async function importCookies(setting: FlowSetting) {
-    const { header, hasLogin } = await readBrowserCookies();
+    const { payload, hasLogin } = await readBrowserCookies();
     if (!hasLogin) throw new Error("浏览器里还没登录 Google：先在打开的窗口里登录，再点「我已登录」");
-    if (!header) throw new Error("没读到 Flow 的 Cookie，确认页面已经打开 flow.google.com");
+    if (!payload || payload === "[]") throw new Error("没读到 Flow 的 Cookie，确认页面已经打开 flow.google.com");
     const token = await getAdminToken(setting);
     const response = await localFetch(setting.port, "/api/tokens", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ google_cookies: header, image_enabled: true, video_enabled: true }),
+        body: JSON.stringify({ google_cookies: payload, image_enabled: true, video_enabled: true }),
         timeout: 120000,
     });
-    const payload = (await response.json().catch(() => ({}))) as { success?: boolean; message?: string; detail?: string; token?: { email?: string; credits?: number } };
-    if (!response.ok || payload.success === false) throw new Error(payload.detail || payload.message || `导入失败（HTTP ${response.status}）`);
-    return { email: payload.token?.email || "", credits: payload.token?.credits ?? 0 };
+    const result = (await response.json().catch(() => ({}))) as { success?: boolean; message?: string; detail?: string; token?: { email?: string; credits?: number } };
+    if (!response.ok || result.success === false) throw new Error(result.detail || result.message || `导入失败（HTTP ${response.status}）`);
+    return { email: result.token?.email || "", credits: result.token?.credits ?? 0 };
 }
 
 type Part = { name: string; filename?: string; contentType: string; bytes: Buffer };
