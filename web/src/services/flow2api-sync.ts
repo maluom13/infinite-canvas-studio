@@ -17,34 +17,27 @@ export const FLOW_PROXY_BASE = "/flow/v1";
  * 「时长 / 画幅」参数推出来（见 flow-bridge 的 videoModelFor / imageModelFor）。
  * 所以这里只留 3 个图片族 + 4 个视频族。
  */
+/**
+ * 下拉只列"模型族"，不列具体组合。
+ *
+ * 用户的原话是：左边只要模型，几秒、比例右边参数里都有。
+ * 秒数和比例由节点参数决定（服务器会拼成 veo-3.1-lite-8s-landscape 这种真实 id），
+ * 所以这里 7 个模型就够了，不会出现 9 条几乎一样的条目。
+ */
 const FLOW_MODELS: ChannelModel[] = [
-    // 图片：Nano Banana Pro / 2.1 / 2 Lite（各三种画幅）
-    { name: "gemini-3.0-pro-image-landscape", capability: "image" },
-    { name: "gemini-3.0-pro-image-portrait", capability: "image" },
-    { name: "gemini-3.0-pro-image-square", capability: "image" },
-    { name: "gemini-3.1-flash-image-landscape", capability: "image" },
-    { name: "gemini-3.1-flash-image-portrait", capability: "image" },
-    { name: "gemini-3.1-flash-image-square", capability: "image" },
-    { name: "gemini-3.1-flash-lite-image-landscape", capability: "image" },
-    { name: "gemini-3.1-flash-lite-image-portrait", capability: "image" },
-    { name: "gemini-3.1-flash-lite-image-square", capability: "image" },
-    // 视频：具体变体，一条就是一次能直接生成的组合
-    { name: "veo-3.1-lite-4s-landscape", capability: "video" },
-    { name: "veo-3.1-lite-6s-landscape", capability: "video" },
-    { name: "veo-3.1-lite-8s-landscape", capability: "video" },
-    { name: "veo-3.1-lite-8s-portrait", capability: "video" },
-    { name: "veo-3.1-fast-8s-landscape", capability: "video" },
-    { name: "veo-3.1-fast-8s-portrait", capability: "video" },
-    { name: "veo-3.1-quality-8s-landscape", capability: "video" },
-    { name: "omni-1.2-flash-8s-landscape", capability: "video" },
-    { name: "omni-1.2-flash-10s-landscape", capability: "video" },
+    { name: "gemini-3.0-pro-image", capability: "image" },
+    { name: "gemini-3.1-flash-image", capability: "image" },
+    { name: "gemini-3.1-flash-lite-image", capability: "image" },
+    { name: "veo-3.1-lite", capability: "video" },
+    { name: "veo-3.1-fast", capability: "video" },
+    { name: "veo-3.1-quality", capability: "video" },
+    { name: "omni-1.2-flash", capability: "video" },
 ];
 
-/**
- * 生成"能直接用的组合"列表。
- * 早期版本存过族名（veo-3.1-lite），会和具体变体重复，这里顺手清掉。
- */
-const isFamilyOnly = (name: string) => /^(veo-3\.1-(?:lite|fast|quality)|omni-1\.\d-flash|gemini-3\.0-pro-image|gemini-3\.1-flash(?:-lite)?-image)$/.test(name);
+/** 具体组合（veo-3.1-lite-8s-landscape、gemini-3.1-flash-image-portrait）不再单独列，避免和族重复 */
+const isConcreteVariant = (name: string) =>
+    /^(veo-3\.1-(?:lite|fast|quality)|omni-1\.\d-flash)-\d+s-(?:landscape|portrait)$/.test(name)
+    || /^gemini-3\.\d-(?:pro|flash(?:-lite)?)-image-(?:landscape|portrait|square|four-three|three-four)(?:-\d+k)?$/.test(name);
 
 let inFlight: Promise<boolean> | null = null;
 
@@ -110,7 +103,7 @@ function mergeModels(current: ChannelModel[]) {
     const rank = new Map(FLOW_MODELS.map((model, index) => [model.name, index]));
     const merged = FLOW_MODELS.map((model) => current.find((item) => item.name === model.name) || { ...model });
     // 保留用户自己加的其他模型，但丢掉同族的旧条目（会造成重复项）
-    for (const item of current) if (!rank.has(item.name) && !isFamilyOnly(item.name)) merged.push(item);
+    for (const item of current) if (!rank.has(item.name) && !isConcreteVariant(item.name)) merged.push(item);
     return merged;
 }
 
