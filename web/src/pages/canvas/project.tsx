@@ -31,7 +31,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
-import { App, Button, Input, Modal, Radio, Select } from "antd";
+import { App, Button, Input, Modal, Radio, Select, Slider, Switch } from "antd";
 import { ModelPicker } from "@/components/model-picker";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { ActiveConnectionPath, ConnectionPath } from "@/components/canvas/canvas-connections";
@@ -380,6 +380,21 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
     const [consistency, setConsistency] = useState<{ open: boolean; loading: boolean; rows: ConsistencyRow[] }>({ open: false, loading: false, rows: [] });
     const [timeline, setTimeline] = useState<{ open: boolean; clips: TimelineClip[]; ratio: TimelineRatio; exporting: boolean; musicOptions: Array<{ id: string; title: string; url: string }> }>({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
+    /** 一键成片的参数面板：先把选中的视频/音频记下来，确认时再真正导出 */
+    const [filmDialog, setFilmDialog] = useState<{
+        open: boolean;
+        videoIds: string[];
+        audioId: string | null;
+        audioTitle: string;
+        ratio: TimelineRatio;
+        transition: number;
+        transitionStyle: string;
+        burnSubtitles: boolean;
+        subtitleStyle: string;
+        musicVolume: number;
+        duckDepth: number;
+        running: boolean;
+    }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "9:16", transition: 0, transitionStyle: "fade", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, running: false });
     /** 加字幕前的比例选择：默认保持原比例 */
     const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean }>({ open: false, node: null, ratio: "keep", style: "outline", running: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
@@ -1589,7 +1604,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
      * 如果选里还带了音频节点，自动拿它当背景音乐（循环铺满 + 自动压低原声），
      * 不用再进时间线一步步设。适合「生成好几段 10 秒 → 直接出带乐的成片」。
      */
-    const oneClickFilm = useCallback(async () => {
+    const oneClickFilm = useCallback(() => {
         const picked = nodesRef.current.filter((node) => selectedNodeIds.has(node.id) && node.metadata?.content);
         const videos = picked.filter((node) => node.type === CanvasNodeType.Video).sort((a, b) => a.position.x - b.position.x);
         if (videos.length < 2) {
@@ -1597,15 +1612,43 @@ const loadedProjectIdRef = useRef<string | null>(null);
             return;
         }
         const audio = picked.find((node) => node.type === CanvasNodeType.Audio);
+        setFilmDialog((prev) => ({
+            ...prev,
+            open: true,
+            videoIds: videos.map((node) => node.id),
+            audioId: audio?.id || null,
+            audioTitle: audio?.title || (audio ? "选中的音频" : "没有选中音频"),
+        }));
+    }, [message, selectedNodeIds]);
+
+    /** 确认参数后才真正合成 */
+    const runOneClickFilm = useCallback(async () => {
+        const videos = filmDialog.videoIds
+            .map((id) => nodesRef.current.find((node) => node.id === id))
+            .filter((node): node is CanvasNodeData => Boolean(node?.metadata?.content));
+        if (videos.length < 2) {
+            message.warning("素材不够了，重新选一次");
+            setFilmDialog((prev) => ({ ...prev, open: false }));
+            return;
+        }
+        const audio = filmDialog.audioId ? nodesRef.current.find((node) => node.id === filmDialog.audioId) : null;
         const clips: TimelineClip[] = videos.map((node) => {
             const duration = Math.max(0.5, (node.metadata?.durationMs || 0) / 1000 || 10);
             return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", thumb: "", duration, start: 0, end: duration };
         });
         const music: TimelineMusic | null = audio?.metadata?.content
-            ? { url: audio.metadata.content, name: audio.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
+            ? { url: audio.metadata.content, name: audio.title || "背景音乐", loop: true, musicVolume: filmDialog.musicVolume / 100, originalVolume: 1, duck: true, duckDepth: filmDialog.duckDepth }
             : null;
-        await exportTimeline(clips, { ratio: "9:16", transition: 0, transitionStyle: "fade", music, burnSubtitles: true, subtitleStyle: "outline" });
-    }, [exportTimeline, message, selectedNodeIds]);
+        setFilmDialog((prev) => ({ ...prev, open: false }));
+        await exportTimeline(clips, {
+            ratio: filmDialog.ratio,
+            transition: filmDialog.transition,
+            transitionStyle: filmDialog.transitionStyle,
+            music,
+            burnSubtitles: filmDialog.burnSubtitles,
+            subtitleStyle: filmDialog.subtitleStyle,
+        });
+    }, [exportTimeline, filmDialog, message]);
 
 
     /**
@@ -4472,6 +4515,105 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         void handleRetryNode(target);
                     }}
                 />
+
+                <Modal
+                    open={filmDialog.open}
+                    onCancel={() => setFilmDialog((prev) => ({ ...prev, open: false }))}
+                    title="一键成片"
+                    centered
+                    width={560}
+                    okText="开始合成"
+                    onOk={() => void runOneClickFilm()}
+                    destroyOnHidden
+                >
+                    <p className="mb-3 text-xs text-stone-500">
+                        {filmDialog.videoIds.length} 段视频，按画布从左到右拼接。音乐：{filmDialog.audioTitle}。
+                        默认竖屏 + 烧字幕，想改就调下面的参数。
+                    </p>
+
+                    <div className="mb-3 text-xs text-stone-500">画幅</div>
+                    <Radio.Group value={filmDialog.ratio} onChange={(event) => setFilmDialog((prev) => ({ ...prev, ratio: event.target.value as TimelineRatio }))} optionType="button" buttonStyle="solid" size="small">
+                        <Radio.Button value="9:16">竖屏 9:16</Radio.Button>
+                        <Radio.Button value="keep">保持原比例</Radio.Button>
+                        <Radio.Button value="1:1">方形 1:1</Radio.Button>
+                        <Radio.Button value="16:9">横屏 16:9</Radio.Button>
+                    </Radio.Group>
+
+                    <div className="mt-4 mb-2 flex items-center gap-3 text-xs text-stone-500">
+                        <span className="flex items-center gap-2">
+                            转场
+                            <Switch size="small" checked={filmDialog.transition > 0} onChange={(checked) => setFilmDialog((prev) => ({ ...prev, transition: checked ? 0.3 : 0 }))} />
+                        </span>
+                        <Select
+                            size="small"
+                            value={filmDialog.transitionStyle}
+                            disabled={!filmDialog.transition}
+                            style={{ width: 104 }}
+                            onChange={(value) => setFilmDialog((prev) => ({ ...prev, transitionStyle: value }))}
+                            options={[
+                                { value: "fade", label: "淡化" },
+                                { value: "fadeblack", label: "黑场过渡" },
+                                { value: "fadewhite", label: "闪白" },
+                                { value: "slideleft", label: "左滑" },
+                                { value: "slideup", label: "上推" },
+                                { value: "circleopen", label: "圆形展开" },
+                                { value: "dissolve", label: "溶解" },
+                                { value: "wipeleft", label: "擦除" },
+                                { value: "pixelize", label: "像素化" },
+                                { value: "smoothleft", label: "平滑左移" },
+                            ]}
+                        />
+                        <Select
+                            size="small"
+                            value={filmDialog.transition ? String(filmDialog.transition) : "0"}
+                            disabled={!filmDialog.transition}
+                            style={{ width: 72 }}
+                            onChange={(value) => setFilmDialog((prev) => ({ ...prev, transition: Number(value) }))}
+                            options={[
+                                { value: "0", label: "无" },
+                                { value: "0.3", label: "0.3s" },
+                                { value: "0.5", label: "0.5s" },
+                                { value: "0.8", label: "0.8s" },
+                            ]}
+                        />
+                    </div>
+
+                    <div className="mb-1 flex items-center gap-3 text-xs text-stone-500">
+                        <span className="flex items-center gap-2">
+                            烧字幕
+                            <Switch size="small" checked={filmDialog.burnSubtitles} onChange={(checked) => setFilmDialog((prev) => ({ ...prev, burnSubtitles: checked }))} />
+                        </span>
+                        <Select
+                            size="small"
+                            value={filmDialog.subtitleStyle}
+                            disabled={!filmDialog.burnSubtitles}
+                            style={{ width: 96 }}
+                            onChange={(value) => setFilmDialog((prev) => ({ ...prev, subtitleStyle: value }))}
+                            options={[
+                                { value: "outline", label: "经典描边" },
+                                { value: "bar", label: "底条" },
+                                { value: "punch", label: "大字" },
+                                { value: "yellow", label: "黄字" },
+                                { value: "minimal", label: "细字" },
+                            ]}
+                        />
+                    </div>
+
+                    {filmDialog.audioId ? (
+                        <div className="mt-2 space-y-1">
+                            <label className="block text-[11px] text-stone-500">
+                                音乐音量 {filmDialog.musicVolume}%
+                                <Slider min={0} max={100} value={filmDialog.musicVolume} onChange={(value) => setFilmDialog((prev) => ({ ...prev, musicVolume: value }))} tooltip={{ formatter: (value) => `${value}%` }} />
+                            </label>
+                            <label className="block text-[11px] text-stone-500">
+                                说话时压低 {filmDialog.duckDepth} dB
+                                <Slider min={0} max={24} value={filmDialog.duckDepth} onChange={(value) => setFilmDialog((prev) => ({ ...prev, duckDepth: value }))} tooltip={{ formatter: (value) => (value ? `${value} dB` : "不压") }} />
+                            </label>
+                        </div>
+                    ) : (
+                        <p className="mt-2 text-[11px] text-stone-400">没有选中音频节点，这次成片不带背景音乐。想配乐就再选一个音频节点。</p>
+                    )}
+                </Modal>
 
                 <Modal
                     open={subtitleDialog.open}
