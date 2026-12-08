@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { prettyModelLabel } from "../src/lib/model-display";
+import { prettyModelFamily, prettyModelLabel } from "../src/lib/model-display";
 
 test("Flow 视频模型：档位 + 秒数 + 方向", () => {
     assert.equal(prettyModelLabel("veo-3.1-lite-8s-landscape"), "Veo 3.1 Lite · 8s · 横屏");
@@ -28,4 +28,10 @@ test("只给族名也能显示", () => {
 test("不认识的模型原样返回", () => {
     assert.equal(prettyModelLabel("grok-imagine-image-lite"), "grok-imagine-image-lite");
     assert.equal(prettyModelLabel(""), "");
+});
+
+test("族名：具体组合也收敛到族", () => {
+    assert.equal(prettyModelFamily("veo-3.1-fast-8s-landscape"), "Veo 3.1 Fast");
+    assert.equal(prettyModelFamily("gemini-3.1-flash-image-portrait"), "Nano Banana 2.1");
+    assert.equal(prettyModelFamily("veo-3.1-lite"), "Veo 3.1 Lite");
 });

@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { Select, Slider } from "antd";
+import { Slider } from "antd";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
@@ -125,13 +125,28 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </div>
                 </SettingGroup>
                 <SettingGroup title={t("settingsPanels.video.shot")} color={theme.node.muted}>
-                    <Select
-                        className="w-full"
+                    {/* 同样用原生 select：antd 的弹层会被画布面板压住/盖到下面的「模式」上 */}
+                    <select
                         value={normalizeVideoShotValue(config.videoShot)}
-                        onChange={(value) => onConfigChange("videoShot", value)}
-                        options={videoShotOptions(t)}
-                        popupMatchSelectWidth
-                    />
+                        onChange={(event) => onConfigChange("videoShot", event.target.value)}
+                        className="w-full rounded-lg border px-2 py-1.5 text-sm outline-none"
+                        style={{ background: theme.node.fill, color: theme.node.text, borderColor: theme.node.stroke }}
+                    >
+                        {videoShotOptions(t).map((group) => {
+                            const nested = (group as { label?: string; options?: Array<{ value: string; label: string }> }).options;
+                            if (nested?.length) {
+                                return (
+                                    <optgroup key={(group as { label?: string }).label || "group"} label={(group as { label?: string }).label || ""}>
+                                        {nested.map((option) => (
+                                            <option key={option.value} value={option.value}>{option.label}</option>
+                                        ))}
+                                    </optgroup>
+                                );
+                            }
+                            const flat = group as { value: string; label: string };
+                            return <option key={flat.value} value={flat.value}>{flat.label}</option>;
+                        })}
+                    </select>
                     <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
                         {shotHint(config.videoShot, t)}
                     </p>

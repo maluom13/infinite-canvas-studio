@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 
-import { prettyModelLabel } from "@/lib/model-display";
+import { prettyModelFamily } from "@/lib/model-display";
 import { persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
@@ -430,7 +430,8 @@ export function modelOptionLabel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     if (!decoded) return value;
     const channel = config.channels.find((item) => item.id === decoded.channelId);
-    const name = prettyModelLabel(decoded.model);
+    // 模型名只到族：秒数/比例交给参数区，左侧不再出现「· 8s · 横屏」
+    const name = prettyModelFamily(decoded.model);
     if (!channel) return name;
     // 同一个模型名只有这一个渠道提供时，不拼渠道名：胶囊本来就窄，多几个字就被省略号吃掉
     const providers = config.channels.filter((item) => item.models.some((model) => model.name === decoded.model));

@@ -55,3 +55,13 @@ export function prettyModelLabel(model: string): string {
 
     return text;
 }
+
+/**
+ * 只要"族名"：左边胶囊显示 Veo 3.1 Fast 就够了，秒数和比例在右边参数里。
+ * 老配置里存的可能是具体组合（veo-3.1-fast-8s-landscape），这里也统一收敛成族名。
+ */
+export function prettyModelFamily(model: string): string {
+    const text = (model || "").trim();
+    const full = prettyModelLabel(text);
+    return full.includes(" · ") ? full.split(" · ")[0] : full;
+}
