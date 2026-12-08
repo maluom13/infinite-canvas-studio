@@ -8,7 +8,7 @@ import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
 import { findVideoShot, VIDEO_SHOT_AUTO, VIDEO_SHOT_ROTATE, VIDEO_SHOTS, videoShotLabel } from "@/lib/video-shots";
-import { type AiConfig } from "@/stores/use-config-store";
+import { modelOptionLabel, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
 
 const resolutionOptions = [
     { value: "480", label: "480p" },
@@ -26,7 +26,7 @@ export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MA
 
 type VideoSettingsPanelProps = {
     config: AiConfig;
-    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "videoShot", value: string) => void;
+    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "videoShot" | "videoModel", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     className?: string;
@@ -43,6 +43,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         onConfigChange("vquality", nextResolution);
         onConfigChange("size", computeVideoSize(nextResolution, ratio));
     };
+    const modelOptions = selectableModelsByCapability(config, "video").map((value) => ({ value, label: modelOptionLabel(config, value) }));
     const selectResolution = (nextResolution: string) => {
         if (selectedRatio === "auto") onConfigChange("vquality", nextResolution);
         else applySize(nextResolution, selectedRatio);
@@ -52,6 +53,24 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.video.title")}</div> : null}
+                {modelOptions.length ? (
+                    <SettingGroup title={t("settingsPanels.video.model")} color={theme.node.muted}>
+                        <Select
+                            size="small"
+                            className="w-full"
+                            value={config.videoModel}
+                            showSearch
+                            optionFilterProp="label"
+                            onChange={(value) => onConfigChange("videoModel", value)}
+                            options={modelOptions}
+                            popupMatchSelectWidth={280}
+                        />
+                        <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                            {t("settingsPanels.video.modelHint")}
+                        </p>
+                    </SettingGroup>
+                ) : null}
+
                 <SettingGroup title={t("settingsPanels.video.quality")} color={theme.node.muted}>
                     <div className="grid grid-cols-4 gap-2.5">
                         {resolutionOptions.map((item) => (
