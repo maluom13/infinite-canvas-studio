@@ -79,10 +79,10 @@ async function run() {
 }
 
 function mergeModels(current: ChannelModel[]) {
-    const merged = [...current];
-    for (const model of FLOW_MODELS) {
-        if (!merged.some((item) => item.name === model.name)) merged.push({ ...model });
-    }
+    // 按 FLOW_MODELS 的顺序排：图片在前、同档位聚在一起，别让新补的模型零散地吊在末尾
+    const rank = new Map(FLOW_MODELS.map((model, index) => [model.name, index]));
+    const merged = FLOW_MODELS.map((model) => current.find((item) => item.name === model.name) || { ...model });
+    for (const item of current) if (!rank.has(item.name)) merged.push(item);
     return merged;
 }
 
