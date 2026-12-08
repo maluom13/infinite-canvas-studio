@@ -12,13 +12,23 @@ export const FLOW_PROXY_BASE = "/flow/v1";
 
 /** 109 个模型全塞进下拉没法用，只留最常用的几档。 */
 const FLOW_MODELS: ChannelModel[] = [
+    // 图片：Flow 里的 Nano Banana 2.1 / 2 Lite 两档（各三种画幅）
     { name: "gemini-3.1-flash-image-landscape", capability: "image" },
     { name: "gemini-3.1-flash-image-portrait", capability: "image" },
     { name: "gemini-3.1-flash-image-square", capability: "image" },
+    { name: "gemini-3.1-flash-lite-image-landscape", capability: "image" },
+    { name: "gemini-3.1-flash-lite-image-portrait", capability: "image" },
+    { name: "gemini-3.1-flash-lite-image-square", capability: "image" },
+    // 视频：Veo 3.1 的 lite / fast / quality，加 Omni 两档
+    { name: "veo-3.1-lite-4s-landscape", capability: "video" },
+    { name: "veo-3.1-lite-6s-landscape", capability: "video" },
+    { name: "veo-3.1-lite-8s-landscape", capability: "video" },
+    { name: "veo-3.1-lite-8s-portrait", capability: "video" },
     { name: "veo-3.1-fast-8s-landscape", capability: "video" },
     { name: "veo-3.1-fast-8s-portrait", capability: "video" },
     { name: "veo-3.1-quality-8s-landscape", capability: "video" },
     { name: "omni-1.2-flash-8s-landscape", capability: "video" },
+    { name: "omni-1.2-flash-10s-landscape", capability: "video" },
 ];
 
 let inFlight: Promise<boolean> | null = null;
@@ -50,7 +60,11 @@ async function run() {
         apiFormat: "openai",
         models,
     };
-    const unchanged = existing && existing.baseUrl === channel.baseUrl && existing.name === channel.name && existing.models.length === channel.models.length;
+    const unchanged = Boolean(existing)
+        && existing!.baseUrl === channel.baseUrl
+        && existing!.name === channel.name
+        && existing!.models.length === channel.models.length
+        && existing!.models.every((item, index) => item.name === channel.models[index]?.name);
     if (unchanged) return false;
 
     const channels = existing ? config.channels.map((item) => (item.id === FLOW_CHANNEL_ID ? channel : item)) : [...config.channels, channel];

@@ -18,12 +18,12 @@ type Usage = { credits: number | null; models: UsageModel[] };
 
 /** Flow 界面上能看到的参考点数（图片不计，按用户要求只看视频）。
  *  值是"720p、10 秒、×1"这一档的实测值；分辨率/时长/条数变化时 Flow 会另外报价。 */
-const VIDEO_PRICES: Array<{ name: string; note: string; credits?: number; retired?: boolean }> = [
-    { name: "Omni 1.2 Flash", note: "最新，长视频 3–15s" },
-    { name: "Omni 1.1 Flash", note: "720p · 10s · ×1", credits: 15, retired: true },
-    { name: "Veo 3.1 · Lite", note: "轻量，便宜档" },
-    { name: "Veo 3.1 · Fast", note: "快速档", retired: true },
-    { name: "Veo 3.1 · Quality", note: "画质档，最贵", retired: true },
+const VIDEO_PRICES: Array<{ key: string; name: string; note: string; credits?: number; retired?: boolean }> = [
+    { key: "omni-1.2", name: "Omni 1.2 Flash", note: "最新，3–15s" },
+    { key: "omni-1.1", name: "Omni 1.1 Flash", note: "720p · 10s · ×1", credits: 15, retired: true },
+    { key: "veo-3.1-lite", name: "Veo 3.1 · Lite", note: "轻量，便宜档" },
+    { key: "veo-3.1-fast", name: "Veo 3.1 · Fast", note: "快速档", retired: true },
+    { key: "veo-3.1-quality", name: "Veo 3.1 · Quality", note: "画质档，最贵", retired: true },
 ];
 
 const modelLabel = (model: string) => {
@@ -211,9 +211,9 @@ export function ConfigFlow2api() {
                     </thead>
                     <tbody>
                         {VIDEO_PRICES.map((item) => {
-                            const measured = usage?.models.find((row) => modelLabel(row.model).includes(item.name.split(" · ")[0]));
+                            const measured = usage?.models.find((row) => row.model.includes(item.key));
                             return (
-                                <tr key={item.name} className="border-t border-black/5 dark:border-white/10">
+                                <tr key={item.key} className="border-t border-black/5 dark:border-white/10">
                                     <td className="py-1.5">
                                         <span className={item.retired ? "opacity-55" : ""}>{item.name}</span>
                                         <span className="ml-1 opacity-50">{item.note}</span>
@@ -224,7 +224,7 @@ export function ConfigFlow2api() {
                             );
                         })}
                         {(usage?.models || [])
-                            .filter((row) => !VIDEO_PRICES.some((item) => modelLabel(row.model).includes(item.name.split(" · ")[0])))
+                            .filter((row) => !VIDEO_PRICES.some((item) => row.model.includes(item.key)))
                             .map((row) => (
                                 <tr key={row.model} className="border-t border-black/5 dark:border-white/10">
                                     <td className="py-1.5">{modelLabel(row.model)}</td>
