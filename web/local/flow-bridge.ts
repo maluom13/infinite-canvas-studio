@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Plugin } from "vite";
 
@@ -83,6 +83,30 @@ async function healthy(port: number) {
 
 /** flow2api 是常驻子进程；画布退出时它会跟着走，不会在后台留孤儿。 */
 let child: ReturnType<typeof spawn> | null = null;
+
+/**
+ * 上次是不是把 Flow 开着？版本更新会重启画布服务，但不会自动拉起 flow2api，
+ * 结果更新完 Flow 就"变成未启动"。这里留个标记，画布启动时自动补一次。
+ */
+const autostartFile = () => dataPath("flow-autostart.json");
+
+async function markAutostart(on: boolean) {
+    try {
+        if (on) await writeFile(autostartFile(), JSON.stringify({ at: Date.now() }), "utf8");
+        else await rm(autostartFile(), { force: true });
+    } catch {
+        // 标记失败不影响主流程
+    }
+}
+
+async function shouldAutostart() {
+    try {
+        await readFile(autostartFile(), "utf8");
+        return true;
+    } catch {
+        return false;
+    }
+}
 
 async function startService(): Promise<{ ok: boolean; message: string }> {
     const setting = await readSetting();
@@ -529,6 +553,20 @@ export function flowBridge(): Plugin {
     return {
         name: "local-flow2api",
         configureServer(server) {
+            // 启动 6 秒后检查一次：上次是开着的、现在没跑，就自动拉起来
+            setTimeout(() => {
+                void (async () => {
+                    try {
+                        if (!(await shouldAutostart())) return;
+                        const setting = await readSetting();
+                        if (!setting) return;
+                        if (await healthy(setting.port ?? DEFAULT_PORT)) return;
+                        await startService();
+                    } catch {
+                        // 自动恢复失败就让用户手动点「启动 Flow 服务」
+                    }
+                })();
+            }, 6000);
             server.middlewares.use(async (req, res, next) => {
                 const url = new URL(req.url || "/", "http://127.0.0.1");
                 if (!url.pathname.startsWith("/flow")) return next();
@@ -611,11 +649,14 @@ export function flowBridge(): Plugin {
                         return;
                     }
                     if (url.pathname === "/flow/start" && req.method === "POST") {
-                        json(200, await startService());
+                        const result = await startService();
+                        if (result.ok) await markAutostart(true);
+                        json(200, result);
                         return;
                     }
                     if (url.pathname === "/flow/stop" && req.method === "POST") {
                         await stopService();
+                        await markAutostart(false);
                         json(200, { ok: true });
                         return;
                     }
