@@ -10,26 +10,29 @@ import { encodeChannelModel, modelOptionsFromChannels, useConfigStore, type Chan
 export const FLOW_CHANNEL_ID = "flow2api-local";
 export const FLOW_PROXY_BASE = "/flow/v1";
 
-/** 109 个模型全塞进下拉没法用，只留最常用的几档。 */
+/**
+ * 下拉里只放"模型族"，不放每个时长/画幅的组合。
+ *
+ * 129 个 id 铺出来没人看得下去；而具体 id（几秒、横竖）本来就能由节点上的
+ * 「时长 / 画幅」参数推出来（见 flow-bridge 的 videoModelFor / imageModelFor）。
+ * 所以这里只留 3 个图片族 + 4 个视频族。
+ */
 const FLOW_MODELS: ChannelModel[] = [
-    // 图片：Flow 里的 Nano Banana 2.1 / 2 Lite 两档（各三种画幅）
-    { name: "gemini-3.1-flash-image-landscape", capability: "image" },
-    { name: "gemini-3.1-flash-image-portrait", capability: "image" },
-    { name: "gemini-3.1-flash-image-square", capability: "image" },
-    { name: "gemini-3.1-flash-lite-image-landscape", capability: "image" },
-    { name: "gemini-3.1-flash-lite-image-portrait", capability: "image" },
-    { name: "gemini-3.1-flash-lite-image-square", capability: "image" },
-    // 视频：Veo 3.1 的 lite / fast / quality，加 Omni 两档
-    { name: "veo-3.1-lite-4s-landscape", capability: "video" },
-    { name: "veo-3.1-lite-6s-landscape", capability: "video" },
-    { name: "veo-3.1-lite-8s-landscape", capability: "video" },
-    { name: "veo-3.1-lite-8s-portrait", capability: "video" },
-    { name: "veo-3.1-fast-8s-landscape", capability: "video" },
-    { name: "veo-3.1-fast-8s-portrait", capability: "video" },
-    { name: "veo-3.1-quality-8s-landscape", capability: "video" },
-    { name: "omni-1.2-flash-8s-landscape", capability: "video" },
-    { name: "omni-1.2-flash-10s-landscape", capability: "video" },
+    { name: "gemini-3.0-pro-image", capability: "image" },
+    { name: "gemini-3.1-flash-image", capability: "image" },
+    { name: "gemini-3.1-flash-lite-image", capability: "image" },
+    { name: "veo-3.1-lite", capability: "video" },
+    { name: "veo-3.1-fast", capability: "video" },
+    { name: "veo-3.1-quality", capability: "video" },
+    { name: "omni-1.2-flash", capability: "video" },
 ];
+
+/** 老配置里存的是具体 id（veo-3.1-lite-8s-landscape），换成族名，别让用户的选择失效 */
+const toFamily = (value?: string) => {
+    const model = (value || "").trim();
+    const match = /^(veo-3\.1-(?:lite|fast|quality)|omni-1\.2-flash|gemini-3\.0-pro-image|gemini-3\.1-flash-lite-image|gemini-3\.1-flash-image)/.exec(model);
+    return match ? match[1] : "";
+};
 
 let inFlight: Promise<boolean> | null = null;
 
@@ -68,11 +71,20 @@ async function run() {
     if (unchanged) return false;
 
     const channels = existing ? config.channels.map((item) => (item.id === FLOW_CHANNEL_ID ? channel : item)) : [...config.channels, channel];
+    // 老值可能是具体 id：换成族名，避免"选好的模型变空"
+    const migrate = (value: string): string => {
+        const decoded = value?.startsWith(`${FLOW_CHANNEL_ID}::`) ? value.slice(FLOW_CHANNEL_ID.length + 2) : "";
+        if (!decoded) return value;
+        const family = toFamily(decoded);
+        return family ? encodeChannelModel(FLOW_CHANNEL_ID, family) : value;
+    };
     useConfigStore.setState({
         config: {
             ...config,
             channels,
             models: modelOptionsFromChannels(channels),
+            videoModel: migrate(config.videoModel),
+            imageModel: migrate(config.imageModel),
         },
     });
     return true;

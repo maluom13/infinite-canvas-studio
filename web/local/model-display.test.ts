@@ -15,6 +15,16 @@ test("Flow 图片模型：两档 + 画幅", () => {
     assert.equal(prettyModelLabel("gemini-3.1-flash-image-four-three-2k"), "Nano Banana 2.1 · 4:3 · 2K");
 });
 
+test("Nano Banana Pro 走旧名也认", () => {
+    assert.equal(prettyModelLabel("gemini-3.0-pro-image-landscape"), "Nano Banana Pro · 横屏");
+});
+
+test("只给族名也能显示", () => {
+    assert.equal(prettyModelLabel("veo-3.1-lite"), "Veo 3.1 Lite");
+    assert.equal(prettyModelLabel("gemini-3.0-pro-image"), "Nano Banana Pro");
+    assert.equal(prettyModelLabel("omni-1.2-flash"), "Omni 1.2 Flash");
+});
+
 test("不认识的模型原样返回", () => {
     assert.equal(prettyModelLabel("grok-imagine-image-lite"), "grok-imagine-image-lite");
     assert.equal(prettyModelLabel(""), "");

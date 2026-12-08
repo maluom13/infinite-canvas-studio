@@ -20,9 +20,25 @@ const tier = (value: string) => {
     return map[value.toLowerCase()] || value;
 };
 
+/** 只给了族名（下拉里就是这么存的），不带时长/画幅 */
+const FAMILIES: Record<string, string> = {
+    "veo-3.1-lite": "Veo 3.1 Lite",
+    "veo-3.1-fast": "Veo 3.1 Fast",
+    "veo-3.1-quality": "Veo 3.1 Quality",
+    "omni-1.2-flash": "Omni 1.2 Flash",
+    "omni-1.1-flash": "Omni 1.1 Flash",
+    "gemini-3.0-pro-image": "Nano Banana Pro",
+    "gemini-3.1-flash-image": "Nano Banana 2.1",
+    "gemini-3.1-flash-lite-image": "Nano Banana 2 Lite",
+};
+
 export function prettyModelLabel(model: string): string {
     const text = (model || "").trim();
     if (!text) return "";
+    if (FAMILIES[text]) return FAMILIES[text];
+
+    const pro = /^(gemini-3\.0-pro-image)-([a-z0-9-]+?)(?:-(2|4)k)?$/i.exec(text);
+    if (pro) return `Nano Banana Pro · ${orientation(pro[2])}${pro[3] ? ` · ${pro[3]}K` : ""}`;
 
     const image = /^(gemini-3\.1-flash-(lite-)?image)-([a-z0-9-]+?)(?:-(2|4)k)?$/i.exec(text);
     if (image) {
