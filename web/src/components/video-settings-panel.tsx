@@ -43,7 +43,49 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         onConfigChange("vquality", nextResolution);
         onConfigChange("size", computeVideoSize(nextResolution, ratio));
     };
-    const modelOptions = selectableModelsByCapability(config, "video").map((value) => ({ value, label: modelOptionLabel(config, value) }));
+    /** 比例变了也要换模型（16:9↔9:16 对应 landscape/portrait） */
+    const applyRatio = (ratio: string) => {
+        applySize(`${parseVideoResolution(config.vquality)}p`, ratio);
+        syncModel(config.videoSeconds || "6", ratio);
+    };
+    /**
+     * 模型下拉按档位分组，并且"选模型 = 选整组参数"：
+     * 选中「Veo 3.1 Lite · 4s · 横屏」就把秒数设 4、比例设 16:9；
+     * 反过来改秒数/比例，也会把模型换成对应的变体，避免胶囊和参数对不上。
+     */
+    const modelGroups = (() => {
+        const groups = new Map<string, Array<{ value: string; label: string }>>();
+        for (const value of selectableModelsByCapability(config, "video")) {
+            const label = modelOptionLabel(config, value);
+            const key = label.split(" · ")[0];
+            const list = groups.get(key) || [];
+            list.push({ value, label });
+            groups.set(key, list);
+        }
+        return [...groups.entries()].map(([label, options]) => ({ label, options }));
+    })();
+
+    const variantOf = (model: string) => {
+        const match = /-(\d+)s-(landscape|portrait)$/.exec(model);
+        return match ? { seconds: match[1], ratio: match[2] === "portrait" ? "portrait" : "landscape" } : null;
+    };
+
+    /** 参数变了：把当前模型换成同一族里匹配的新变体（找不到就保持原样，交给生成时换算） */
+    const syncModel = (nextSeconds: string, nextRatio: string) => {
+        const current = config.videoModel || "";
+        const family = /^(.*?)-\d+s-(?:landscape|portrait)$/.exec(current)?.[1];
+        if (!family) return;
+        const wanted = `${family}-${nextSeconds}s-${nextRatio === "portrait" ? "portrait" : "landscape"}`;
+        if (selectableModelsByCapability(config, "video").includes(wanted)) onConfigChange("videoModel", wanted);
+    };
+
+    const pickModel = (value: string) => {
+        onConfigChange("videoModel", value);
+        const variant = variantOf(value);
+        if (!variant) return;
+        onConfigChange("videoSeconds", variant.seconds);
+        applySize(`${parseVideoResolution(config.vquality)}p`, variant.ratio);
+    };
     const selectResolution = (nextResolution: string) => {
         if (selectedRatio === "auto") onConfigChange("vquality", nextResolution);
         else applySize(nextResolution, selectedRatio);
@@ -53,7 +95,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.video.title")}</div> : null}
-                {modelOptions.length ? (
+                {modelGroups.length ? (
                     <SettingGroup title={t("settingsPanels.video.model")} color={theme.node.muted}>
                         <Select
                             size="small"
@@ -61,9 +103,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             value={config.videoModel}
                             showSearch
                             optionFilterProp="label"
-                            onChange={(value) => onConfigChange("videoModel", value)}
-                            options={modelOptions}
-                            popupMatchSelectWidth={280}
+                            onChange={pickModel}
+                            options={modelGroups}
+                            popupMatchSelectWidth={300}
                         />
                         <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
                             {t("settingsPanels.video.modelHint")}
@@ -100,7 +142,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 className="flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border bg-transparent text-sm transition hover:opacity-80"
                                 style={{ borderColor: selectedRatio === item.value ? theme.node.text : theme.node.stroke, color: theme.node.text }}
                                 onMouseDown={(event) => event.stopPropagation()}
-                                onClick={() => applySize(resolution, item.value)}
+                                onClick={() => applyRatio(item.value)}
                             >
                                 <SizePreview width={item.width} height={item.height} color={theme.node.text} />
                                 <span>{item.value === "auto" ? t("settingsPanels.common.auto") : item.value}</span>
@@ -110,8 +152,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 </SettingGroup>
                 <SettingGroup title={t("settingsPanels.video.seconds")} color={theme.node.muted}>
                     <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
-                        <Slider className="min-w-0 flex-1" min={VIDEO_SECONDS_MIN} max={VIDEO_SECONDS_MAX} step={1} value={seconds} onChange={(value) => onConfigChange("videoSeconds", String(Array.isArray(value) ? value[0] : value))} />
-                        <SecondsInput value={seconds} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
+                        <Slider className="min-w-0 flex-1" min={VIDEO_SECONDS_MIN} max={VIDEO_SECONDS_MAX} step={1} value={seconds} onChange={(value) => {
+                            const next = String(Array.isArray(value) ? value[0] : value);
+                            onConfigChange("videoSeconds", next);
+                            syncModel(next, selectedRatio);
+                        }} />
+                        <SecondsInput value={seconds} theme={theme} onCommit={(value) => { onConfigChange("videoSeconds", String(value)); syncModel(String(value), selectedRatio); }} />
                         <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
                     </div>
                 </SettingGroup>

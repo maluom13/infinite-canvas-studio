@@ -18,21 +18,33 @@ export const FLOW_PROXY_BASE = "/flow/v1";
  * 所以这里只留 3 个图片族 + 4 个视频族。
  */
 const FLOW_MODELS: ChannelModel[] = [
-    { name: "gemini-3.0-pro-image", capability: "image" },
-    { name: "gemini-3.1-flash-image", capability: "image" },
-    { name: "gemini-3.1-flash-lite-image", capability: "image" },
-    { name: "veo-3.1-lite", capability: "video" },
-    { name: "veo-3.1-fast", capability: "video" },
-    { name: "veo-3.1-quality", capability: "video" },
-    { name: "omni-1.2-flash", capability: "video" },
+    // 图片：Nano Banana Pro / 2.1 / 2 Lite（各三种画幅）
+    { name: "gemini-3.0-pro-image-landscape", capability: "image" },
+    { name: "gemini-3.0-pro-image-portrait", capability: "image" },
+    { name: "gemini-3.0-pro-image-square", capability: "image" },
+    { name: "gemini-3.1-flash-image-landscape", capability: "image" },
+    { name: "gemini-3.1-flash-image-portrait", capability: "image" },
+    { name: "gemini-3.1-flash-image-square", capability: "image" },
+    { name: "gemini-3.1-flash-lite-image-landscape", capability: "image" },
+    { name: "gemini-3.1-flash-lite-image-portrait", capability: "image" },
+    { name: "gemini-3.1-flash-lite-image-square", capability: "image" },
+    // 视频：具体变体，一条就是一次能直接生成的组合
+    { name: "veo-3.1-lite-4s-landscape", capability: "video" },
+    { name: "veo-3.1-lite-6s-landscape", capability: "video" },
+    { name: "veo-3.1-lite-8s-landscape", capability: "video" },
+    { name: "veo-3.1-lite-8s-portrait", capability: "video" },
+    { name: "veo-3.1-fast-8s-landscape", capability: "video" },
+    { name: "veo-3.1-fast-8s-portrait", capability: "video" },
+    { name: "veo-3.1-quality-8s-landscape", capability: "video" },
+    { name: "omni-1.2-flash-8s-landscape", capability: "video" },
+    { name: "omni-1.2-flash-10s-landscape", capability: "video" },
 ];
 
-/** 老配置里存的是具体 id（veo-3.1-lite-8s-landscape），换成族名，别让用户的选择失效 */
-const toFamily = (value?: string) => {
-    const model = (value || "").trim();
-    const match = /^(veo-3\.1-(?:lite|fast|quality)|omni-1\.2-flash|gemini-3\.0-pro-image|gemini-3\.1-flash-lite-image|gemini-3\.1-flash-image)/.exec(model);
-    return match ? match[1] : "";
-};
+/**
+ * 生成"能直接用的组合"列表。
+ * 早期版本存过族名（veo-3.1-lite），会和具体变体重复，这里顺手清掉。
+ */
+const isFamilyOnly = (name: string) => /^(veo-3\.1-(?:lite|fast|quality)|omni-1\.\d-flash|gemini-3\.0-pro-image|gemini-3\.1-flash(?:-lite)?-image)$/.test(name);
 
 let inFlight: Promise<boolean> | null = null;
 
@@ -72,20 +84,22 @@ async function run() {
     if (unchanged) return false;
 
     const channels = existing ? config.channels.map((item) => (item.id === FLOW_CHANNEL_ID ? channel : item)) : [...config.channels, channel];
-    // 老值可能是具体 id：换成族名，避免"选好的模型变空"
-    const migrate = (value: string): string => {
+    // 老值可能是族名（veo-3.1-lite），换成本族第一个具体变体，别让选择变空
+    const migrate = (value: string, capability: "video" | "image"): string => {
         const decoded = value?.startsWith(`${FLOW_CHANNEL_ID}::`) ? value.slice(FLOW_CHANNEL_ID.length + 2) : "";
         if (!decoded) return value;
-        const family = toFamily(decoded);
-        return family ? encodeChannelModel(FLOW_CHANNEL_ID, family) : value;
+        if (channel.models.some((item) => item.name === decoded)) return value;
+        const replacement = channel.models.find((item) => item.capability === capability && item.name.startsWith(decoded))
+            || channel.models.find((item) => item.capability === capability);
+        return replacement ? encodeChannelModel(FLOW_CHANNEL_ID, replacement.name) : value;
     };
     useConfigStore.setState({
         config: {
             ...config,
             channels,
             models: modelOptionsFromChannels(channels),
-            videoModel: migrate(config.videoModel),
-            imageModel: migrate(config.imageModel),
+            videoModel: migrate(config.videoModel, "video"),
+            imageModel: migrate(config.imageModel, "image"),
         },
     });
     return true;
@@ -95,7 +109,8 @@ function mergeModels(current: ChannelModel[]) {
     // 按 FLOW_MODELS 的顺序排：图片在前、同档位聚在一起，别让新补的模型零散地吊在末尾
     const rank = new Map(FLOW_MODELS.map((model, index) => [model.name, index]));
     const merged = FLOW_MODELS.map((model) => current.find((item) => item.name === model.name) || { ...model });
-    for (const item of current) if (!rank.has(item.name)) merged.push(item);
+    // 保留用户自己加的其他模型，但丢掉同族的旧条目（会造成重复项）
+    for (const item of current) if (!rank.has(item.name) && !isFamilyOnly(item.name)) merged.push(item);
     return merged;
 }
 
