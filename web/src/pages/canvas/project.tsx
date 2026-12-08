@@ -60,6 +60,7 @@ import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { useAgentStore } from "@/stores/use-agent-store";
@@ -324,6 +325,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [publishPlatforms, setPublishPlatforms] = useState<PublicationPlatform[] | undefined>(undefined);
     const [tasksOpen, setTasksOpen] = useState(false);
     const [charactersOpen, setCharactersOpen] = useState(false);
+    const [flowMusicOpen, setFlowMusicOpen] = useState(false);
     const [characterName, setCharacterName] = useState("");
     const [characterDescription, setCharacterDescription] = useState("");
     const [editingCharacterId, setEditingCharacterId] = useState<string | null>(null);
@@ -2329,6 +2331,43 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setSelectedConnectionId(null);
         setDialogNodeId(id);
     }, []);
+
+    /**
+     * Flow Music 导入：每首歌按网格排布建成一个音频节点。
+     * 一次可能进来好几首，所以从画布中心开始横向铺开、换行往下。
+     */
+    const importFlowMusicSongs = useCallback(
+        async (songs: Array<{ title: string; blob: Blob }>) => {
+            const center = getCanvasCenter();
+            const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+            const gap = 24;
+            const perRow = Math.max(1, Math.ceil(Math.sqrt(songs.length)));
+            const startX = center.x - ((perRow - 1) * (spec.width + gap)) / 2;
+            const rows = Math.ceil(songs.length / perRow);
+            const startY = center.y - ((rows - 1) * (spec.height + gap)) / 2;
+            const created: CanvasNodeData[] = [];
+            for (let index = 0; index < songs.length; index += 1) {
+                const song = songs[index];
+                try {
+                    const file = new File([song.blob], `${song.title || "flow-music"}.mp3`, { type: song.blob.type || "audio/mpeg" });
+                    const audio = await uploadMediaFile(file, "audio");
+                    const row = Math.floor(index / perRow);
+                    const column = index % perRow;
+                    created.push({
+                        ...createCanvasNode(CanvasNodeType.Audio, { x: startX + column * (spec.width + gap), y: startY + row * (spec.height + gap) }, audioMetadata(audio)),
+                        title: song.title || file.name,
+                    });
+                } catch (error) {
+                    console.error("Flow Music 歌曲写入失败", error);
+                }
+            }
+            if (!created.length) return;
+            setNodes((prev) => [...prev, ...created]);
+            setSelectedNodeIds(new Set(created.map((node) => node.id)));
+            setSelectedConnectionId(null);
+        },
+        [getCanvasCenter, setNodes],
+    );
 
     const createAudioFileNode = useCallback(async (file: File, position: Position) => {
         const audio = await uploadMediaFile(file, "audio");
@@ -4710,6 +4749,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         nodes.filter((node) => node.metadata?.status === "loading").length
                     }
                     onCharacters={() => setCharactersOpen(true)}
+                    onFlowMusic={() => setFlowMusicOpen(true)}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
                     backgroundMode={backgroundMode}
@@ -5113,6 +5153,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 </Modal>
 
                 <AssetPickerModal open={assetPickerOpen} onInsert={handleAssetInsert} onClose={() => setAssetPickerOpen(false)} />
+                <FlowMusicDialog open={flowMusicOpen} onClose={() => setFlowMusicOpen(false)} onImported={importFlowMusicSongs} />
             </section>
         </main>
     );

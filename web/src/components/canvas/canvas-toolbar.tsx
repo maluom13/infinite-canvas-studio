@@ -37,6 +37,7 @@ export function CanvasToolbar({
     onTasks,
     taskCount = 0,
     onCharacters,
+    onFlowMusic,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -65,6 +66,8 @@ export function CanvasToolbar({
     /** 正在跑 / 暂停的后台任务数，用来在按钮上挂角标 */
     taskCount?: number;
     onCharacters: () => void;
+    /** 从 Flow Music 导入自己账号里的歌曲 */
+    onFlowMusic: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -117,6 +120,7 @@ export function CanvasToolbar({
                 </ToolbarButton>
                 <button type="button" aria-label="自动整理布局" title="自动整理布局" onClick={onOrganize} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}><LayoutGrid className="size-4" />自动整理</button>
                 <button type="button" aria-label="角色库" title="人物参考图和角色设定" onClick={onCharacters} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>角色库</button>
+                <button type="button" aria-label={t("canvas.flowMusic.entry")} title={t("canvas.flowMusic.entryTitle")} onClick={onFlowMusic} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>{t("canvas.flowMusic.entry")}</button>
                 <Divider theme={theme} />
                 <ToolbarButton id="tool-text" label={t("canvas.toolbar.text")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddText}>
                     <Type className="size-4.5" />

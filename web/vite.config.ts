@@ -14,6 +14,7 @@ import { localAgentConnection } from "./local/agent-connection";
 import { codexLogin } from "./local/codex-login";
 import { depthBridge } from "./local/depth-bridge";
 import { flowBridge } from "./local/flow-bridge";
+import { flowMusicBridge } from "./local/flow-music-bridge";
 import { grokBridge } from "./local/grok-bridge";
 import { asrBridge } from "./local/asr-bridge";
 import { videoStoryBridge } from "./local/video-story-bridge";
@@ -58,7 +59,7 @@ function localPluginsManifest(): Plugin {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), localPluginsManifest(), museBridge(), muse2apiBridge(), localAgentConnection(), codexLogin(), depthBridge(), flowBridge(), grokBridge(), asrBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), stitchBridge(), subtitleBridge(), publicationCopyBridge(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge()],
+    plugins: [react(), localPluginsManifest(), museBridge(), muse2apiBridge(), localAgentConnection(), codexLogin(), depthBridge(), flowBridge(), grokBridge(), asrBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), stitchBridge(), subtitleBridge(), publicationCopyBridge(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge(), flowMusicBridge()],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),
