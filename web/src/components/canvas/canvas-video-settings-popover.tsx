@@ -4,7 +4,7 @@ import { Settings2 } from "lucide-react";
 import { Button } from "antd";
 
 import i18n from "@/i18n";
-import { normalizeVideoShotValue, VideoSettingsPanel, videoModeLabel, videoOutputLabel, videoResolutionLabel, videoSecondsLabel } from "@/components/video-settings-panel";
+import { normalizeVideoShotValue, VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel } from "@/components/video-settings-panel";
 import { videoShotLabel } from "@/lib/video-shots";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -52,7 +52,8 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
             <span ref={buttonRef} className="inline-flex min-w-0">
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="truncate">
-                        {videoResolutionLabel(config.vquality)} · {videoOutputLabel(config.vquality, config.size)} · {videoSecondsLabel(config.videoSeconds)} · {videoModeLabel(config.videoMode)}
+                        {/* 尺寸不再重复：720p + 画幅已经能推出来，写 1280×720 只是把胶囊撑长、把模型名挤掉 */}
+                        {videoResolutionLabel(config.vquality)} · {videoSecondsLabel(config.videoSeconds)} · {videoModeLabel(config.videoMode)}
                         {normalizeVideoShotValue(config.videoShot) === "auto" ? null : ` · ${videoShotLabel(config.videoShot, i18n.language)}`}
                     </span>
                 </Button>

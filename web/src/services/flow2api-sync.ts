@@ -57,7 +57,8 @@ async function run() {
     const models = mergeModels(existing?.models || []);
     const channel: ModelChannel = {
         id: FLOW_CHANNEL_ID,
-        name: existing?.name || "Flow (Google)",
+        // 渠道名要短：模型胶囊里会拼成「模型（渠道）」，太长就会被省略号吃掉
+        name: existing?.name && existing.name !== "Flow (Google)" ? existing.name : "Flow",
         baseUrl: FLOW_PROXY_BASE,
         apiKey: "local-session",
         apiFormat: "openai",
