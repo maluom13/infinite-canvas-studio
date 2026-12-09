@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Captions, Download, Ellipsis, FileText, FolderPlus, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Settings2, Sparkles, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { AudioLines, Captions, Download, Ellipsis, FileText, FolderPlus, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Settings2, Sparkles, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -23,6 +23,7 @@ type CanvasNodeHoverToolbarProps = {
     onIncreaseFont: (node: CanvasNodeData) => void;
     onToggleDialog: (node: CanvasNodeData) => void;
     onGenerateImage: (node: CanvasNodeData) => void;
+    onSpeakText?: (node: CanvasNodeData) => void;
     onRunStoryboard?: (node: CanvasNodeData) => void;
     onUpload: (node: CanvasNodeData) => void;
     onDownload: (node: CanvasNodeData) => void;
@@ -71,6 +72,7 @@ export function CanvasNodeHoverToolbar({
     onIncreaseFont,
     onToggleDialog,
     onGenerateImage,
+    onSpeakText,
     onRunStoryboard,
     onUpload,
     onDownload,
@@ -178,6 +180,9 @@ export function CanvasNodeHoverToolbar({
         ...(hasVideo ? [{ id: "splitScenes", title: "检测切点并拆分视频", label: "镜头拆分", icon: <Video className="size-4" />, onClick: () => onSplitScenes(node) }] : []),
         ...(hasVideo ? [{ id: "remakeVideo", title: "按 10 秒拆分并复刻", label: "拆段复刻", icon: <Video className="size-4" />, onClick: () => onRemakeVideo(node) }] : []),
         ...(isText ? [{ id: "generateImage", title: t("canvas.node.generateImage"), label: t("canvas.node.generate"), icon: <ImageIcon className="size-4" />, onClick: () => onGenerateImage(node) }] : []),
+        ...(isText && onSpeakText && (node.metadata?.content || "").trim()
+            ? [{ id: "speakText", title: "开口：用本地真人音色把这段文字念出来，生成一个音频节点（本机合成，不联网、不花额度）", label: "开口", icon: <AudioLines className="size-4" />, onClick: () => onSpeakText(node) }]
+            : []),
         ...(isText && onRunStoryboard && /\|/.test(node.metadata?.content || "") && (node.metadata?.content || "").includes("画面内容")
             ? [{ id: "runStoryboard", title: "按分镜表逐镜生成首帧（串行，失败会跳过继续）", label: "按表跑全片", icon: <Layers className="size-4" />, onClick: () => onRunStoryboard(node) }]
             : []),

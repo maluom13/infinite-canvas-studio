@@ -4533,6 +4533,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     viewport={viewport}
                     onAddSubtitle={openSubtitleDialog}
                     onAudioToText={audioNodeToText}
+                    onSpeakText={(node) => {
+                        // 「开口」：文本节点直接出声。走的是生成音频那条现成链路
+                        // （新音频节点建在右侧、自动连线、加载态与失败原因都有），不另写一套。
+                        const text = (node.metadata?.content || "").trim();
+                        if (!text) {
+                            message.warning("这个文本节点还是空的，先写点内容再开口。");
+                            return;
+                        }
+                        void handleGenerateNode(node.id, "audio", text);
+                    }}
                     onRemakeVideo={(node) => {
                         if (!remakeVideoBusy) {
                             setRemakeVideoNode(node);
@@ -4862,6 +4872,32 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onCharacters={() => setCharactersOpen(true)}
                     onFlowMusic={() => setFlowMusicOpen(true)}
                     onAutoShortFilm={() => setAutoFilmOpen(true)}
+                    onSpeakSelection={() => {
+                        // 「开口」：选中的文本节点各自念一遍。串行跑，一是本机语音本来就单实例排队，
+                        // 二是失败时错误顺序能对上节点顺序。走的是现成的生成音频链路。
+                        const picked = nodes.filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim());
+                        if (!picked.length) {
+                            message.warning("先选中一个写着正文的文本节点（或框选几段），再点「开口」。");
+                            return;
+                        }
+                        void (async () => {
+                            // 用本地真人音色时先看一眼运行时在不在：客户机器没有这套 venv 和 3GB 权重，
+                            // 不拦的话要等 5 分钟超时才报错。
+                            const audioConfig = buildGenerationConfig(effectiveConfig, picked[0], "audio");
+                            if (/cosy/i.test(audioConfig.model)) {
+                                const health = (await fetch("/tts/health", { method: "POST", cache: "no-store" })
+                                    .then((response) => (response.ok ? response.json() : null))
+                                    .catch(() => null)) as { ready?: boolean } | null;
+                                if (health && health.ready === false) {
+                                    message.error("这台机器还没装本地语音运行时（venvs/indextts + cosy-models），「开口」暂时出不了声。装好之后再点。");
+                                    return;
+                                }
+                            }
+                            for (const node of picked) {
+                                await handleGenerateNode(node.id, "audio", (node.metadata?.content || "").trim());
+                            }
+                        })();
+                    }}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
                     backgroundMode={backgroundMode}

@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Segmented, Switch } from "antd";
-import { CircleDot, Eraser, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
+import { AudioLines, CircleDot, Eraser, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
 import { getNodePluginId, listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
@@ -39,6 +39,7 @@ export function CanvasToolbar({
     onCharacters,
     onFlowMusic,
     onAutoShortFilm,
+    onSpeakSelection,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -71,6 +72,8 @@ export function CanvasToolbar({
     onFlowMusic: () => void;
     /** 智能成片：一键生成角色三视图 → 6 段分镜逐段生成 → 拼接成片 */
     onAutoShortFilm: () => void;
+    /** 开口：把选中的文本节点用本地真人音色念出来，各自生成一个音频节点 */
+    onSpeakSelection: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -125,6 +128,11 @@ export function CanvasToolbar({
                 <button type="button" aria-label="角色库" title="人物参考图和角色设定" onClick={onCharacters} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>角色库</button>
                 <button type="button" aria-label={t("canvas.flowMusic.entry")} title={t("canvas.flowMusic.entryTitle")} onClick={onFlowMusic} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>{t("canvas.flowMusic.entry")}</button>
                 <button type="button" aria-label="智能成片" title="智能成片：一键生成角色三视图 → 6 段分镜逐段生成 → 拼接成片（Muse 串行，耗时较长）" onClick={onAutoShortFilm} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>智能成片</button>
+                {/* 开口：选中的文本节点直接用本地真人音色念出来。名字跟宣发片落点一致（像人说话）。 */}
+                <button type="button" aria-label="开口" title="开口：把选中的文本节点用本地真人音色念出来，每个节点右侧生成一条音频（本机合成，不联网、不花额度）" onClick={onSpeakSelection} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>
+                    <AudioLines className="size-4" />
+                    开口
+                </button>
                 <Divider theme={theme} />
                 <ToolbarButton id="tool-text" label={t("canvas.toolbar.text")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddText}>
                     <Type className="size-4.5" />

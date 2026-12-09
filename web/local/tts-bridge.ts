@@ -438,6 +438,13 @@ export function ttsBridge(): Plugin {
                 const host = String(req.headers.host || "");
                 if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) return fail("仅允许本机访问", 403);
                 if (req.method !== "POST") return fail("method not allowed", 405);
+                if (url.pathname.endsWith("/health")) {
+                    // 只查文件在不在，不加载模型：给「开口」按钮在没装运行时的机器上拦一下，
+                    // 免得点了等到超时才报错。客户机器默认没有这套 venv 和权重。
+                    const python = Boolean(cosyPython());
+                    const models = existsSync(dataPath("venvs", "cosy-models", "llm.pt"));
+                    return sendJson(200, { python, models, ready: python && models });
+                }
                 if (url.pathname.endsWith("/warm")) {
                     try {
                         const state = warmCosy();
