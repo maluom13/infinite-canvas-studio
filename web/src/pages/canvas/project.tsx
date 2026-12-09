@@ -23,6 +23,7 @@ import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/ima
 import { setMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
+import { warmLocalVoice } from "@/lib/local-voice-warmup";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -61,6 +62,7 @@ import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
+import { buildTurnaroundPrompts, buildSegmentPrompts } from "@/lib/canvas/auto-short-film";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { useAgentStore } from "@/stores/use-agent-store";
@@ -281,6 +283,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const effectiveConfig = useEffectiveConfig();
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    // 本地真人音色冷启动要 40 多秒，进画布就后台热起来，省得第一条干等
+    useEffect(() => {
+        warmLocalVoice(config.audioModel);
+        // 切走再切回来时补一次：闲置 10 分钟模型会退掉
+        const onVisible = () => {
+            if (document.visibilityState === "visible") warmLocalVoice(config.audioModel);
+        };
+        document.addEventListener("visibilitychange", onVisible);
+        return () => document.removeEventListener("visibilitychange", onVisible);
+    }, [config.audioModel]);
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
@@ -326,6 +338,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [tasksOpen, setTasksOpen] = useState(false);
     const [charactersOpen, setCharactersOpen] = useState(false);
     const [flowMusicOpen, setFlowMusicOpen] = useState(false);
+    const [autoFilmOpen, setAutoFilmOpen] = useState(false);
+    const [autoPremise, setAutoPremise] = useState("");
     const [characterName, setCharacterName] = useState("");
     const [characterDescription, setCharacterDescription] = useState("");
     const [editingCharacterId, setEditingCharacterId] = useState<string | null>(null);
@@ -3267,6 +3281,63 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setContextMenu(null);
     }, []);
 
+    /** 自动打戏：主题 → 生成主角/对手三视图 → 建 6 段分镜配置并连参考 → 逐段生成 → 拼成 60s 成片。ZeroBlood。 */
+    const autoShortFilm = useCallback(async () => {
+        const premise = autoPremise.trim();
+        const gen = generateNodeRef.current;
+        if (!gen) { message.warning("生成器还没准备好，请稍后重试"); return; }
+        setAutoFilmOpen(false);
+        const hide = message.loading("自动打戏：正在生成角色三视图…", 0);
+        try {
+            const [heroPrompt, rivalPrompt] = buildTurnaroundPrompts(premise);
+            const imgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+            const heroNode = createCanvasNode(CanvasNodeType.Image, { x: 0, y: 0 }, { prompt: heroPrompt });
+            heroNode.title = "主角·三视图";
+            const rivalNode = createCanvasNode(CanvasNodeType.Image, { x: 0, y: imgSpec.height + 80 }, { prompt: rivalPrompt });
+            rivalNode.title = "对手·三视图";
+            setNodes((prev) => [...prev, heroNode, rivalNode]);
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            await gen(heroNode.id, "image", heroPrompt);
+            await gen(rivalNode.id, "image", rivalPrompt);
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            const segPrompts = buildSegmentPrompts(premise);
+            const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
+            const baseX = imgSpec.width + 260;
+            const configs = segPrompts.map((seg, index) => {
+                const created = createCanvasNode(CanvasNodeType.Config, { x: baseX + index * (cfgSpec.width + 60), y: 0 }, { generationMode: "video", prompt: seg, composerContent: seg });
+                created.title = `第 ${index + 1} 段`;
+                return created;
+            });
+            setNodes((prev) => [...prev, ...configs]);
+            setConnections((prev) => [...prev, ...configs.flatMap((cfg) => [{ id: nanoid(), fromNodeId: heroNode.id, toNodeId: cfg.id }, { id: nanoid(), fromNodeId: rivalNode.id, toNodeId: cfg.id }])]);
+            hide();
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            const results: CanvasNodeData[] = [];
+            const hide2 = message.loading(`自动打戏：正在逐段生成 ${configs.length} 段视频（Muse 串行，请耐心等待）…`, 0);
+            for (let index = 0; index < configs.length; index += 1) {
+                const cfg = configs[index];
+                const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
+                try {
+                    await gen(cfg.id, "video", prompt);
+                    const findChild = () => {
+                        const edge = connectionsRef.current.find((item) => item.fromNodeId === cfg.id);
+                        const child = edge ? nodesRef.current.find((node) => node.id === edge.toNodeId) : undefined;
+                        return child && child.type === CanvasNodeType.Video && child.metadata?.content ? child : null;
+                    };
+                    let found: CanvasNodeData | null = findChild();
+                    for (let wait = 0; !found && wait < 30; wait += 1) { await new Promise((resolve) => setTimeout(resolve, 500)); found = findChild(); }
+                    if (found) results.push(found);
+                } catch (error) { console.warn("自动打戏某段生成失败", error); }
+            }
+            hide2();
+            if (!results.length) { message.error("一段都没生成成功，检查图片/视频模型配置后重试"); return; }
+            const ordered = [...results].sort((a, b) => a.position.x - b.position.x);
+            const clips: TimelineClip[] = ordered.map((node) => { const duration = Math.max(0.5, (node.metadata?.durationMs || 0) / 1000 || 10); return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", thumb: "", duration, start: 0, end: duration }; });
+            await exportTimeline(clips, { ratio: "9:16", transition: 0, transitionStyle: "fade", music: null, burnSubtitles: true, subtitleStyle: "outline" });
+            message.success("自动打戏成片完成");
+        } catch (error) { hide(); message.error(error instanceof Error ? error.message : "自动打戏失败"); }
+    }, [autoPremise, exportTimeline, message]);
+
     const handleGenerateNode = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
             // 提示词里写 @角色名，就在这里展开成角色锁定段（角色库里有同名卡才生效）
@@ -4750,6 +4821,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                     onCharacters={() => setCharactersOpen(true)}
                     onFlowMusic={() => setFlowMusicOpen(true)}
+                    onAutoShortFilm={() => setAutoFilmOpen(true)}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
                     backgroundMode={backgroundMode}
@@ -5154,6 +5226,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
                 <AssetPickerModal open={assetPickerOpen} onInsert={handleAssetInsert} onClose={() => setAssetPickerOpen(false)} />
                 <FlowMusicDialog open={flowMusicOpen} onClose={() => setFlowMusicOpen(false)} onImported={importFlowMusicSongs} />
+            <Modal open={autoFilmOpen} title="自动打戏（一键全流程）" okText="开始生成" cancelText="取消" onOk={() => void autoShortFilm()} onCancel={() => setAutoFilmOpen(false)}>
+                <div className="space-y-2 text-sm">
+                    <p className="text-xs leading-5 text-stone-500">输入一句主题/场景，其余全自动：先生成主角、对手两张三视图 → 自动拆 6 段分镜、把三视图当参考 → 逐段生成 → 拼成 60 秒竖屏成片。Muse 串行出片，全程约 10 分钟。</p>
+                    <Input.TextArea rows={3} value={autoPremise} onChange={(event) => setAutoPremise(event.target.value)} placeholder="例如：雨夜竹林，白衣剑客 vs 黑衣刀客，剑气劈开雨幕，最终一剑定胜负" />
+                </div>
+            </Modal>
             </section>
         </main>
     );

@@ -542,6 +542,8 @@ export default {
             missingUrl: "未填写接口地址",
             keepOne: "至少保留一个渠道",
             defaultName: "默认渠道",
+            localTtsName: "本地语音（Edge 免费）",
+            localCosyName: "本地真人音色（CosyVoice2）",
             newName: "新渠道",
             indexedName: "渠道 {{index}}",
         },

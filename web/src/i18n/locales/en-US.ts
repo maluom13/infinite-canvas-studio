@@ -542,6 +542,8 @@ export default {
             missingUrl: "API endpoint not set",
             keepOne: "Keep at least one provider",
             defaultName: "Default provider",
+            localTtsName: "Local voice (Edge, free)",
+            localCosyName: "Local natural voice (CosyVoice2)",
             newName: "New provider",
             indexedName: "Provider {{index}}",
         },

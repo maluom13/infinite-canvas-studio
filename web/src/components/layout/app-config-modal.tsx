@@ -20,7 +20,7 @@ import { syncAppDataToWebdav, type AppSyncDomainKey, type AppSyncProgressEvent }
 import { testWebdavConnection, WEBDAV_MANIFEST_FILE_NAME } from "@/services/webdav-sync";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution } from "@/lib/media-size";
-import { createModelChannel, modelOptionsFromChannels, normalizeModelOptionValue, selectableModelsByCapability, useConfigStore, type AiConfig, type ApiCallFormat, type ConfigTabKey, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { createModelChannel, dismissLocalTtsChannel, isLocalTtsChannelId, modelOptionsFromChannels, normalizeModelOptionValue, selectableModelsByCapability, useConfigStore, type AiConfig, type ApiCallFormat, type ConfigTabKey, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 
 type ModelGroup = {
     capability: ModelCapability;
@@ -113,6 +113,8 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
             return;
         }
         updateChannels(config.channels.filter((channel) => channel.id !== id));
+        // 内置的本地语音渠道被主动删掉时记一笔，下次进配置不再自动补回来。
+        if (isLocalTtsChannelId(id)) dismissLocalTtsChannel();
     };
 
     const saveChannel = (channel: ModelChannel) => {

@@ -221,6 +221,96 @@ function isAiConfigReady(config: AiConfig, model: string) {
     return Boolean(match && match.channel.baseUrl.trim() && match.channel.apiKey.trim());
 }
 
+/** 内置的免费语音渠道：本机 Edge 语音合成，不需要任何账号或密钥。 */
+export const LOCAL_TTS_CHANNEL_ID = "local-edge-tts";
+export const LOCAL_TTS_MODEL_NAME = "edge-tts";
+/** 第二个内置语音渠道：本机 CosyVoice2 零样本克隆，最像真人，但首条要等模型加载。 */
+export const LOCAL_COSY_CHANNEL_ID = "local-cosy-tts";
+export const LOCAL_COSY_MODEL_NAME = "cosyvoice2";
+const LOCAL_TTS_CHANNEL_IDS = [LOCAL_TTS_CHANNEL_ID, LOCAL_COSY_CHANNEL_ID];
+export const isLocalTtsChannelId = (id: string) => LOCAL_TTS_CHANNEL_IDS.includes(id);
+/** 真人音色接好之前，语音模型默认落在 Edge 上；这一版把它迁到 CosyVoice2，只迁一次。 */
+const LOCAL_VOICE_MIGRATION_KEY = "infinite-canvas:local-voice-cosy:v1";
+/** 用户删掉这些渠道后写标记，之后不再自动补回来。 */
+const LOCAL_TTS_OPT_OUT_KEY = "infinite-canvas:local-tts-removed:v1";
+
+/**
+ * 这些渠道依赖 vite 里的本地桥接服务 /tts，只有在本机打开画布时才有意义。
+ * 线上部署时 window.location 是公网域名，注入进去等于给用户一个必然失败的渠道。
+ */
+function localTtsChannels(): ModelChannel[] {
+    try {
+        const { protocol, hostname, origin } = window.location;
+        if (!/^https?:$/.test(protocol)) return [];
+        if (!["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].includes(hostname)) return [];
+        return [
+            createModelChannel({
+                id: LOCAL_TTS_CHANNEL_ID,
+                name: i18n.t("config.channels.localTtsName"),
+                baseUrl: `${origin}/tts`,
+                apiKey: "local",
+                apiFormat: "openai",
+                models: [{ name: LOCAL_TTS_MODEL_NAME, capability: "audio" }],
+            }),
+            createModelChannel({
+                id: LOCAL_COSY_CHANNEL_ID,
+                name: i18n.t("config.channels.localCosyName"),
+                baseUrl: `${origin}/tts`,
+                apiKey: "local",
+                apiFormat: "openai",
+                models: [{ name: LOCAL_COSY_MODEL_NAME, capability: "audio" }],
+            }),
+        ];
+    } catch {
+        /* 非浏览器环境（测试）不注入 */
+        return [];
+    }
+}
+
+function withLocalTtsChannel(channels: ModelChannel[]) {
+    const missing = LOCAL_TTS_CHANNEL_IDS.filter((id) => !channels.some((channel) => channel.id === id));
+    if (!missing.length) return channels;
+    try {
+        if (localStorage.getItem(LOCAL_TTS_OPT_OUT_KEY)) return channels;
+    } catch {
+        return channels;
+    }
+    const presets = localTtsChannels().filter((channel) => missing.includes(channel.id));
+    return presets.length ? [...channels, ...presets] : channels;
+}
+
+/** 用户主动删除内置语音渠道时调用，避免下次进配置又被补回来。 */
+export function dismissLocalTtsChannel() {
+    try {
+        localStorage.setItem(LOCAL_TTS_OPT_OUT_KEY, "1");
+    } catch {
+        /* 存不了标记就只影响本次，不阻断删除 */
+    }
+}
+
+/**
+ * 语音模型：用户已经有能用的语音渠道就不动；一个能用的都没有时默认选本机的内置渠道。
+ * 内置渠道里优先真人音色（CosyVoice2），它更接近真人；要出片快再手动切 Edge。
+ */
+function preferredAudioModel(config: AiConfig, channels: ModelChannel[]) {
+    const current = normalizeModelOptionValue(config.audioModel || defaultConfig.audioModel, channels);
+    if (!channels.some((channel) => isLocalTtsChannelId(channel.id))) return current;
+    // 已经选中内置渠道里的某个（用户手动切回 Edge 也算）：尊重选择，别再改回来
+    const decoded = current ? decodeChannelModel(current) : null;
+    if (decoded && isLocalTtsChannelId(decoded.channelId)) return current;
+    const hasUsableAudioChannel = channels.some(
+        (channel) =>
+            !isLocalTtsChannelId(channel.id) &&
+            Boolean(channel.baseUrl.trim() && channel.apiKey.trim()) &&
+            channel.models.some((model) => model.capability === "audio"),
+    );
+    if (hasUsableAudioChannel && current) return current;
+    if (channels.some((channel) => channel.id === LOCAL_COSY_CHANNEL_ID)) {
+        return encodeChannelModel(LOCAL_COSY_CHANNEL_ID, LOCAL_COSY_MODEL_NAME);
+    }
+    return encodeChannelModel(LOCAL_TTS_CHANNEL_ID, LOCAL_TTS_MODEL_NAME);
+}
+
 /** 补齐默认值并重建渠道/模型列表；持久化恢复和配置导入都走这里，避免缺字段时下游报错。 */
 export function normalizeConfigState(persisted: unknown): { config: AiConfig; webdav: WebdavSyncConfig } {
     const persistedState = (persisted || {}) as Partial<ConfigStore>;
@@ -237,8 +327,20 @@ export function normalizeConfigState(persisted: unknown): { config: AiConfig; we
         /* 非浏览器环境（测试）跳过迁移 */
     }
     if (!Array.isArray(persistedConfig.channels)) config.channels = [];
-    const channels = normalizeChannels(config);
+    const channels = withLocalTtsChannel(normalizeChannels(config));
     const models = modelOptionsFromChannels(channels);
+    // 之前默认落在 Edge 上的语音模型迁到真人音色；用户自己选过的（比如别的渠道的模型）一律不动。
+    try {
+        if (!localStorage.getItem(LOCAL_VOICE_MIGRATION_KEY)) {
+            const edgePreset = encodeChannelModel(LOCAL_TTS_CHANNEL_ID, LOCAL_TTS_MODEL_NAME);
+            if (config.audioModel === edgePreset && channels.some((channel) => channel.id === LOCAL_COSY_CHANNEL_ID)) {
+                config.audioModel = encodeChannelModel(LOCAL_COSY_CHANNEL_ID, LOCAL_COSY_MODEL_NAME);
+            }
+            localStorage.setItem(LOCAL_VOICE_MIGRATION_KEY, "1");
+        }
+    } catch {
+        /* 非浏览器环境（测试）跳过迁移 */
+    }
     return {
         webdav: { ...defaultWebdavSyncConfig, ...persistedWebdav },
         config: {
@@ -250,7 +352,7 @@ export function normalizeConfigState(persisted: unknown): { config: AiConfig; we
             imageModel: normalizeModelOptionValue(config.imageModel || config.model, channels),
             videoModel: normalizeModelOptionValue(config.videoModel, channels),
             textModel: normalizeModelOptionValue(config.textModel || config.model, channels),
-            audioModel: normalizeModelOptionValue(config.audioModel || defaultConfig.audioModel, channels),
+            audioModel: preferredAudioModel(config, channels),
             audioVoice: config.audioVoice || defaultConfig.audioVoice,
             audioFormat: config.audioFormat || defaultConfig.audioFormat,
             audioSpeed: config.audioSpeed || defaultConfig.audioSpeed,
