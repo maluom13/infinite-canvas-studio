@@ -340,6 +340,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [flowMusicOpen, setFlowMusicOpen] = useState(false);
     const [autoFilmOpen, setAutoFilmOpen] = useState(false);
     const [autoPremise, setAutoPremise] = useState("");
+    const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
+    const [autoVideoModel, setAutoVideoModel] = useState(effectiveConfig.videoModel || "");
     const [characterName, setCharacterName] = useState("");
     const [characterDescription, setCharacterDescription] = useState("");
     const [editingCharacterId, setEditingCharacterId] = useState<string | null>(null);
@@ -1833,9 +1835,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
         try {
             const [heroPrompt, rivalPrompt] = buildTurnaroundPrompts(premise);
             const imgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-            const heroNode = createCanvasNode(CanvasNodeType.Image, { x: 0, y: 0 }, { prompt: heroPrompt });
+            const heroNode = createCanvasNode(CanvasNodeType.Image, { x: 0, y: 0 }, { prompt: heroPrompt, model: autoImageModel });
             heroNode.title = "主角·三视图";
-            const rivalNode = createCanvasNode(CanvasNodeType.Image, { x: 0, y: imgSpec.height + 80 }, { prompt: rivalPrompt });
+            const rivalNode = createCanvasNode(CanvasNodeType.Image, { x: 0, y: imgSpec.height + 80 }, { prompt: rivalPrompt, model: autoImageModel });
             rivalNode.title = "对手·三视图";
             setNodes((prev) => [...prev, heroNode, rivalNode]);
             await new Promise((resolve) => setTimeout(resolve, 200));
@@ -1850,7 +1852,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const created = createCanvasNode(
                     CanvasNodeType.Config,
                     { x: baseX + index * (cfgSpec.width + 60), y: 0 },
-                    { generationMode: "video", prompt: seg, composerContent: seg },
+                    { generationMode: "video", prompt: seg, composerContent: seg, model: autoVideoModel },
                 );
                 created.title = `第 ${index + 1} 段`;
                 return created;
@@ -1904,7 +1906,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             hide();
             message.error(error instanceof Error ? error.message : "自动打戏失败");
         }
-    }, [autoPremise, exportTimeline, message]);
+    }, [autoPremise, autoImageModel, autoVideoModel, exportTimeline, message]);
 
 
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
@@ -5276,6 +5278,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     <p className="text-xs leading-5 text-stone-500">
                         输入一句主题/场景，其余全自动：先生成主角、对手两张三视图 → 自动拆 6 段分镜、把三视图当参考 → 逐段生成 → 拼成 60 秒竖屏成片。Muse 串行出片，全程约 10 分钟。
                     </p>
+                    <div className="flex items-center gap-2">
+                        <span className="w-16 shrink-0 text-xs text-stone-500">图片模型</span>
+                        <ModelPicker className="flex-1" config={effectiveConfig} value={autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model} onChange={setAutoImageModel} capability="image" onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <span className="w-16 shrink-0 text-xs text-stone-500">视频模型</span>
+                        <ModelPicker className="flex-1" config={effectiveConfig} value={autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model} onChange={setAutoVideoModel} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                    </div>
                     <Input.TextArea
                         rows={3}
                         value={autoPremise}
