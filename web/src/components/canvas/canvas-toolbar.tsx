@@ -43,6 +43,7 @@ export function CanvasToolbar({
     onPromoFilm,
     canPromoFilm = false,
     onPoster,
+    onCaption,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -81,8 +82,10 @@ export function CanvasToolbar({
     onPromoFilm: () => void;
     /** 本机没装 Guanmo Studio 时不显示这个入口，免得点了必然失败 */
     canPromoFilm?: boolean;
-    /** 封面：拿选中的图 + 一句标题排一张 3:4 封面（三种版式） */
+    /** 封面：拿选中的图 + 一句标题排一张 3:4 封面（四种版式） */
     onPoster: () => void;
+    /** 字幕片：选中的稿子 + 已配好的音 → 竖版逐句出字（1080×1920） */
+    onCaption: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -149,6 +152,10 @@ export function CanvasToolbar({
                 {/* 封面：只截一帧，几秒出图，三种版式一次给全 */}
                 {canPromoFilm ? (
                     <button type="button" aria-label="封面" title="封面：选 1 张图（可再选一段文字当标题），一次出三种 3:4 封面（1080×1440），几秒就好" onClick={onPoster} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>封面</button>
+                ) : null}
+                {/* 字幕片：稿子 + 已经配好的音，按音频里的停顿逐句出字（本机渲染，约 3 分钟） */}
+                {canPromoFilm ? (
+                    <button type="button" aria-label="字幕片" title="字幕片：选一段文字（稿子）+ 一个音频节点，按这段音的时间排出竖版逐句字幕（1080×1920，本机渲染，约 3 分钟）" onClick={onCaption} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>字幕片</button>
                 ) : null}
                 <Divider theme={theme} />
                 <ToolbarButton id="tool-text" label={t("canvas.toolbar.text")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddText}>

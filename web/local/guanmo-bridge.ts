@@ -40,6 +40,9 @@ const jobs = new Map<string, Job>();
 const posters = new Map<string, string>();
 const POSTER_LAYOUTS = ["tilt", "rail", "duotone", "stamp"] as const;
 const posterDir = (id: string) => path.join(STUDIO_DIR, "examples", `poster-${id}`);
+const captionDir = (id: string) => path.join(STUDIO_DIR, "examples", `caption-${id}`);
+const CAPTION_STYLES = ["paper", "cinema"] as const;
+const MAX_SCRIPT = 3000;
 
 function studioReady() {
     return existsSync(path.join(STUDIO_DIR, "scripts", "update.mjs")) && existsSync(path.join(STUDIO_DIR, "node_modules"));
@@ -60,6 +63,27 @@ function dataUrlToBuffer(value: string) {
     if (!match) return null;
     const kind = match[1].toLowerCase();
     const ext = kind.includes("png") ? "png" : kind.includes("webp") ? "webp" : "jpg";
+    return { buffer: Buffer.from(match[2], "base64"), ext };
+}
+
+/** 画布里的音频节点是 wav（本地合成），但也留出 mp3/m4a 的口子。 */
+function audioDataUrlToBuffer(value: string) {
+    const match = /^data:audio\/([a-z0-9.+-]+);base64,(.+)$/i.exec(value || "");
+    if (!match) return null;
+    const kind = match[1].toLowerCase();
+    const ext = kind.includes("wav")
+        ? "wav"
+        : kind.includes("mpeg") || kind.includes("mp3")
+          ? "mp3"
+          : kind.includes("m4a") || kind.includes("mp4")
+            ? "m4a"
+            : kind.includes("ogg")
+              ? "ogg"
+              : kind.includes("flac")
+                ? "flac"
+                : kind.includes("aac")
+                  ? "aac"
+                  : "wav";
     return { buffer: Buffer.from(match[2], "base64"), ext };
 }
 
@@ -135,10 +159,10 @@ function buildConfig(cards: CardSpec[], assets: string[]) {
 async function pruneProjects(keepId: string) {
     try {
         const root = path.join(STUDIO_DIR, "examples");
-        const names = (await readdir(root)).filter((name) => name.startsWith("canvas-") || name.startsWith("poster-"));
+        const names = (await readdir(root)).filter((name) => name.startsWith("canvas-") || name.startsWith("poster-") || name.startsWith("caption-"));
         if (names.length <= KEEP_PROJECTS) return;
         const stale = names
-            .filter((name) => name !== `canvas-${keepId}` && name !== `poster-${keepId}`)
+            .filter((name) => name !== `canvas-${keepId}` && name !== `poster-${keepId}` && name !== `caption-${keepId}`)
             .sort()
             .slice(0, names.length - KEEP_PROJECTS);
         await Promise.all(stale.map((name) => rm(path.join(root, name), { recursive: true, force: true })));
@@ -179,17 +203,10 @@ function runOnce(script: string, args: string[], timeoutMs = 120000) {
     });
 }
 
-function startRender(id: string) {
-    const dir = projectDir(id);
-    const configPath = path.join(dir, "config.json");
-    const outPath = path.join(dir, "film.mp4");
-    const logPath = path.join(dir, "render.log");
-    const job = jobs.get(id)!;
-    const child = spawn(process.execPath, [path.join(STUDIO_DIR, "scripts", "update.mjs"), configPath, "--final", "--out", outPath], {
-        cwd: STUDIO_DIR,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
-    });
+type RenderChild = import("node:child_process").ChildProcessWithoutNullStreams;
 
+/** 两种渲染任务（牌面片 / 字幕片）都从 stdout 的「渲染 N/M 帧」里报进度。 */
+function watchJob(job: Job, child: RenderChild, outPath: string, logPath: string) {
     let buffer = "";
     const consume = (chunk: Buffer) => {
         const text = chunk.toString("utf8");
@@ -225,6 +242,31 @@ function startRender(id: string) {
         job.state = "error";
         job.error = error.message;
     });
+}
+
+function startRender(id: string) {
+    const dir = projectDir(id);
+    const outPath = path.join(dir, "film.mp4");
+    const logPath = path.join(dir, "render.log");
+    const job = jobs.get(id)!;
+    const child = spawn(process.execPath, [path.join(STUDIO_DIR, "scripts", "update.mjs"), path.join(dir, "config.json"), "--final", "--out", outPath], {
+        cwd: STUDIO_DIR,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+    });
+    watchJob(job, child, outPath, logPath);
+}
+
+/** 字幕片：稿子与音频已经落盘成 spec.json，句子时间由 caption.mjs 从音频里算。 */
+function startCaption(id: string) {
+    const dir = captionDir(id);
+    const outPath = path.join(STUDIO_DIR, "renders", `caption-${id}.mp4`);
+    const logPath = path.join(dir, "render.log");
+    const job = jobs.get(id)!;
+    const child = spawn(process.execPath, [path.join(STUDIO_DIR, "scripts", "caption.mjs"), path.join(dir, "spec.json"), "--out", outPath, "--fps", "30"], {
+        cwd: STUDIO_DIR,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+    });
+    watchJob(job, child, outPath, logPath);
 }
 
 export function guanmoBridge(): Plugin {
@@ -328,6 +370,59 @@ export function guanmoBridge(): Plugin {
                             return sendJson(200, { id, files });
                         } catch (error) {
                             return sendJson(500, { error: { message: error instanceof Error ? error.message : "出封面失败" } });
+                        }
+                    })();
+                    return;
+                }
+
+                if (url.pathname === "/guanmo/caption") {
+                    // 字幕片：稿子 + 已经配好的音频 → 竖版逐句出字。时间从音频里算，所以要拿到整段音频。
+                    void (async () => {
+                        try {
+                            if (!studioReady()) return sendJson(503, { error: { message: `没有找到 Guanmo Studio（${STUDIO_DIR}）` } });
+                            if ([...jobs.values()].some((item) => item.state === "rendering")) return sendJson(409, { error: { message: "上一支还在渲染，等它出来再点。" } });
+
+                            const body = await readJson<{ audio?: string; text?: string; style?: string; kicker?: string }>(req);
+                            const text = String(body.text || "").trim();
+                            if (!text) return sendJson(400, { error: { message: "先给一段稿子：字幕是照着稿子出的。" } });
+                            if (text.length > MAX_SCRIPT) return sendJson(400, { error: { message: `稿子太长了（${text.length} 字），先控制在 ${MAX_SCRIPT} 字以内。` } });
+                            const decoded = audioDataUrlToBuffer(String(body.audio || ""));
+                            if (!decoded) return sendJson(400, { error: { message: "没有收到配音音频，先给这段稿子配一条音。" } });
+                            if (decoded.buffer.length > 48 * 1024 * 1024) return sendJson(413, { error: { message: "音频太大了（超过 48MB），先截短一点。" } });
+
+                            const style = (CAPTION_STYLES as readonly string[]).includes(String(body.style)) ? String(body.style) : "paper";
+                            const id = Date.now().toString(36);
+                            const dir = captionDir(id);
+                            await mkdir(dir, { recursive: true });
+                            const audioName = `source.${decoded.ext}`;
+                            await writeFile(path.join(dir, audioName), decoded.buffer);
+                            await writeFile(
+                                path.join(dir, "spec.json"),
+                                JSON.stringify(
+                                    {
+                                        title: "口播字幕片",
+                                        text,
+                                        audio: audioName,
+                                        style,
+                                        kicker: String(body.kicker || "灵境画布 · 口播").slice(0, 24),
+                                        brand: "灵境画布",
+                                        width: 1080,
+                                        height: 1920,
+                                        fps: 30,
+                                        tail: 0.6,
+                                    },
+                                    null,
+                                    2,
+                                ),
+                                "utf8",
+                            );
+
+                            jobs.set(id, { id, state: "rendering", frames: 0, total: 0, file: "", error: "", startedAt: Date.now() });
+                            startCaption(id);
+                            void pruneProjects(id);
+                            return sendJson(200, { id, chars: text.length, style });
+                        } catch (error) {
+                            return sendJson(500, { error: { message: error instanceof Error ? error.message : "字幕片没能启动" } });
                         }
                     })();
                     return;

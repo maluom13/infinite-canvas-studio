@@ -5050,6 +5050,98 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             }
                         })();
                     }}
+                    onCaption={() => {
+                        // 「字幕片」：选中的稿子 + 一段已经配好的音 → 竖版逐句出字（1080×1920 / 30fps）。
+                        // 句子边界是从音频里的停顿算出来的，所以要读整段音频，不能只给时长。
+                        const textNode = nodes.find(
+                            (node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim().length > 3,
+                        );
+                        const audioNode = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Audio && node.metadata?.content);
+                        if (!audioNode) {
+                            message.warning("先选一个音频节点：字幕是按这条音的时间走的。可以再选一段文字当稿子。");
+                            return;
+                        }
+                        if (!textNode) {
+                            message.warning("再选一段文字当稿子：没有文字就排不出字幕。");
+                            return;
+                        }
+                        const script = (textNode.metadata?.content || "").trim();
+                        if (script.length > 3000) {
+                            message.warning(`稿子太长了（${script.length} 字），先控制在 3000 字以内。`);
+                            return;
+                        }
+                        const key = `caption-${Date.now()}`;
+                        message.open({ key, type: "loading", content: "正在读这段音、排字幕…", duration: 0 });
+                        void (async () => {
+                            try {
+                                const blob = audioNode.metadata?.storageKey
+                                    ? await getMediaBlob(audioNode.metadata.storageKey)
+                                    : await (await fetch(audioNode.metadata?.content || "")).blob();
+                                if (!blob) throw new Error("这条音频读不出来，取消选中重选一次");
+                                const audio = await new Promise<string>((resolve, reject) => {
+                                    const reader = new FileReader();
+                                    reader.onload = () => resolve(String(reader.result || ""));
+                                    reader.onerror = () => reject(new Error("音频读不出来"));
+                                    reader.readAsDataURL(blob);
+                                });
+
+                                const start = (await fetch("/guanmo/caption", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ text: script, audio, style: "paper" }),
+                                }).then((response) => response.json())) as { id?: string; error?: { message?: string } };
+                                if (!start.id) throw new Error(start.error?.message || "字幕片没能启动");
+
+                                let state = "rendering";
+                                let frames = 0;
+                                let total = 0;
+                                while (state === "rendering") {
+                                    await new Promise((resolve) => setTimeout(resolve, 3000));
+                                    const status = (await fetch("/guanmo/status", {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ id: start.id }),
+                                    }).then((response) => response.json())) as { state?: string; frames?: number; total?: number; error?: string };
+                                    state = status.state || "error";
+                                    frames = status.frames || 0;
+                                    total = status.total || 0;
+                                    if (state === "error") throw new Error(status.error || "出字幕片失败");
+                                    const left = total ? Math.max(1, Math.ceil(((total - frames) * 0.35) / 60)) : 3;
+                                    message.open({ key, type: "loading", content: total ? `正在出字幕 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在出字幕，约 3 分钟", duration: 0 });
+                                }
+
+                                const response = await fetch(`/guanmo/file?id=${start.id}`);
+                                if (!response.ok) throw new Error("字幕片读不出来");
+                                const video = await uploadMediaFile(await response.blob(), "video");
+                                const size = fitNodeSize(video.width || 1080, video.height || 1920, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                                const id = nanoid();
+                                setNodes((prev) => [
+                                    ...prev,
+                                    {
+                                        id,
+                                        type: CanvasNodeType.Video,
+                                        title: "字幕片",
+                                        position: {
+                                            x: Math.max(textNode.position.x + textNode.width, audioNode.position.x + audioNode.width) + 96,
+                                            y: Math.min(textNode.position.y, audioNode.position.y),
+                                        },
+                                        ...size,
+                                        metadata: videoMetadata(video),
+                                    },
+                                ]);
+                                setConnections((prev) => [
+                                    ...prev,
+                                    { id: nanoid(), fromNodeId: textNode.id, toNodeId: id },
+                                    { id: nanoid(), fromNodeId: audioNode.id, toNodeId: id },
+                                ]);
+                                setSelectedNodeIds(new Set([id]));
+                                setSelectedConnectionId(null);
+                                message.success({ key, content: `字幕片出来了：${size.width}×${size.height}，字幕已经按这段音排好`, duration: 5 });
+                            } catch (error) {
+                                message.error({ key, content: error instanceof Error ? error.message : "出字幕片失败", duration: 8 });
+                            }
+                        })();
+                    }}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
                     backgroundMode={backgroundMode}
