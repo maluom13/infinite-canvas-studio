@@ -933,17 +933,19 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     /**
      * 视频节点默认尺寸是 420×236（横版），竖屏视频塞进去就会两边出现黑边。
-     * 已知真实宽高时，按比例把节点框改成贴合画面的形状；只动默认尺寸的节点，避免覆盖用户手改的大小。
+     * 已知真实宽高时，按比例把节点框改成贴合画面的形状；只在比例确实差得多时才改，避免覆盖用户手改的大小。
+     *
+     * 注意：不能把「还是默认框」也算成需要修 —— 16:9 的视频算出来正好就是 420×236，
+     * 修完仍被判为默认框，effect 会一直 setNodes 下去，整页 Maximum update depth。
      */
     const fitVideoNode = useCallback(<T extends CanvasNodeData>(node: T, width?: number, height?: number): T => {
         const w = width || node.metadata?.naturalWidth;
         const h = height || node.metadata?.naturalHeight;
         if (!w || !h) return node;
         const ratio = w / h;
-        const isDefaultBox = Math.abs(node.width - 420) < 2 && Math.abs(node.height - 236) < 2;
         const currentRatio = node.width / node.height;
         const badlyOff = Math.abs(currentRatio - ratio) / ratio > 0.15;
-        if (!isDefaultBox && !badlyOff) return node;
+        if (!badlyOff) return node;
         const base = 420;
         const nextW = ratio >= 1 ? base : Math.round(base * ratio);
         const nextH = ratio >= 1 ? Math.round(base / ratio) : base;
@@ -967,8 +969,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
             if (!w || !h) return false;
             const target = w / h;
             const current = node.width / node.height;
-            const isDefaultBox = Math.abs(node.width - 420) < 2 && Math.abs(node.height - 236) < 2;
-            return isDefaultBox || Math.abs(current - target) / target > 0.15;
+            // 只认「比例差得多」。把默认框也算进来会让 16:9 视频永远修不完（见 fitVideoNode 注释）。
+            return Math.abs(current - target) / target > 0.15;
         });
         if (!wrong.length) return;
         setNodes((prev) => prev.map((node) => (wrong.some((item) => item.id === node.id) ? fitVideoNode(node) : node)));
