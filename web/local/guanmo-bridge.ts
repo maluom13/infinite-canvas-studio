@@ -38,7 +38,7 @@ const jobs = new Map<string, Job>();
 
 /** 封面任务：只截一帧，渲完就放在内存里等前端来取。 */
 const posters = new Map<string, string>();
-const POSTER_LAYOUTS = ["bar", "editorial", "center"] as const;
+const POSTER_LAYOUTS = ["tilt", "rail", "duotone", "stamp"] as const;
 const posterDir = (id: string) => path.join(STUDIO_DIR, "examples", `poster-${id}`);
 
 function studioReady() {
@@ -290,7 +290,7 @@ export function guanmoBridge(): Plugin {
                     void (async () => {
                         try {
                             if (!studioReady()) return sendJson(503, { error: { message: `没有找到 Guanmo Studio（${STUDIO_DIR}）` } });
-                            const body = await readJson<{ image?: string; title?: string; subtitle?: string; kicker?: string }>(req);
+                            const body = await readJson<{ image?: string; title?: string; subtitle?: string; kicker?: string; badge?: string }>(req);
                             const decoded = dataUrlToBuffer(String(body.image || ""));
                             if (!decoded) return sendJson(400, { error: { message: "没有收到封面用的图片" } });
 
@@ -307,6 +307,7 @@ export function guanmoBridge(): Plugin {
                                         title: String(body.title || "").slice(0, 40),
                                         subtitle: String(body.subtitle || "").slice(0, 60),
                                         kicker: String(body.kicker || "灵境画布").slice(0, 20),
+                                        badge: String(body.badge || "15s").slice(0, 8),
                                         width: 1080,
                                         height: 1440,
                                         outDir: ".",

@@ -5033,7 +5033,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     created.push({
                                         id: nanoid(),
                                         type: CanvasNodeType.Image,
-                                        title: `封面 · ${["压图", "上下", "居中"][index] || name}`,
+                                        title: `封面 · ${["斜卡", "侧栏", "压色", "胶带"][index] || name}`,
                                         position: { x: image.position.x + image.width + 96, y: top },
                                         ...fitNodeSize(uploaded.width, uploaded.height, 360, 480),
                                         metadata: imageMetadata(uploaded),
