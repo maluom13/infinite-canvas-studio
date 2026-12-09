@@ -4996,6 +4996,60 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             }
                         })();
                     }}
+                    onPoster={() => {
+                        // 「封面」：拿选中的图当底，选中的文字当标题，一次出三种 3:4 版式。
+                        // 只截一帧，所以不像 15 秒片那样要任务制，几秒就回来。
+                        const image = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content);
+                        if (!image) {
+                            message.warning("先选一张图当封面底图（可以再选一段文字当标题）。");
+                            return;
+                        }
+                        const textNode = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim());
+                        const lines = (textNode?.metadata?.content || "")
+                            .split(/\n+/)
+                            .map((line) => line.trim())
+                            .filter(Boolean);
+                        const title = (lines[0] || currentProject?.title || "封面").slice(0, 14);
+                        const subtitle = (lines[1] || "").slice(0, 20);
+                        const key = `poster-${Date.now()}`;
+                        message.open({ key, type: "loading", content: "正在排版封面…", duration: 0 });
+                        void (async () => {
+                            try {
+                                const blob = image.metadata?.storageKey ? await getMediaBlob(image.metadata.storageKey) : await (await fetch(image.metadata?.content || "")).blob();
+                                if (!blob) throw new Error("这张图读不出来，取消选中重选一次");
+                                const response = (await fetch("/guanmo/poster", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ image: await blobToRenderDataUrl(blob, 1440), title, subtitle, kicker: currentProject?.title || "灵境画布" }),
+                                }).then((item) => item.json())) as { id?: string; files?: string[]; error?: { message?: string } };
+                                if (!response.id || !response.files?.length) throw new Error(response.error?.message || "封面没出来");
+
+                                const created: CanvasNodeData[] = [];
+                                let top = image.position.y;
+                                for (const [index, name] of response.files.entries()) {
+                                    const png = await fetch(`/guanmo/poster-file?id=${response.id}&name=${name}`);
+                                    if (!png.ok) throw new Error(`第 ${index + 1} 张封面读不出来`);
+                                    const uploaded = await uploadImage(await png.blob());
+                                    created.push({
+                                        id: nanoid(),
+                                        type: CanvasNodeType.Image,
+                                        title: `封面 · ${["压图", "上下", "居中"][index] || name}`,
+                                        position: { x: image.position.x + image.width + 96, y: top },
+                                        ...fitNodeSize(uploaded.width, uploaded.height, 360, 480),
+                                        metadata: imageMetadata(uploaded),
+                                    });
+                                    top += 500;
+                                }
+                                setNodes((prev) => [...prev, ...created]);
+                                setConnections((prev) => [...prev, ...created.map((node) => ({ id: nanoid(), fromNodeId: image.id, toNodeId: node.id }))]);
+                                setSelectedNodeIds(new Set(created.map((node) => node.id)));
+                                setSelectedConnectionId(null);
+                                message.success({ key, content: `出了 ${created.length} 张封面（1080×1440）`, duration: 4 });
+                            } catch (error) {
+                                message.error({ key, content: error instanceof Error ? error.message : "出封面失败", duration: 7 });
+                            }
+                        })();
+                    }}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
                     backgroundMode={backgroundMode}

@@ -36,6 +36,11 @@ type Job = {
 
 const jobs = new Map<string, Job>();
 
+/** 封面任务：只截一帧，渲完就放在内存里等前端来取。 */
+const posters = new Map<string, string>();
+const POSTER_LAYOUTS = ["bar", "editorial", "center"] as const;
+const posterDir = (id: string) => path.join(STUDIO_DIR, "examples", `poster-${id}`);
+
 function studioReady() {
     return existsSync(path.join(STUDIO_DIR, "scripts", "update.mjs")) && existsSync(path.join(STUDIO_DIR, "node_modules"));
 }
@@ -130,16 +135,48 @@ function buildConfig(cards: CardSpec[], assets: string[]) {
 async function pruneProjects(keepId: string) {
     try {
         const root = path.join(STUDIO_DIR, "examples");
-        const names = (await readdir(root)).filter((name) => name.startsWith("canvas-"));
+        const names = (await readdir(root)).filter((name) => name.startsWith("canvas-") || name.startsWith("poster-"));
         if (names.length <= KEEP_PROJECTS) return;
         const stale = names
-            .filter((name) => name !== `canvas-${keepId}`)
+            .filter((name) => name !== `canvas-${keepId}` && name !== `poster-${keepId}`)
             .sort()
             .slice(0, names.length - KEEP_PROJECTS);
         await Promise.all(stale.map((name) => rm(path.join(root, name), { recursive: true, force: true })));
     } catch {
         /* 清理失败不影响这次出片 */
     }
+}
+
+/** 跑一个短任务（封面只截一帧，几秒），等它结束再返回。 */
+function runOnce(script: string, args: string[], timeoutMs = 120000) {
+    return new Promise<{ code: number; output: string }>((resolve) => {
+        const child = spawn(process.execPath, [path.join(STUDIO_DIR, "scripts", script), ...args], {
+            cwd: STUDIO_DIR,
+            env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+        });
+        let output = "";
+        const collect = (chunk: Buffer) => {
+            output += chunk.toString("utf8");
+            if (output.length > 20000) output = output.slice(-20000);
+        };
+        child.stdout.on("data", collect);
+        child.stderr.on("data", collect);
+        const timer = setTimeout(() => {
+            try {
+                child.kill();
+            } catch {
+                /* ignore */
+            }
+        }, timeoutMs);
+        child.on("close", (code) => {
+            clearTimeout(timer);
+            resolve({ code: code ?? 1, output });
+        });
+        child.on("error", (error) => {
+            clearTimeout(timer);
+            resolve({ code: 1, output: error.message });
+        });
+    });
 }
 
 function startRender(id: string) {
@@ -220,6 +257,18 @@ export function guanmoBridge(): Plugin {
                     return;
                 }
 
+                if (url.pathname === "/guanmo/poster-file") {
+                    const dir = posters.get(url.searchParams.get("id") || "");
+                    const name = url.searchParams.get("name") || "";
+                    if (!dir || !(POSTER_LAYOUTS as readonly string[]).includes(name)) return sendJson(404, { error: { message: "封面不存在" } });
+                    const file = path.join(dir, `${name}.png`);
+                    if (!existsSync(file)) return sendJson(404, { error: { message: "封面还没好" } });
+                    res.setHeader("Content-Type", "image/png");
+                    res.setHeader("Cache-Control", "no-store");
+                    createReadStream(file).pipe(res);
+                    return;
+                }
+
                 if (req.method !== "POST") return sendJson(405, { error: { message: "method not allowed" } });
 
                 if (url.pathname === "/guanmo/status") {
@@ -231,6 +280,53 @@ export function guanmoBridge(): Plugin {
                             return sendJson(200, { state: job.state, frames: job.frames, total: job.total, error: job.error });
                         } catch (error) {
                             return sendJson(400, { error: { message: error instanceof Error ? error.message : "参数错误" } });
+                        }
+                    })();
+                    return;
+                }
+
+                if (url.pathname === "/guanmo/poster") {
+                    // 封面只截一帧，几秒就好，直接同步等结果，不用任务制。
+                    void (async () => {
+                        try {
+                            if (!studioReady()) return sendJson(503, { error: { message: `没有找到 Guanmo Studio（${STUDIO_DIR}）` } });
+                            const body = await readJson<{ image?: string; title?: string; subtitle?: string; kicker?: string }>(req);
+                            const decoded = dataUrlToBuffer(String(body.image || ""));
+                            if (!decoded) return sendJson(400, { error: { message: "没有收到封面用的图片" } });
+
+                            const id = Date.now().toString(36);
+                            const dir = posterDir(id);
+                            await mkdir(path.join(dir, "assets"), { recursive: true });
+                            const image = `cover.${decoded.ext}`;
+                            await writeFile(path.join(dir, "assets", image), decoded.buffer);
+                            await writeFile(
+                                path.join(dir, "spec.json"),
+                                JSON.stringify(
+                                    {
+                                        image: `assets/${image}`,
+                                        title: String(body.title || "").slice(0, 40),
+                                        subtitle: String(body.subtitle || "").slice(0, 60),
+                                        kicker: String(body.kicker || "灵境画布").slice(0, 20),
+                                        width: 1080,
+                                        height: 1440,
+                                        outDir: ".",
+                                        layouts: POSTER_LAYOUTS,
+                                    },
+                                    null,
+                                    2,
+                                ),
+                                "utf8",
+                            );
+
+                            const run = await runOnce("poster.mjs", [path.join(dir, "spec.json")]);
+                            if (run.code !== 0) throw new Error(run.output.trim().split(/\r?\n/).filter(Boolean).pop() || "封面渲染失败");
+                            const files = (POSTER_LAYOUTS as readonly string[]).filter((layout) => existsSync(path.join(dir, `${layout}.png`)));
+                            if (!files.length) throw new Error("封面没有生成");
+                            posters.set(id, dir);
+                            void pruneProjects(id);
+                            return sendJson(200, { id, files });
+                        } catch (error) {
+                            return sendJson(500, { error: { message: error instanceof Error ? error.message : "出封面失败" } });
                         }
                     })();
                     return;
