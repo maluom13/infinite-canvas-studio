@@ -20,9 +20,10 @@ import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audi
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig, modelCapabilityOf } from "@/stores/use-config-store";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { setMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { getMediaBlob, setMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
+import { blobToRenderDataUrl } from "@/lib/image-data-url";
 import { warmLocalVoice } from "@/lib/local-voice-warmup";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
@@ -293,6 +294,20 @@ const loadedProjectIdRef = useRef<string | null>(null);
         document.addEventListener("visibilitychange", onVisible);
         return () => document.removeEventListener("visibilitychange", onVisible);
     }, [config.audioModel]);
+    // 「15 秒片」要用本机的 Guanmo Studio：没装就整个入口都不显示，别给客户一个必然失败的按钮
+    const [studioReady, setStudioReady] = useState(false);
+    useEffect(() => {
+        let alive = true;
+        void fetch("/guanmo/health", { cache: "no-store" })
+            .then((response) => (response.ok ? response.json() : null))
+            .then((health: { ready?: boolean } | null) => {
+                if (alive) setStudioReady(Boolean(health?.ready));
+            })
+            .catch(() => undefined);
+        return () => {
+            alive = false;
+        };
+    }, []);
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
@@ -4872,6 +4887,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onCharacters={() => setCharactersOpen(true)}
                     onFlowMusic={() => setFlowMusicOpen(true)}
                     onAutoShortFilm={() => setAutoFilmOpen(true)}
+                    canPromoFilm={studioReady}
                     onSpeakSelection={() => {
                         // 「开口」：选中的文本节点各自念一遍。串行跑，一是本机语音本来就单实例排队，
                         // 二是失败时错误顺序能对上节点顺序。走的是现成的生成音频链路。
@@ -4895,6 +4911,88 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             }
                             for (const node of picked) {
                                 await handleGenerateNode(node.id, "audio", (node.metadata?.content || "").trim());
+                            }
+                        })();
+                    }}
+                    onPromoFilm={() => {
+                        // 「15 秒片」：选中的画面交给本机 Guanmo Studio 渲一支卡片片。
+                        // 图片在 IndexedDB 里（blob: 地址服务端拿不到），这里压成 JPEG 一起传过去；
+                        // 渲染约 5~6 分钟，所以是任务制：提交 → 轮询帧数 → 成品回存成视频节点。
+                        const picked = nodes
+                            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content)
+                            .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
+                        if (picked.length < 6) {
+                            message.warning("至少选 6 张图：牌流正好六拍，最多取前 12 张。");
+                            return;
+                        }
+                        const sources = picked.slice(0, 12);
+                        const key = `guanmo-${Date.now()}`;
+                        message.open({ key, type: "loading", content: "正在把画面送去渲染…", duration: 0 });
+                        void (async () => {
+                            try {
+                                const cards: Array<{ title: string; sub: string; image: string }> = [];
+                                for (const [index, node] of sources.entries()) {
+                                    const blob = node.metadata?.storageKey
+                                        ? await getMediaBlob(node.metadata.storageKey)
+                                        : await (await fetch(node.metadata?.content || "")).blob();
+                                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，先取消选中重选一次`);
+                                    // 节点名常常就是「图片」，全一样的话牌下面一排全重复，统一退回「画面 N」
+                                    const rawTitle = (node.title || "").trim();
+                                    const generic = !rawTitle || /^(图片|图像|画布图片|生成图片|image)$/i.test(rawTitle);
+                                    cards.push({
+                                        title: generic ? `画面 ${index + 1}` : rawTitle.slice(0, 6),
+                                        sub: `Frame ${String(index + 1).padStart(2, "0")}`,
+                                        image: await blobToRenderDataUrl(blob),
+                                    });
+                                }
+
+                                const start = (await fetch("/guanmo/render", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ cards }),
+                                }).then((response) => response.json())) as { id?: string; error?: { message?: string } };
+                                if (!start.id) throw new Error(start.error?.message || "渲染任务没能启动");
+
+                                let state = "rendering";
+                                let frames = 0;
+                                let total = 0;
+                                while (state === "rendering") {
+                                    await new Promise((resolve) => setTimeout(resolve, 3000));
+                                    const status = (await fetch("/guanmo/status", {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ id: start.id }),
+                                    }).then((response) => response.json())) as { state?: string; frames?: number; total?: number; error?: string };
+                                    state = status.state || "error";
+                                    frames = status.frames || 0;
+                                    total = status.total || 0;
+                                    if (state === "error") throw new Error(status.error || "渲染失败");
+                                    const left = total ? Math.max(1, Math.ceil(((total - frames) * 0.4) / 60)) : 6;
+                                    message.open({ key, type: "loading", content: total ? `正在渲染 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在渲染，还要约 6 分钟", duration: 0 });
+                                }
+
+                                const response = await fetch(`/guanmo/file?id=${start.id}`);
+                                if (!response.ok) throw new Error("成片读不出来");
+                                const video = await uploadMediaFile(await response.blob(), "video");
+                                const size = fitNodeSize(video.width || 1920, video.height || 1080, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                                const id = nanoid();
+                                setNodes((prev) => [
+                                    ...prev,
+                                    {
+                                        id,
+                                        type: CanvasNodeType.Video,
+                                        title: "15 秒片",
+                                        position: { x: Math.max(...sources.map((node) => node.position.x + node.width)) + 96, y: Math.min(...sources.map((node) => node.position.y)) },
+                                        ...size,
+                                        metadata: videoMetadata(video),
+                                    },
+                                ]);
+                                setConnections((prev) => [...prev, ...sources.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: id }))]);
+                                setSelectedNodeIds(new Set([id]));
+                                setSelectedConnectionId(null);
+                                message.success({ key, content: `成片出来了：${size.width}×${size.height}，已连在这几张图后面`, duration: 5 });
+                            } catch (error) {
+                                message.error({ key, content: error instanceof Error ? error.message : "出片失败", duration: 8 });
                             }
                         })();
                     }}

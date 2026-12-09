@@ -40,6 +40,8 @@ export function CanvasToolbar({
     onFlowMusic,
     onAutoShortFilm,
     onSpeakSelection,
+    onPromoFilm,
+    canPromoFilm = false,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -74,6 +76,10 @@ export function CanvasToolbar({
     onAutoShortFilm: () => void;
     /** 开口：把选中的文本节点用本地真人音色念出来，各自生成一个音频节点 */
     onSpeakSelection: () => void;
+    /** 15 秒片：把选中的画面做成一支 15 秒卡片片（Guanmo Studio，本机渲染） */
+    onPromoFilm: () => void;
+    /** 本机没装 Guanmo Studio 时不显示这个入口，免得点了必然失败 */
+    canPromoFilm?: boolean;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -133,6 +139,10 @@ export function CanvasToolbar({
                     <AudioLines className="size-4" />
                     开口
                 </button>
+                {/* 15 秒片：选中的画面交给 Guanmo Studio 排成牌面渲一支 15 秒片（本机渲染，约 5~6 分钟）。 */}
+                {canPromoFilm ? (
+                    <button type="button" aria-label="15 秒片" title="15 秒片：把选中的 6 张以上画面做成一支 15 秒卡片片（Guanmo Studio 本机渲染，1080p60，约 5~6 分钟）" onClick={onPromoFilm} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>15 秒片</button>
+                ) : null}
                 <Divider theme={theme} />
                 <ToolbarButton id="tool-text" label={t("canvas.toolbar.text")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddText}>
                     <Type className="size-4.5" />

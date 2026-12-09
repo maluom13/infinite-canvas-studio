@@ -18,6 +18,7 @@ import { flowMusicBridge } from "./local/flow-music-bridge";
 import { grokBridge } from "./local/grok-bridge";
 import { asrBridge } from "./local/asr-bridge";
 import { ttsBridge } from "./local/tts-bridge";
+import { guanmoBridge } from "./local/guanmo-bridge";
 import { videoStoryBridge } from "./local/video-story-bridge";
 import { canvasClassifyBridge } from "./local/canvas-classify-bridge";
 import { remakeBridge } from "./local/remake-bridge";
@@ -60,7 +61,7 @@ function localPluginsManifest(): Plugin {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), localPluginsManifest(), museBridge(), muse2apiBridge(), localAgentConnection(), codexLogin(), depthBridge(), flowBridge(), grokBridge(), asrBridge(), ttsBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), stitchBridge(), subtitleBridge(), publicationCopyBridge(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge(), flowMusicBridge()],
+    plugins: [react(), localPluginsManifest(), museBridge(), muse2apiBridge(), localAgentConnection(), codexLogin(), depthBridge(), flowBridge(), grokBridge(), asrBridge(), ttsBridge(), guanmoBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), stitchBridge(), subtitleBridge(), publicationCopyBridge(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge(), flowMusicBridge()],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),

@@ -1,0 +1,277 @@
+import { spawn } from "node:child_process";
+import { createReadStream, existsSync } from "node:fs";
+import { appendFile, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import type { Plugin } from "vite";
+
+/**
+ * 画布 → Guanmo Studio 的本地渲染桥。
+ *
+ * 画布的图片存在浏览器 IndexedDB 里，地址是 blob:，服务端拿不到，
+ * 所以由前端把选中的画面压成 dataURL 一起 POST 过来；这里落盘成
+ * examples/canvas-<id>/assets/frame-NN.jpg，写 config.json，再调
+ * `node scripts/update.mjs <config.json> --final --out <mp4>` 渲染。
+ *
+ * 渲染很慢（1080p60 约 0.4 秒/帧，15 秒片子 5~6 分钟），所以是
+ * 提交即返回的任务制：/guanmo/render → { id }，之后轮询
+ * /guanmo/status 拿帧数，完成后 /guanmo/file 取 mp4。
+ */
+
+const STUDIO_DIR = process.env.CANVAS_GUANMO_DIR || "D:/CodexOutputs/guanmo-studio";
+const MAX_IMAGES = 12;
+const KEEP_PROJECTS = 8;
+
+type JobState = "rendering" | "done" | "error";
+
+type Job = {
+    id: string;
+    state: JobState;
+    frames: number;
+    total: number;
+    file: string;
+    error: string;
+    startedAt: number;
+};
+
+const jobs = new Map<string, Job>();
+
+function studioReady() {
+    return existsSync(path.join(STUDIO_DIR, "scripts", "update.mjs")) && existsSync(path.join(STUDIO_DIR, "node_modules"));
+}
+
+const projectDir = (id: string) => path.join(STUDIO_DIR, "examples", `canvas-${id}`);
+
+async function readJson<T>(req: import("node:http").IncomingMessage): Promise<T> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const text = Buffer.concat(chunks).toString("utf8");
+    if (!text) throw new Error("没有收到数据");
+    return JSON.parse(text) as T;
+}
+
+function dataUrlToBuffer(value: string) {
+    const match = /^data:image\/([a-z0-9.+-]+);base64,(.+)$/i.exec(value || "");
+    if (!match) return null;
+    const kind = match[1].toLowerCase();
+    const ext = kind.includes("png") ? "png" : kind.includes("webp") ? "webp" : "jpg";
+    return { buffer: Buffer.from(match[2], "base64"), ext };
+}
+
+type CardSpec = { title?: string; sub?: string; image: string };
+
+type ImageCard = { id: string; title: string; sub: string; tag: string; image: string; fit: "cover" };
+
+const HERO_TEXT_CARD = {
+    id: "hero",
+    title: "画布",
+    sub: "Canvas",
+    tag: "CORE",
+    color: "#748696",
+    face: { palette: "sand", layout: "minimal", back: "type", material: "matte", light: 40, kicker: "灵境画布", summary: "所有画面从这里来", nameEn: "" },
+};
+
+/** 生成一份能直接渲染的 Guanmo 配置：六张正对镜头的牌 + 一张主角牌。 */
+function buildConfig(cards: CardSpec[], assets: string[]) {
+    const imageCards: ImageCard[] = cards.slice(0, MAX_IMAGES).map((card, index) => ({
+        id: `item-${index + 1}`,
+        title: (card.title || `画面 ${index + 1}`).slice(0, 6),
+        sub: card.sub || `Frame ${String(index + 1).padStart(2, "0")}`,
+        tag: "FRAME",
+        image: `assets/${assets[index]}`,
+        fit: "cover",
+    }));
+
+    // 牌流 7 张起：够 7 张就拿第 7 张当主角牌，否则补一张文字牌。
+    const heroFromImage = imageCards.length >= 7;
+    const allCards = heroFromImage ? imageCards : [...imageCards, HERO_TEXT_CARD];
+    const featured = imageCards.slice(0, 6).map((card) => card.id);
+    const hero = heroFromImage ? imageCards[6].id : HERO_TEXT_CARD.id;
+
+    return {
+        brand: { wordmark: "灵境画布", tagline: "画布直出 15 秒", font: "sans", paper: "#2f2c2a", ink: "#EEE7DA", back: "#242322" },
+        theme: { accent: "#c4553f", stage: "warm", cardLook: "original" },
+        background: { particles: false },
+        audio: { music: { enabled: true, volume: 0.9 }, sfx: { enabled: true, volume: 1 } },
+        hook: {
+            kicker: "灵境画布 · 15 秒片",
+            title: ["画面选好", "直接出片"],
+            sub: `${imageCards.length} 张画面，一支能发的片`,
+        },
+        count: { big: `${imageCards.length} 张画面 · 15 秒`, sub: "按画布从左到右的顺序排成牌面" },
+        featured,
+        hero,
+        cards: allCards,
+        kit: {
+            head: "从画布到成片",
+            path: "canvas → guanmo",
+            under: ["选中的画面", "自动排成牌面"],
+            tiles: {
+                title: "一支片要多久",
+                items: [
+                    { big: "15s", small: "成片", label: "成片" },
+                    { big: "1080", small: "分辨率", label: "分辨率" },
+                    { big: "6m", small: "渲染", label: "渲染" },
+                ],
+            },
+            rows: [
+                { title: "自动做的", kind: "chips", items: ["排牌面", "配乐", "音效"] },
+                { title: "你只管", kind: "chips", items: ["选画面", "点按钮"] },
+                { title: "产物", kind: "mono", items: ["film.mp4", "still.png", "audio.wav"] },
+            ],
+            typing: { title: "想改文案", sub: "改配置再跑", text: "config.json" },
+        },
+        payoff: "直接可发",
+        end: { title: "灵境画布", sub: "画面选好，15 秒成片", url: "maluom13/infinite-canvas-studio" },
+    };
+}
+
+/** 只留最近几套，别让 examples 一直长胖（名字带时间戳，按字典序就是按时间）。 */
+async function pruneProjects(keepId: string) {
+    try {
+        const root = path.join(STUDIO_DIR, "examples");
+        const names = (await readdir(root)).filter((name) => name.startsWith("canvas-"));
+        if (names.length <= KEEP_PROJECTS) return;
+        const stale = names
+            .filter((name) => name !== `canvas-${keepId}`)
+            .sort()
+            .slice(0, names.length - KEEP_PROJECTS);
+        await Promise.all(stale.map((name) => rm(path.join(root, name), { recursive: true, force: true })));
+    } catch {
+        /* 清理失败不影响这次出片 */
+    }
+}
+
+function startRender(id: string) {
+    const dir = projectDir(id);
+    const configPath = path.join(dir, "config.json");
+    const outPath = path.join(dir, "film.mp4");
+    const logPath = path.join(dir, "render.log");
+    const job = jobs.get(id)!;
+    const child = spawn(process.execPath, [path.join(STUDIO_DIR, "scripts", "update.mjs"), configPath, "--final", "--out", outPath], {
+        cwd: STUDIO_DIR,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+    });
+
+    let buffer = "";
+    const consume = (chunk: Buffer) => {
+        const text = chunk.toString("utf8");
+        void appendFile(logPath, text).catch(() => undefined);
+        buffer += text;
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+            const progress = /渲染\s+(\d+)\/(\d+)\s*帧/.exec(line);
+            if (progress) {
+                job.frames = Number(progress[1]);
+                job.total = Number(progress[2]);
+            }
+            if (/成片已导出/.test(line)) job.frames = job.total || job.frames;
+            if (/(Error|error:|Failed|failed)/.test(line) && !job.error) job.error = line.trim().slice(0, 300);
+        }
+    };
+    child.stdout.on("data", consume);
+    child.stderr.on("data", consume);
+
+    child.on("close", (code) => {
+        if (code === 0 && existsSync(outPath)) {
+            job.state = "done";
+            job.file = outPath;
+            job.frames = job.total || job.frames;
+            job.error = "";
+        } else {
+            job.state = "error";
+            job.error = job.error || `渲染进程退出（代码 ${code}），日志见 ${logPath}`;
+        }
+    });
+    child.on("error", (error) => {
+        job.state = "error";
+        job.error = error.message;
+    });
+}
+
+export function guanmoBridge(): Plugin {
+    return {
+        name: "local-guanmo-bridge",
+        configureServer(server) {
+            server.middlewares.use((req, res, next) => {
+                const url = new URL(req.url || "", "http://127.0.0.1");
+                if (!url.pathname.startsWith("/guanmo/")) return next();
+
+                const sendJson = (status: number, body: unknown) => {
+                    res.statusCode = status;
+                    res.setHeader("Content-Type", "application/json; charset=utf-8");
+                    res.setHeader("Cache-Control", "no-store");
+                    res.end(JSON.stringify(body));
+                };
+
+                // 这套接口会把画布图片写成文件、还会起 Chromium，只给本机用。
+                const host = String(req.headers.host || "");
+                if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) return sendJson(403, { error: { message: "仅允许本机访问" } });
+
+                if (url.pathname === "/guanmo/health") return sendJson(200, { ready: studioReady(), studio: STUDIO_DIR });
+
+                if (url.pathname === "/guanmo/file") {
+                    const job = jobs.get(url.searchParams.get("id") || "");
+                    if (!job || job.state !== "done" || !existsSync(job.file)) return sendJson(404, { error: { message: "成片还没好" } });
+                    res.setHeader("Content-Type", "video/mp4");
+                    res.setHeader("Cache-Control", "no-store");
+                    createReadStream(job.file).pipe(res);
+                    return;
+                }
+
+                if (req.method !== "POST") return sendJson(405, { error: { message: "method not allowed" } });
+
+                if (url.pathname === "/guanmo/status") {
+                    void (async () => {
+                        try {
+                            const body = await readJson<{ id?: string }>(req);
+                            const job = jobs.get(String(body.id || ""));
+                            if (!job) return sendJson(404, { error: { message: "任务不存在" } });
+                            return sendJson(200, { state: job.state, frames: job.frames, total: job.total, error: job.error });
+                        } catch (error) {
+                            return sendJson(400, { error: { message: error instanceof Error ? error.message : "参数错误" } });
+                        }
+                    })();
+                    return;
+                }
+
+                if (url.pathname !== "/guanmo/render") return sendJson(404, { error: { message: `未知接口 ${url.pathname}` } });
+
+                void (async () => {
+                    try {
+                        if (!studioReady()) return sendJson(503, { error: { message: `没有找到 Guanmo Studio（${STUDIO_DIR}），装好之后再点。` } });
+                        if ([...jobs.values()].some((item) => item.state === "rendering")) return sendJson(409, { error: { message: "上一支还在渲染，等它出来再点。" } });
+
+                        const body = await readJson<{ cards?: CardSpec[] }>(req);
+                        const cards = (body.cards || []).filter((card) => card && card.image).slice(0, MAX_IMAGES);
+                        if (cards.length < 6) return sendJson(400, { error: { message: "至少选 6 张图：牌流正好六拍。" } });
+
+                        const id = Date.now().toString(36);
+                        const dir = projectDir(id);
+                        await mkdir(path.join(dir, "assets"), { recursive: true });
+
+                        const assets: string[] = [];
+                        for (const [index, card] of cards.entries()) {
+                            const decoded = dataUrlToBuffer(card.image);
+                            if (!decoded) throw new Error(`第 ${index + 1} 张图格式不认识`);
+                            const name = `frame-${String(index + 1).padStart(2, "0")}.${decoded.ext}`;
+                            await writeFile(path.join(dir, "assets", name), decoded.buffer);
+                            assets.push(name);
+                        }
+
+                        const config = buildConfig(cards, assets);
+                        await writeFile(path.join(dir, "config.json"), JSON.stringify(config, null, 2), "utf8");
+
+                        jobs.set(id, { id, state: "rendering", frames: 0, total: 0, file: "", error: "", startedAt: Date.now() });
+                        startRender(id);
+                        void pruneProjects(id);
+                        return sendJson(200, { id, cards: cards.length });
+                    } catch (error) {
+                        return sendJson(500, { error: { message: error instanceof Error ? error.message : "启动渲染失败" } });
+                    }
+                })();
+            });
+        },
+    };
+}
