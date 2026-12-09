@@ -69,7 +69,7 @@ export function CanvasToolbar({
     onCharacters: () => void;
     /** 从 Flow Music 导入自己账号里的歌曲 */
     onFlowMusic: () => void;
-    /** 自动打戏：一键生成角色三视图 → 6 段分镜逐段生成 → 拼接成片 */
+    /** 智能成片：一键生成角色三视图 → 6 段分镜逐段生成 → 拼接成片 */
     onAutoShortFilm: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
@@ -124,7 +124,7 @@ export function CanvasToolbar({
                 <button type="button" aria-label="自动整理布局" title="自动整理布局" onClick={onOrganize} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}><LayoutGrid className="size-4" />自动整理</button>
                 <button type="button" aria-label="角色库" title="人物参考图和角色设定" onClick={onCharacters} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>角色库</button>
                 <button type="button" aria-label={t("canvas.flowMusic.entry")} title={t("canvas.flowMusic.entryTitle")} onClick={onFlowMusic} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>{t("canvas.flowMusic.entry")}</button>
-                <button type="button" aria-label="自动打戏" title="自动打戏：一键生成角色三视图 → 6 段分镜逐段生成 → 拼接成片（Muse 串行，耗时较长）" onClick={onAutoShortFilm} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>自动打戏</button>
+                <button type="button" aria-label="智能成片" title="智能成片：一键生成角色三视图 → 6 段分镜逐段生成 → 拼接成片（Muse 串行，耗时较长）" onClick={onAutoShortFilm} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>智能成片</button>
                 <Divider theme={theme} />
                 <ToolbarButton id="tool-text" label={t("canvas.toolbar.text")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddText}>
                     <Type className="size-4.5" />
