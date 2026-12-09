@@ -375,6 +375,8 @@ export default {
         quickStartTitle: "从这里开始",
         quickStartDescription: "生图、生视频、发布，三条路都通到同一张画布。",
         openAllProjects: "查看全部画布",
+        moreProjects: "还有这些画布",
+        emptyCanvasHint: "还没有节点",
         projectStats: "{{nodes}} 个节点 · {{date}} 更新",
         quickImage: "生图工作台",
         quickImageDescription: "写提示词出图，结果直接落到画布继续改。",

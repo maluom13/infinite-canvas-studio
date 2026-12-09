@@ -106,29 +106,31 @@ def load():
     return _model
 
 
-def split_text(text, limit=60):
-    """按标点切句，再按长度兜底，避免一次喂太长导致串词或尾音被吞。"""
-    pieces = []
-    buffer = ""
-    for char in text:
-        buffer += char
-        if char in "。！？!?；;\n" or (char in "，," and len(buffer) >= limit):
-            pieces.append(buffer)
-            buffer = ""
-    if buffer.strip():
-        pieces.append(buffer)
+def build_prompt_cache(model, ref):
+    """
+    参考音频的「三件套」只算一次。
 
-    result = []
-    for piece in pieces:
-        piece = piece.strip()
-        while len(piece) > limit:
-            cut = max(piece.rfind(mark, 0, limit) for mark in "，,、 ")
-            cut = cut if cut > limit // 3 else limit
-            result.append(piece[:cut].strip())
-            piece = piece[cut:].strip()
-        if piece:
-            result.append(piece)
-    return [item for item in result if item]
+    库里 frontend_cross_lingual() 是按句调用的，每句都会重新 load_wav + 跑一遍
+    speech tokenizer（ONNX）和说话人向量，实测每句白扔 1.97 秒；长文二三十句就是
+    一分钟。这些量只跟参考音频有关，跟文本无关，缓存下来结果完全等价。
+    """
+    frontend = model.frontend
+    feat, feat_len = frontend._extract_speech_feat(ref)
+    token, token_len = frontend._extract_speech_token(ref)
+    if model.sample_rate == 24000:
+        # cosyvoice2 要求 mel 帧数是 token 数的 2 倍
+        count = min(int(feat.shape[1] / 2), token.shape[1])
+        feat, feat_len[:] = feat[:, : 2 * count], 2 * count
+        token, token_len[:] = token[:, :count], count
+    embedding = frontend._extract_spk_embedding(ref)
+    return {
+        "prompt_speech_feat": feat,
+        "prompt_speech_feat_len": feat_len,
+        "flow_prompt_speech_token": token,
+        "flow_prompt_speech_token_len": token_len,
+        "flow_embedding": embedding,
+        "llm_embedding": embedding,
+    }
 
 
 def synth(req):
@@ -150,31 +152,40 @@ def synth(req):
     if not ref or not os.path.exists(ref):
         raise ValueError(f"参考音色不存在：{ref}")
 
-    # frontend 内部会再 load_wav 一次，所以 prompt 必须传路径，不能传 tensor。
-    prompt = ref
-    segments = split_text(text)
+    frontend = model.frontend
     sample_rate = model.sample_rate
     gap = torch.zeros(1, int(0.12 * sample_rate))
     wave = None
-    for index, segment in enumerate(segments):
-        if instruct:
-            gen = model.inference_instruct2(segment, instruct, prompt, stream=False, speed=speed)
-        elif ref_text:
-            gen = model.inference_zero_shot(segment, ref_text, prompt, stream=False, speed=speed)
-        else:
-            # 跨语种：只给参考音频、不给文本，避免转写不准把内容带错。
-            gen = model.inference_cross_lingual(segment, prompt, stream=False, speed=speed)
 
-        for item in gen:
+    # 用库自己的分词切句（按 token 数 60~80），别自己按字符硬切
+    sentences = frontend.text_normalize(text, split=True)
+
+    if ref_text and not instruct:
+        # zero_shot 还要给 LLM 侧喂参考 token，交给库里的原路径，不做缓存
+        def generate(sentence):
+            return model.inference_zero_shot(sentence, ref_text, ref, stream=False, speed=speed)
+    else:
+        cache = build_prompt_cache(model, ref)
+        extra = {}
+        if instruct:
+            instruct_token, instruct_len = frontend._extract_text_token(instruct)
+            extra = {"prompt_text": instruct_token, "prompt_text_len": instruct_len}
+
+        def generate(sentence):
+            text_token, text_len = frontend._extract_text_token(sentence)
+            inputs = {**cache, **extra, "text": text_token, "text_len": text_len}
+            return model.model.tts(**inputs, stream=False, speed=speed)
+
+    for index, sentence in enumerate(sentences):
+        for item in generate(sentence):
             piece = item["tts_speech"]
             wave = piece if wave is None else torch.cat([wave, gap, piece], dim=1)
-            gap = torch.zeros(1, int(0.12 * sample_rate))
-        sys.stderr.write(f"[cosy] {index + 1}/{len(segments)} {len(segment)}字\n")
+        sys.stderr.write(f"[cosy] {index + 1}/{len(sentences)} {len(sentence)}字\n")
 
     if wave is None:
         raise RuntimeError("没有生成任何音频")
     torchaudio.save(out, wave, sample_rate)
-    return {"out": out, "bytes": os.path.getsize(out), "segments": len(segments)}
+    return {"out": out, "bytes": os.path.getsize(out), "segments": len(sentences)}
 
 
 def main():

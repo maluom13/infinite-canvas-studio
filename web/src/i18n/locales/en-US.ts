@@ -375,6 +375,8 @@ export default {
         quickStartTitle: "Start here",
         quickStartDescription: "Images, videos, publishing — all on the same canvas.",
         openAllProjects: "All canvases",
+        moreProjects: "More canvases",
+        emptyCanvasHint: "No nodes yet",
         projectStats: "{{nodes}} nodes · updated {{date}}",
         quickImage: "Image workbench",
         quickImageDescription: "Write a prompt, get an image, keep editing it on the canvas.",

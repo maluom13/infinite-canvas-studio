@@ -256,12 +256,25 @@ function stopCosy() {
         // 进程已经没了
     }
     const timer = setTimeout(() => {
-        try {
-            child.kill();
-        } catch {
-            // ignore
+        if (child.exitCode !== null) return;
+        // venv 里的 python.exe 是 uv 的转发壳，真正跑模型的解释器是它的子进程，
+        // 只 kill 壳会留下子进程继续占 2.8GB 显存 —— 必须按进程树杀。
+        if (process.platform === "win32") {
+            spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }).on("error", () => {
+                try {
+                    child.kill();
+                } catch {
+                    // ignore
+                }
+            });
+        } else {
+            try {
+                child.kill("SIGKILL");
+            } catch {
+                // ignore
+            }
         }
-    }, 3000);
+    }, 2500);
     timer.unref?.();
 }
 
