@@ -5142,6 +5142,74 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             }
                         })();
                     }}
+                    onCardset={() => {
+                        // 「图文」：选中的图排成一组同版式的 3:4 卡（封面 / 内容 / 收尾）。
+                        // 文字节点按行对应到每张卡：第 1 行给第 1 张图当标题，以此类推。
+                        const picks = nodes
+                            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content)
+                            .slice(0, 9);
+                        if (picks.length < 2) {
+                            message.warning("至少选 2 张图：第一张当封面，中间是内容，最后一张当收尾。");
+                            return;
+                        }
+                        const textNode = nodes.find(
+                            (node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim(),
+                        );
+                        const lines = (textNode?.metadata?.content || "")
+                            .split(/\n+/)
+                            .map((line) => line.trim())
+                            .filter(Boolean);
+                        const key = `cardset-${Date.now()}`;
+                        message.open({ key, type: "loading", content: "正在排图文卡…", duration: 0 });
+                        void (async () => {
+                            try {
+                                const cards: Array<{ title: string; body: string; image: string }> = [];
+                                for (const [index, node] of picks.entries()) {
+                                    const blob = node.metadata?.storageKey
+                                        ? await getMediaBlob(node.metadata.storageKey)
+                                        : await (await fetch(node.metadata?.content || "")).blob();
+                                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，取消选中重选一次`);
+                                    const rawTitle = (node.title || "").trim();
+                                    const generic = !rawTitle || /^(图片|图像|画布图片|生成图片|image)$/i.test(rawTitle);
+                                    cards.push({
+                                        title: (lines[index] || (generic ? "" : rawTitle)).slice(0, 40),
+                                        body: "",
+                                        image: await blobToRenderDataUrl(blob, 1440),
+                                    });
+                                }
+
+                                const response = (await fetch("/guanmo/cardset", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ kicker: currentProject?.title || "灵境画布", cards }),
+                                }).then((item) => item.json())) as { id?: string; files?: string[]; error?: { message?: string } };
+                                if (!response.id || !response.files?.length) throw new Error(response.error?.message || "没有生成卡片");
+
+                                const created: CanvasNodeData[] = [];
+                                const originX = Math.max(...picks.map((node) => node.position.x + node.width)) + 96;
+                                const originY = Math.min(...picks.map((node) => node.position.y));
+                                for (const [index, name] of response.files.entries()) {
+                                    const png = await fetch(`/guanmo/cardset-file?id=${response.id}&name=${name}`);
+                                    if (!png.ok) throw new Error(`第 ${index + 1} 张卡读不出来`);
+                                    const uploaded = await uploadImage(await png.blob());
+                                    created.push({
+                                        id: nanoid(),
+                                        type: CanvasNodeType.Image,
+                                        title: `图文 ${String(index + 1).padStart(2, "0")}`,
+                                        position: { x: originX + (index % 3) * 380, y: originY + Math.floor(index / 3) * 520 },
+                                        ...fitNodeSize(uploaded.width, uploaded.height, 360, 480),
+                                        metadata: imageMetadata(uploaded),
+                                    });
+                                }
+                                setNodes((prev) => [...prev, ...created]);
+                                setSelectedNodeIds(new Set(created.map((node) => node.id)));
+                                setSelectedConnectionId(null);
+                                message.success({ key, content: `出了 ${created.length} 张图文卡（1080×1440）`, duration: 5 });
+                            } catch (error) {
+                                message.error({ key, content: error instanceof Error ? error.message : "出图文失败", duration: 7 });
+                            }
+                        })();
+                    }}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
                     backgroundMode={backgroundMode}

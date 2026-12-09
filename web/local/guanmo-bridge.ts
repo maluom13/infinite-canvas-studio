@@ -44,6 +44,10 @@ const captionDir = (id: string) => path.join(STUDIO_DIR, "examples", `caption-${
 const CAPTION_STYLES = ["paper", "cinema"] as const;
 const MAX_SCRIPT = 3000;
 
+/** 图文卡组：一次出一组 PNG，渲完记下目录等前端按名字来取。 */
+const cardsets = new Map<string, string>();
+const MAX_CARDS = 9;
+
 function studioReady() {
     return existsSync(path.join(STUDIO_DIR, "scripts", "update.mjs")) && existsSync(path.join(STUDIO_DIR, "node_modules"));
 }
@@ -159,10 +163,18 @@ function buildConfig(cards: CardSpec[], assets: string[]) {
 async function pruneProjects(keepId: string) {
     try {
         const root = path.join(STUDIO_DIR, "examples");
-        const names = (await readdir(root)).filter((name) => name.startsWith("canvas-") || name.startsWith("poster-") || name.startsWith("caption-"));
+        const names = (await readdir(root)).filter(
+            (name) => name.startsWith("canvas-") || name.startsWith("poster-") || name.startsWith("caption-") || name.startsWith("cardset-"),
+        );
         if (names.length <= KEEP_PROJECTS) return;
         const stale = names
-            .filter((name) => name !== `canvas-${keepId}` && name !== `poster-${keepId}` && name !== `caption-${keepId}`)
+            .filter(
+                (name) =>
+                    name !== `canvas-${keepId}` &&
+                    name !== `poster-${keepId}` &&
+                    name !== `caption-${keepId}` &&
+                    name !== `cardset-${keepId}`,
+            )
             .sort()
             .slice(0, names.length - KEEP_PROJECTS);
         await Promise.all(stale.map((name) => rm(path.join(root, name), { recursive: true, force: true })));
@@ -311,6 +323,18 @@ export function guanmoBridge(): Plugin {
                     return;
                 }
 
+                if (url.pathname === "/guanmo/cardset-file") {
+                    const dir = cardsets.get(url.searchParams.get("id") || "");
+                    const name = url.searchParams.get("name") || "";
+                    if (!dir || !/^card-\d+\.png$/.test(name)) return sendJson(404, { error: { message: "卡片不存在" } });
+                    const file = path.join(dir, name);
+                    if (!existsSync(file)) return sendJson(404, { error: { message: "卡片还没好" } });
+                    res.setHeader("Content-Type", "image/png");
+                    res.setHeader("Cache-Control", "no-store");
+                    createReadStream(file).pipe(res);
+                    return;
+                }
+
                 if (req.method !== "POST") return sendJson(405, { error: { message: "method not allowed" } });
 
                 if (url.pathname === "/guanmo/status") {
@@ -370,6 +394,68 @@ export function guanmoBridge(): Plugin {
                             return sendJson(200, { id, files });
                         } catch (error) {
                             return sendJson(500, { error: { message: error instanceof Error ? error.message : "出封面失败" } });
+                        }
+                    })();
+                    return;
+                }
+
+                if (url.pathname === "/guanmo/cardset") {
+                    // 图文卡组：一组图 + 每张一句标题 → 同版式的 3:4 卡（封面/内容/收尾自动分角色）。
+                    // 静态截图，9 张十来秒，同步等结果。
+                    void (async () => {
+                        try {
+                            if (!studioReady()) return sendJson(503, { error: { message: `没有找到 Guanmo Studio（${STUDIO_DIR}）` } });
+                            const body = await readJson<{ kicker?: string; brand?: string; cards?: Array<{ title?: string; body?: string; image?: string }> }>(req);
+                            const cards = (body.cards || []).filter((card) => card && (card.title || card.image)).slice(0, MAX_CARDS);
+                            if (cards.length < 2) return sendJson(400, { error: { message: "至少选 2 张图：第一张当封面，最后一张当收尾。" } });
+
+                            const id = Date.now().toString(36);
+                            const dir = path.join(STUDIO_DIR, "examples", `cardset-${id}`);
+                            await mkdir(path.join(dir, "assets"), { recursive: true });
+                            const specCards: Array<{ title: string; body: string; image?: string }> = [];
+                            for (const [index, card] of cards.entries()) {
+                                const entry: { title: string; body: string; image?: string } = {
+                                    title: String(card.title || "").slice(0, 40),
+                                    body: String(card.body || "").slice(0, 200),
+                                };
+                                if (card.image) {
+                                    const decoded = dataUrlToBuffer(card.image);
+                                    if (!decoded) throw new Error(`第 ${index + 1} 张图格式不认识`);
+                                    const name = `card-${String(index + 1).padStart(2, "0")}.${decoded.ext}`;
+                                    await writeFile(path.join(dir, "assets", name), decoded.buffer);
+                                    entry.image = `assets/${name}`;
+                                }
+                                specCards.push(entry);
+                            }
+                            await writeFile(
+                                path.join(dir, "spec.json"),
+                                JSON.stringify(
+                                    {
+                                        kicker: String(body.kicker || "灵境画布").slice(0, 24),
+                                        brand: "灵境画布",
+                                        width: 1080,
+                                        height: 1440,
+                                        outDir: ".",
+                                        end: true,
+                                        cards: specCards,
+                                    },
+                                    null,
+                                    2,
+                                ),
+                                "utf8",
+                            );
+
+                            const run = await runOnce("cardset.mjs", [path.join(dir, "spec.json")]);
+                            if (run.code !== 0) throw new Error(run.output.trim().split(/\r?\n/).filter(Boolean).pop() || "卡组渲染失败");
+                            const files = (await readdir(dir))
+                                .filter((name) => /^card-\d+\.png$/.test(name))
+                                .sort();
+                            if (!files.length) throw new Error("没有生成卡片");
+                            cardsets.set(id, dir);
+                            void pruneProjects(id);
+                            return sendJson(200, { id, files });
+                        } catch (error) {
+                            return sendJson(500, { error: { message: error instanceof Error ? error.message : "出图文失败" } });
                         }
                     })();
                     return;

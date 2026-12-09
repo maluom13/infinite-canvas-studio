@@ -44,6 +44,7 @@ export function CanvasToolbar({
     canPromoFilm = false,
     onPoster,
     onCaption,
+    onCardset,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -86,6 +87,8 @@ export function CanvasToolbar({
     onPoster: () => void;
     /** 字幕片：选中的稿子 + 已配好的音 → 竖版逐句出字（1080×1920） */
     onCaption: () => void;
+    /** 图文：选中的图排成一组同版式的 3:4 卡（封面 / 内容 / 收尾） */
+    onCardset: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -152,6 +155,10 @@ export function CanvasToolbar({
                 {/* 封面：只截一帧，几秒出图，三种版式一次给全 */}
                 {canPromoFilm ? (
                     <button type="button" aria-label="封面" title="封面：选 1 张图（可再选一段文字当标题），一次出三种 3:4 封面（1080×1440），几秒就好" onClick={onPoster} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>封面</button>
+                ) : null}
+                {/* 图文：一组图排成同版式的 3:4 卡，静态截图，十来秒 */}
+                {canPromoFilm ? (
+                    <button type="button" aria-label="图文" title="图文：选 2~9 张图（可再选一段多行文字当标题），排成一组 1080×1440 的 3:4 卡（封面 / 内容 / 收尾），十来秒" onClick={onCardset} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>图文</button>
                 ) : null}
                 {/* 字幕片：稿子 + 已经配好的音，按音频里的停顿逐句出字（本机渲染，约 3 分钟） */}
                 {canPromoFilm ? (
