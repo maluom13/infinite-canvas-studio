@@ -21,6 +21,7 @@ import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, wait
 import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig, modelCapabilityOf } from "@/stores/use-config-store";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { getMediaBlob, setMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { getImageBlob } from "@/services/image-storage";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { blobToRenderDataUrl } from "@/lib/image-data-url";
@@ -128,6 +129,27 @@ const CONTINUE_VIDEO_PROMPT = `以上一段视频的最后一帧作为本段首�
 【镜头】延续上一段的机位、景别和运镜节奏，可以自然推进，但不做突兀转场。
 【内容】情节合理往下发展，不添加新的人物、物品、文字、字幕或水印。
 【对白】如有台词、对白或旁白，统一用标准普通话：发音自然清楚，不带任何地方口音或方言腔调，也不要播音腔。`;
+
+/**
+ * 从节点上取回二进制。
+ *
+ * 画布把图片存在 image_files 库、音频视频存在 media_files 库，键前缀分别是 image: / audio: / video:。
+ * 混用会拿到 null —— 之前「封面」在真实界面上报「这张图读不出来」就是踩的这里，
+ * 单测里给的是 Blob 直传，走不到这段，所以测不出来。
+ */
+async function readStoredBlob(storageKey?: string, fallbackUrl?: string) {
+    if (storageKey) {
+        const blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
+        if (blob) return blob;
+    }
+    if (!fallbackUrl) return null;
+    try {
+        const response = await fetch(fallbackUrl);
+        return response.ok ? await response.blob() : null;
+    } catch {
+        return null;
+    }
+}
 
 /**
  * 尾帧续接分析只看得清构图和人物，不需要原始分辨率。
@@ -4932,9 +4954,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             try {
                                 const cards: Array<{ title: string; sub: string; image: string }> = [];
                                 for (const [index, node] of sources.entries()) {
-                                    const blob = node.metadata?.storageKey
-                                        ? await getMediaBlob(node.metadata.storageKey)
-                                        : await (await fetch(node.metadata?.content || "")).blob();
+                                    const blob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
                                     if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，先取消选中重选一次`);
                                     // 节点名常常就是「图片」，全一样的话牌下面一排全重复，统一退回「画面 N」
                                     const rawTitle = (node.title || "").trim();
@@ -5009,13 +5029,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             .split(/\n+/)
                             .map((line) => line.trim())
                             .filter(Boolean);
-                        const title = (lines[0] || currentProject?.title || "封面").slice(0, 14);
-                        const subtitle = (lines[1] || "").slice(0, 20);
+                        // 封面标题取第一句，而不是硬切 14 个字：切在逗号后面比切在词中间好看。
+                        const rawLine = lines[0] || currentProject?.title || "封面";
+                        const firstClause = rawLine.split(/[。！？；，,.!?;]/)[0].trim() || rawLine;
+                        const title = firstClause.slice(0, 18);
+                        // 没换行时，第二句可以当副标题
+                        const restLine = rawLine.slice(firstClause.length).replace(/^[。！？；，,.!?;\s]+/, "").trim();
+                        const subtitle = (lines[1] || restLine || "").slice(0, 22);
                         const key = `poster-${Date.now()}`;
                         message.open({ key, type: "loading", content: "正在排版封面…", duration: 0 });
                         void (async () => {
                             try {
-                                const blob = image.metadata?.storageKey ? await getMediaBlob(image.metadata.storageKey) : await (await fetch(image.metadata?.content || "")).blob();
+                                const blob = await readStoredBlob(image.metadata?.storageKey, image.metadata?.content);
                                 if (!blob) throw new Error("这张图读不出来，取消选中重选一次");
                                 const response = (await fetch("/guanmo/poster", {
                                     method: "POST",
@@ -5165,9 +5190,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             try {
                                 const cards: Array<{ title: string; body: string; image: string }> = [];
                                 for (const [index, node] of picks.entries()) {
-                                    const blob = node.metadata?.storageKey
-                                        ? await getMediaBlob(node.metadata.storageKey)
-                                        : await (await fetch(node.metadata?.content || "")).blob();
+                                    const blob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
                                     if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，取消选中重选一次`);
                                     const rawTitle = (node.title || "").trim();
                                     const generic = !rawTitle || /^(图片|图像|画布图片|生成图片|image)$/i.test(rawTitle);
