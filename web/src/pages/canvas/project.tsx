@@ -1816,7 +1816,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
 
     /**
-     * 自动打戏（一键全流程）：输入一句主题/场景，自动完成
+     * 智能成片（一键全流程）：输入一句主题/场景，自动完成
      *   ① 生成主角/对手两张三视图（图片节点）
      *   ② 按 6 段分镜建好「生成配置」节点，并把两张三视图连成参考
      *   ③ 逐段串行生成（复用 handleGenerateNode，自动带走参考图保证人物一致）
@@ -1831,7 +1831,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             return;
         }
         setAutoFilmOpen(false);
-        const hide = message.loading("自动打戏：正在生成角色三视图…", 0);
+        const hide = message.loading("智能成片：正在生成角色三视图…", 0);
         try {
             const [heroPrompt, rivalPrompt] = buildTurnaroundPrompts(premise);
             const imgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
@@ -1869,7 +1869,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             await new Promise((resolve) => setTimeout(resolve, 400));
 
             const results: CanvasNodeData[] = [];
-            const hide2 = message.loading(`自动打戏：正在逐段生成 ${configs.length} 段视频（Muse 串行，请耐心等待）…`, 0);
+            const hide2 = message.loading(`智能成片：正在逐段生成 ${configs.length} 段视频（Muse 串行，请耐心等待）…`, 0);
             for (let index = 0; index < configs.length; index += 1) {
                 const cfg = configs[index];
                 const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
@@ -1887,7 +1887,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                     if (found) results.push(found);
                 } catch (error) {
-                    console.warn("自动打戏某段生成失败", error);
+                    console.warn("智能成片某段生成失败", error);
                 }
             }
             hide2();
@@ -1901,10 +1901,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", thumb: "", duration, start: 0, end: duration };
             });
             await exportTimeline(clips, { ratio: "9:16", transition: 0, transitionStyle: "fade", music: null, burnSubtitles: true, subtitleStyle: "outline" });
-            message.success("自动打戏成片完成");
+            message.success("智能成片成片完成");
         } catch (error) {
             hide();
-            message.error(error instanceof Error ? error.message : "自动打戏失败");
+            message.error(error instanceof Error ? error.message : "智能成片失败");
         }
     }, [autoPremise, autoImageModel, autoVideoModel, exportTimeline, message]);
 
@@ -5268,7 +5268,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 <FlowMusicDialog open={flowMusicOpen} onClose={() => setFlowMusicOpen(false)} onImported={importFlowMusicSongs} />
             <Modal
                 open={autoFilmOpen}
-                title="自动打戏（一键全流程）"
+                title="智能成片（一键全流程）"
                 okText="开始生成"
                 cancelText="取消"
                 onOk={() => void autoShortFilm()}

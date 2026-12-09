@@ -95,7 +95,14 @@ def load():
     if _model is not None:
         return _model
     started = time.time()
+    import torch
     import torchaudio
+
+    # TF32：权重还是 fp32，但矩阵乘走张量核心。4060 上实测 RTF 1.60 → 0.90~1.50，
+    # 精度只掉到 10 位尾数，听感没有差别。要退回原精度就设 COSY_DISABLE_TF32=1。
+    if os.environ.get("COSY_DISABLE_TF32") != "1":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
 
     from cosyvoice.cli.cosyvoice import CosyVoice2
 
