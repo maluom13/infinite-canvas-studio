@@ -22,6 +22,26 @@ export const FILM_GENRE_OPTIONS: Array<{ value: FilmGenreChoice; label: string }
     { value: "action", label: "动作武侠（低机位交锋 · 实拍受力）" },
 ];
 
+export const FILM_PREMISE_PRESETS: Array<{ label: string; genre: FilmGenre; premise: string }> = [
+    { label: "雨夜接头", genre: "suspense", premise: "雨夜霓虹老街，白衣女侦探与黑衣线人在巷口秘密交接加密U盘" },
+    { label: "雪夜权谋", genre: "ancient", premise: "雪夜紫禁城偏殿，红衣女谋士与玄袍权臣在烛火棋局前暗战密旨" },
+    { label: "太空险情", genre: "scifi", premise: "近地轨道空间站突发失压警报，女舰长与首席工程师争分夺秒锁闭气闸舱" },
+    { label: "高能反转", genre: "twist", premise: "顶层玻璃会议室竞标现场，被轻视的女设计师当众亮出原稿反杀对手" },
+    { label: "暖光重逢", genre: "drama", premise: "黄昏海边旧咖啡馆，多年未见的两人隔着热气腾腾的拿铁重逢和解" },
+    { label: "竹林对决", genre: "action", premise: "雾雨竹林古道，青衫剑客与黑甲刺客争夺半块玉佩展开凌厉交锋" },
+];
+
+/** 按题材推荐最合适的院线剪辑转场（动作/反转用干脆硬切，悬疑/古风/科幻/治愈用短淡化）。 */
+export function defaultTransitionForGenre(genre: FilmGenre): { transition: number; transitionStyle: "fade" | "dissolve" } {
+    if (genre === "action" || genre === "twist") {
+        return { transition: 0, transitionStyle: "fade" };
+    }
+    if (genre === "drama" || genre === "ancient") {
+        return { transition: 0.25, transitionStyle: "dissolve" };
+    }
+    return { transition: 0.2, transitionStyle: "fade" };
+}
+
 export type DirectorShot = { title: string; prompt: string };
 export type DirectorPlan = {
     title: string;

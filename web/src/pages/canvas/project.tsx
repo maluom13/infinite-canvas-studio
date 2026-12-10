@@ -65,7 +65,7 @@ import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
-import { FILM_GENRE_OPTIONS, assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, type DirectorPlan, type DirectorShot, type FilmGenreChoice } from "@/lib/canvas/auto-short-film";
+import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, type DirectorPlan, type DirectorShot, type FilmGenreChoice } from "@/lib/canvas/auto-short-film";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
 import { PromoFilmDialog, type MediaPickerMode, type MediaPickerResult, type PromoFilmItem } from "@/components/canvas/promo-film-dialog";
@@ -393,6 +393,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoTakes, setAutoTakes] = useState(1);
     const [autoRatio, setAutoRatio] = useState<"9:16" | "16:9" | "1:1">("16:9");
     const [autoGenre, setAutoGenre] = useState<FilmGenreChoice>("auto");
+    const [autoTransition, setAutoTransition] = useState<"auto" | "none" | "fade" | "dissolve">("auto");
+    const [autoHeroNodeId, setAutoHeroNodeId] = useState<string>("");
+    const [autoRivalNodeId, setAutoRivalNodeId] = useState<string>("");
     const [autoMusicNodeId, setAutoMusicNodeId] = useState<string>("");
     const [autoMatchBgm, setAutoMatchBgm] = useState(true);
     const [autoBurnSubtitles, setAutoBurnSubtitles] = useState(true);
@@ -400,10 +403,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
     // 仅在用户需要「原片静音只留环境声 + 本地旁白」时手动开启。
     const [autoAutoVoice, setAutoAutoVoice] = useState(false);
     const [autoDraftOpen, setAutoDraftOpen] = useState(false);
+    const [autoPlanning, setAutoPlanning] = useState(false);
+    const [autoDirectorPlan, setAutoDirectorPlan] = useState<DirectorPlan | null>(null);
     const [autoDraftShots, setAutoDraftShots] = useState<DirectorShot[]>([]);
     const [autoDraftNarration, setAutoDraftNarration] = useState("");
-    // 智能成片弹窗「配乐」下拉：只列当前画布上有内容的音频节点
+    // 智能成片弹窗「配乐 / 角色参考图」下拉
     const autoAudioNodes = useMemo(() => nodes.filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.content), [nodes]);
+    const autoImageNodes = useMemo(() => nodes.filter((node) => node.type === CanvasNodeType.Image && (node.metadata?.content || node.metadata?.storageKey)), [nodes]);
     const [characterName, setCharacterName] = useState("");
     const [characterDescription, setCharacterDescription] = useState("");
     const [editingCharacterId, setEditingCharacterId] = useState<string | null>(null);
@@ -1986,6 +1992,49 @@ const loadedProjectIdRef = useRef<string | null>(null);
      *   ④ 全部出片后按从左到右拼成一条竖屏成片
      * 分镜提示词全程 ZeroBlood（Muse 会拒流血类描述）。
      */
+    const planAutoDirectorShots = useCallback(async () => {
+        const premise = autoPremise.trim();
+        if (!premise) {
+            message.warning("先输入一句电影主题，或点上方灵感标签一键填入");
+            return;
+        }
+        const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+        if (!isAiConfigReady(textConfig, textConfig.model)) {
+            setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre));
+            setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
+            setAutoDraftOpen(true);
+            message.info("未配置文本模型，已按内置电影模板生成分镜，可直接微调");
+            return;
+        }
+        setAutoPlanning(true);
+        try {
+            let raw = "";
+            await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre) }], (delta) => {
+                raw += delta;
+            });
+            const plan = parseDirectorPlan(raw, autoSegments);
+            if (plan && plan.shots.length === autoSegments) {
+                setAutoDirectorPlan(plan);
+                setAutoDraftShots(plan.shots);
+                setAutoDraftNarration(plan.narration || buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
+                setAutoDraftOpen(true);
+                message.success(`AI 导演已规划 ${plan.shots.length} 段专属分镜，可微调后开始生成`);
+            } else {
+                setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre));
+                setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
+                setAutoDraftOpen(true);
+                message.info("导演返回格式不完整，已回退到内置电影分镜模板");
+            }
+        } catch {
+            setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre));
+            setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
+            setAutoDraftOpen(true);
+            message.info("文本模型调用失败，已切换内置电影分镜模板");
+        } finally {
+            setAutoPlanning(false);
+        }
+    }, [autoPremise, autoSegments, autoGenre, effectiveConfig, message]);
+
     const autoShortFilm = useCallback(async () => {
         const premise = autoPremise.trim();
         const gen = generateNodeRef.current;
@@ -1995,7 +2044,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
-        if (!imageModel || !videoModel) {
+        const existingHero = autoHeroNodeId ? nodesRef.current.find((item) => item.id === autoHeroNodeId && item.type === CanvasNodeType.Image) : undefined;
+        const existingRival = autoRivalNodeId ? nodesRef.current.find((item) => item.id === autoRivalNodeId && item.type === CanvasNodeType.Image) : undefined;
+        const needImageModel = !existingHero || !existingRival;
+        if ((needImageModel && !imageModel) || !videoModel) {
             message.warning("请先选择可用的图片模型和视频模型");
             return;
         }
@@ -2005,41 +2057,56 @@ const loadedProjectIdRef = useRef<string | null>(null);
         jobsStore.startJob(jobId, `智能成片 · ${autoSegments} 段`, "正在规划电影分镜与角色设定…", 5);
         const hide = message.loading("智能成片：正在规划电影分镜与角色设定…", 0);
         try {
-            // ① 若已配文本模型，先由 LLM 导演写出有起承转合、景别递进的电影分镜；失败则平滑降级到内置高反差模板
-            let directorPlan: DirectorPlan | null = null;
-            const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
-            if (isAiConfigReady(textConfig, textConfig.model)) {
-                try {
-                    let raw = "";
-                    await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre) }], (delta) => {
-                        raw += delta;
-                    });
-                    directorPlan = parseDirectorPlan(raw, autoSegments);
-                } catch (error) {
-                    console.warn("智能成片：导演分镜规划降级到内置模板", error);
+            // ① 优先复用弹窗内已规划好的导演分镜；否则若已配文本模型，由 LLM 导演规划；失败平滑降级到内置高反差模板
+            let directorPlan: DirectorPlan | null = autoDirectorPlan && autoDirectorPlan.shots.length === autoSegments ? autoDirectorPlan : null;
+            if (!directorPlan) {
+                const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+                if (isAiConfigReady(textConfig, textConfig.model)) {
+                    try {
+                        let raw = "";
+                        await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre) }], (delta) => {
+                            raw += delta;
+                        });
+                        directorPlan = parseDirectorPlan(raw, autoSegments);
+                    } catch (error) {
+                        console.warn("智能成片：导演分镜规划降级到内置模板", error);
+                    }
                 }
             }
 
             const [heroPrompt, rivalPrompt] = directorPlan
                 ? buildTurnaroundPromptsFromPlan(premise, directorPlan)
                 : buildTurnaroundPrompts(premise, autoGenre);
-            jobsStore.updateJob(jobId, { detail: "正在生成主角与对手三视图…", progress: 15 });
             const imgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
             const startX = nodesRef.current.length ? Math.max(...nodesRef.current.map((item) => item.position.x + item.width)) + 160 : 0;
             const startY = nodesRef.current.length ? Math.min(...nodesRef.current.map((item) => item.position.y)) : 0;
-            const heroNode = createCanvasNode(CanvasNodeType.Image, { x: startX, y: startY }, { prompt: heroPrompt, model: imageModel });
-            heroNode.title = "主角·三视图";
-            const rivalNode = createCanvasNode(CanvasNodeType.Image, { x: startX, y: startY + imgSpec.height + 80 }, { prompt: rivalPrompt, model: imageModel });
-            rivalNode.title = "对手·三视图";
-            setNodes((prev) => [...prev, heroNode, rivalNode]);
-            setSelectedNodeIds(new Set([heroNode.id, rivalNode.id]));
-            await new Promise((resolve) => setTimeout(resolve, 200));
-            await gen(heroNode.id, "image", heroPrompt);
-            await gen(rivalNode.id, "image", rivalPrompt);
-            await new Promise((resolve) => setTimeout(resolve, 400));
 
-            const heroDone = nodesRef.current.find((item) => item.id === heroNode.id)?.metadata?.content;
-            const rivalDone = nodesRef.current.find((item) => item.id === rivalNode.id)?.metadata?.content;
+            let heroNode = existingHero;
+            let rivalNode = existingRival;
+            const newCharNodes: CanvasNodeData[] = [];
+            if (!heroNode) {
+                heroNode = createCanvasNode(CanvasNodeType.Image, { x: startX, y: startY }, { prompt: heroPrompt, model: imageModel });
+                heroNode.title = "主角·三视图";
+                newCharNodes.push(heroNode);
+            }
+            if (!rivalNode) {
+                rivalNode = createCanvasNode(CanvasNodeType.Image, { x: startX, y: startY + imgSpec.height + 80 }, { prompt: rivalPrompt, model: imageModel });
+                rivalNode.title = "对手·三视图";
+                newCharNodes.push(rivalNode);
+            }
+            if (newCharNodes.length > 0) {
+                jobsStore.updateJob(jobId, { detail: `正在生成角色三视图（${newCharNodes.length} 张）…`, progress: 15 });
+                setNodes((prev) => [...prev, ...newCharNodes]);
+                setSelectedNodeIds(new Set(newCharNodes.map((n) => n.id)));
+                await new Promise((resolve) => setTimeout(resolve, 200));
+                for (const charNode of newCharNodes) {
+                    await gen(charNode.id, "image", charNode.metadata?.prompt || "");
+                }
+                await new Promise((resolve) => setTimeout(resolve, 400));
+            }
+
+            const heroDone = nodesRef.current.find((item) => item.id === heroNode!.id)?.metadata?.content || nodesRef.current.find((item) => item.id === heroNode!.id)?.metadata?.storageKey;
+            const rivalDone = nodesRef.current.find((item) => item.id === rivalNode!.id)?.metadata?.content || nodesRef.current.find((item) => item.id === rivalNode!.id)?.metadata?.storageKey;
             if (!heroDone && !rivalDone) {
                 hide();
                 const err = "角色三视图均未生成成功，已停止后续分镜生成；请检查图片模型配置后重试";
@@ -2115,16 +2182,30 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     progress: Math.round(25 + (index / configs.length) * 60),
                 });
                 try {
-                    await gen(cfg.id, "video", prompt);
-                    // 每段可能生成多条候选：取该配置节点连出的全部视频子节点，按最长时长挑最好的一条
                     const candidates = () => {
                         const edgeIds = new Set(connectionsRef.current.filter((item) => item.fromNodeId === cfg.id).map((item) => item.toNodeId));
                         return nodesRef.current.filter((node) => edgeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content);
                     };
-                    let list: CanvasNodeData[] = candidates();
-                    for (let wait = 0; !list.length && wait < 30; wait += 1) {
-                        await new Promise((resolve) => setTimeout(resolve, 500));
+                    let list: CanvasNodeData[] = [];
+                    // 单段失败时自动重试 1 次，避免偶发网络波动导致成片缺镜
+                    for (let attempt = 1; attempt <= 2; attempt += 1) {
+                        if (attempt === 2) {
+                            jobsStore.updateJob(jobId, {
+                                detail: `${cfg.title || `镜${index + 1}`} 首次未出片，自动重试中（${index + 1}/${configs.length}）…`,
+                            });
+                            await new Promise((resolve) => setTimeout(resolve, 2000));
+                        }
+                        try {
+                            await gen(cfg.id, "video", prompt);
+                        } catch (attemptErr) {
+                            console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 第 ${attempt} 次尝试失败`, attemptErr);
+                        }
                         list = candidates();
+                        for (let wait = 0; !list.length && wait < 24; wait += 1) {
+                            await new Promise((resolve) => setTimeout(resolve, 500));
+                            list = candidates();
+                        }
+                        if (list.length) break;
                     }
                     if (list.length) {
                         const best = [...list].sort((a, b) => (b.metadata?.durationMs || 0) - (a.metadata?.durationMs || 0))[0];
@@ -2310,16 +2391,23 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                 }
             }
+            const resolvedTrans = autoTransition === "auto"
+                ? defaultTransitionForGenre(genre)
+                : autoTransition === "none"
+                    ? { transition: 0, transitionStyle: "fade" as const }
+                    : { transition: autoTransition === "dissolve" ? 0.25 : 0.2, transitionStyle: autoTransition };
+            const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
             jobsStore.updateJob(jobId, { detail: "正在拼接最终成片…", progress: 94 });
-            await exportTimeline(clips, { ratio: autoRatio, transition: 0.2, transitionStyle: "fade", music, burnSubtitles: autoBurnSubtitles, subtitleStyle: "outline" });
-            jobsStore.finishJob(jobId, `已完成 ${results.length} 段电影成片`);
+            await exportTimeline(clips, { ratio: autoRatio, transition: resolvedTrans.transition, transitionStyle: resolvedTrans.transitionStyle, music, burnSubtitles: autoBurnSubtitles, subtitleStyle: "outline" });
+            const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
+            jobsStore.finishJob(jobId, `已完成 ${results.length} 段电影成片`, finalVideo?.id);
         } catch (error) {
             hide();
             const err = error instanceof Error ? error.message : "智能成片失败";
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoTakes, autoRatio, autoGenre, autoMusicNodeId, autoMatchBgm, autoBurnSubtitles, autoAutoVoice, autoDraftOpen, autoDraftShots, autoDraftNarration, effectiveConfig, exportTimeline, message]);
+    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoTakes, autoRatio, autoGenre, autoTransition, autoHeroNodeId, autoRivalNodeId, autoMusicNodeId, autoMatchBgm, autoBurnSubtitles, autoAutoVoice, autoDraftOpen, autoDirectorPlan, autoDraftShots, autoDraftNarration, effectiveConfig, exportTimeline, message]);
 
 
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
@@ -6415,67 +6503,90 @@ const loadedProjectIdRef = useRef<string | null>(null);
             <Modal
                 open={autoFilmOpen}
                 title="智能成片（一键全流程）"
+                width={580}
                 okText="开始生成"
                 cancelText="取消"
                 onOk={() => void autoShortFilm()}
                 onCancel={() => setAutoFilmOpen(false)}
             >
-                <div className="space-y-2 text-sm">
+                <div className="space-y-2.5 text-sm">
                     <p className="text-xs leading-5 text-stone-500">
-                        输入一句主题/场景，其余全自动：生成主角与对手两张三视图 → 按电影题材拆镜并自动尾帧衔接 → 逐段生成（保留原生电影对白与环境声）→ 拼接成片。可先点下方「预览 / 微调分镜」确认后再开跑。
+                        输入一句主题或点下方灵感一键填入，自动完成角色锁脸、电影分镜、尾帧光影衔接、自动配乐与成片拼接（单段失败自动重试）。
                     </p>
-                    <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-xs text-stone-500">图片模型</span>
-                        <ModelPicker className="flex-1" config={effectiveConfig} value={autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model} onChange={setAutoImageModel} capability="image" onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">图片模型</span>
+                            <ModelPicker className="min-w-0 flex-1" config={effectiveConfig} value={autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model} onChange={setAutoImageModel} capability="image" onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">视频模型</span>
+                            <ModelPicker className="min-w-0 flex-1" config={effectiveConfig} value={autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model} onChange={setAutoVideoModel} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">段数</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                value={autoSegments}
+                                onChange={(next) => {
+                                    setAutoSegments(next);
+                                    setAutoDirectorPlan(null);
+                                    if (autoDraftOpen) {
+                                        setAutoDraftShots(buildSegmentShots(autoPremise, next, autoGenre));
+                                    }
+                                }}
+                                options={[3, 4, 6, 8].map((n) => ({ value: n, label: `${n} 段（约 ${n * 10} 秒）` }))}
+                            />
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">每段候选</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                value={autoTakes}
+                                onChange={setAutoTakes}
+                                options={[1, 2, 3].map((n) => ({ value: n, label: n === 1 ? "1 条" : `${n} 条（自动择优）` }))}
+                            />
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">画面比例</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                value={autoRatio}
+                                onChange={(v) => setAutoRatio(v as "9:16" | "16:9" | "1:1")}
+                                options={[
+                                    { value: "16:9", label: "16:9 横屏（推荐）" },
+                                    { value: "9:16", label: "9:16 竖屏" },
+                                    { value: "1:1", label: "1:1 方形" },
+                                ]}
+                            />
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">转场节奏</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                value={autoTransition}
+                                onChange={(v) => setAutoTransition(v as "auto" | "none" | "fade" | "dissolve")}
+                                options={[
+                                    { value: "auto", label: "按题材自动推荐" },
+                                    { value: "none", label: "院线硬切（无黑屏）" },
+                                    { value: "fade", label: "柔和淡入淡出（0.2s）" },
+                                    { value: "dissolve", label: "平滑叠化（0.25s）" },
+                                ]}
+                            />
+                        </div>
                     </div>
                     <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-xs text-stone-500">视频模型</span>
-                        <ModelPicker className="flex-1" config={effectiveConfig} value={autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model} onChange={setAutoVideoModel} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth />
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-xs text-stone-500">段数</span>
-                        <Select
-                            className="flex-1"
-                            value={autoSegments}
-                            onChange={(next) => {
-                                setAutoSegments(next);
-                                if (autoDraftOpen) {
-                                    setAutoDraftShots(buildSegmentShots(autoPremise, next, autoGenre));
-                                }
-                            }}
-                            options={[3, 4, 6, 8].map((n) => ({ value: n, label: `${n} 段（约 ${n * 10} 秒）` }))}
-                        />
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-xs text-stone-500">每段候选</span>
-                        <Select
-                            className="flex-1"
-                            value={autoTakes}
-                            onChange={setAutoTakes}
-                            options={[1, 2, 3].map((n) => ({ value: n, label: n === 1 ? "1 条" : `${n} 条（自动挑最长的）` }))}
-                        />
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-xs text-stone-500">画面比例</span>
-                        <Select
-                            className="flex-1"
-                            value={autoRatio}
-                            onChange={(v) => setAutoRatio(v as "9:16" | "16:9" | "1:1")}
-                            options={[
-                                { value: "16:9", label: "16:9 横屏（电影宽银幕推荐）" },
-                                { value: "9:16", label: "9:16 竖屏" },
-                                { value: "1:1", label: "1:1 方形" },
-                            ]}
-                        />
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-xs text-stone-500">题材风格</span>
+                        <span className="w-14 shrink-0 text-xs text-stone-500">题材风格</span>
                         <Select
                             className="flex-1"
                             value={autoGenre}
                             onChange={(v) => {
                                 const next = v as FilmGenreChoice;
                                 setAutoGenre(next);
+                                setAutoDirectorPlan(null);
                                 if (autoDraftOpen) {
                                     setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, next));
                                     setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, next)));
@@ -6484,8 +6595,32 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             options={FILM_GENRE_OPTIONS}
                         />
                     </div>
+                    <div className="grid grid-cols-2 gap-2">
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">主角图</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                allowClear
+                                placeholder="自动生成三视图"
+                                value={autoHeroNodeId || undefined}
+                                onChange={(v) => setAutoHeroNodeId(v || "")}
+                                options={autoImageNodes.map((node) => ({ value: node.id, label: node.title || "画布图片" }))}
+                            />
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">对手图</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                allowClear
+                                placeholder="自动生成三视图"
+                                value={autoRivalNodeId || undefined}
+                                onChange={(v) => setAutoRivalNodeId(v || "")}
+                                options={autoImageNodes.map((node) => ({ value: node.id, label: node.title || "画布图片" }))}
+                            />
+                        </div>
+                    </div>
                     <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-xs text-stone-500">配乐</span>
+                        <span className="w-14 shrink-0 text-xs text-stone-500">配乐</span>
                         <Select
                             className="min-w-0 flex-1"
                             allowClear
@@ -6508,26 +6643,56 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <span className="text-xs text-stone-500">成片自动烧字幕</span>
                         <Switch checked={autoBurnSubtitles} onChange={setAutoBurnSubtitles} />
                     </div>
-                    <div className="flex items-center justify-between pt-1">
-                        <span className="text-xs text-stone-500">电影主题 / 剧情一句话</span>
-                        <Button
-                            size="small"
-                            type="link"
-                            onClick={() => {
-                                if (!autoDraftOpen) {
-                                    setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre));
-                                    setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
-                                }
-                                setAutoDraftOpen((value) => !value);
-                            }}
-                        >
-                            {autoDraftOpen ? "收起分镜表" : "预览 / 微调分镜与台词"}
-                        </Button>
+                    <div className="space-y-1.5 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs text-stone-500">电影主题 / 剧情一句话</span>
+                            <div className="flex items-center gap-1">
+                                <Button size="small" type="link" loading={autoPlanning} onClick={() => void planAutoDirectorShots()}>
+                                    AI 导演写分镜
+                                </Button>
+                                <Button
+                                    size="small"
+                                    type="link"
+                                    onClick={() => {
+                                        if (!autoDraftOpen) {
+                                            setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre));
+                                            setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
+                                        }
+                                        setAutoDraftOpen((value) => !value);
+                                    }}
+                                >
+                                    {autoDraftOpen ? "收起分镜表" : "预览 / 微调分镜"}
+                                </Button>
+                            </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                            {FILM_PREMISE_PRESETS.map((preset) => (
+                                <button
+                                    key={preset.label}
+                                    type="button"
+                                    onClick={() => {
+                                        setAutoPremise(preset.premise);
+                                        setAutoGenre(preset.genre);
+                                        setAutoDirectorPlan(null);
+                                        if (autoDraftOpen) {
+                                            setAutoDraftShots(buildSegmentShots(preset.premise, autoSegments, preset.genre));
+                                            setAutoDraftNarration(buildFilmNarration(preset.premise, preset.genre));
+                                        }
+                                    }}
+                                    className="cursor-pointer rounded-md border border-stone-200 px-2 py-0.5 text-[11px] text-stone-600 transition hover:border-blue-500 hover:text-blue-500 dark:border-white/15 dark:text-stone-300"
+                                >
+                                    {preset.label}
+                                </button>
+                            ))}
+                        </div>
                     </div>
                     <Input.TextArea
                         rows={2}
                         value={autoPremise}
-                        onChange={(event) => setAutoPremise(event.target.value)}
+                        onChange={(event) => {
+                            setAutoPremise(event.target.value);
+                            setAutoDirectorPlan(null);
+                        }}
                         placeholder="例如：雨夜霓虹老街，白衣侦探与黑衣线人秘密接头（支持悬疑/古风/科幻/反转/治愈/动作）"
                     />
                     {autoDraftOpen ? (
