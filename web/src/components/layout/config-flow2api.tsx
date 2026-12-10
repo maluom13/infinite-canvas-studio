@@ -12,7 +12,7 @@ import { syncFlow2apiChannel } from "@/services/flow2api-sync";
  * 「打开登录页 → 登录 Google → 回来点导入」，Cookie 由本地服务从浏览器读，不用手抄。
  */
 
-type Account = { id?: number; email?: string; credits?: number; active?: boolean };
+type Account = { id?: number; email?: string; credits?: number; active?: boolean; imageEnabled?: boolean; videoEnabled?: boolean };
 type UsageModel = { model: string; calls: number; last: number; avg: number; total: number; updatedAt: number };
 type Usage = { credits: number | null; models: UsageModel[] };
 
@@ -131,6 +131,21 @@ export function ConfigFlow2api() {
 
     const accounts = status.accounts || [];
     const ready = Boolean(status.running && accounts.length);
+    // 总览：账号数、可用数、额度合计、能出视频的账号数。
+    // 以前只有「已连接/未登录」一个标签，几个号加起来还剩多少点、有没有能出视频的号，全看不出来。
+    const summary = {
+        total: accounts.length,
+        active: accounts.filter((item) => item.active !== false).length,
+        credits: accounts.reduce((sum, item) => sum + (typeof item.credits === "number" ? item.credits : 0), 0),
+        videoCapable: accounts.filter((item) => item.videoEnabled !== false && item.active !== false).length,
+    };
+    // 可用的排前面，其次按剩余额度从多到少。
+    const sortedAccounts = [...accounts].sort((a, b) => {
+        const aReady = a.active !== false;
+        const bReady = b.active !== false;
+        if (aReady !== bReady) return aReady ? -1 : 1;
+        return (b.credits ?? 0) - (a.credits ?? 0);
+    });
 
     return (
         <section className="space-y-4 py-2">
@@ -183,11 +198,46 @@ export function ConfigFlow2api() {
 
             {accounts.length ? (
                 <div className="space-y-2">
-                    {accounts.map((account) => (
-                        <div key={account.id || account.email} className="flex flex-wrap items-center gap-3 rounded-lg border p-2 text-sm">
-                            <span className="min-w-0 flex-1 truncate">{account.email || "未识别邮箱"}</span>
-                            <span className="opacity-65">{typeof account.credits === "number" ? `${account.credits} 额度` : "额度未知"}</span>
-                            {account.active === false ? <Tag color="error">已失效</Tag> : <Tag color="success">可用</Tag>}
+                    <div className="grid grid-cols-2 gap-2 rounded-lg border px-3 py-2 text-xs sm:grid-cols-4">
+                        <div>
+                            <div className="opacity-55">账号</div>
+                            <div className="text-sm font-semibold">
+                                {summary.total} 个
+                                <span className="ml-1 text-[11px] font-normal opacity-55">可用 {summary.active}</span>
+                            </div>
+                        </div>
+                        <div>
+                            <div className="opacity-55">点数合计</div>
+                            <div className="text-sm font-semibold">{summary.credits} 点</div>
+                        </div>
+                        <div>
+                            <div className="opacity-55">能出视频的账号</div>
+                            <div className="text-sm font-semibold">{summary.videoCapable} 个</div>
+                        </div>
+                        <div>
+                            <div className="opacity-55">服务端口</div>
+                            <div className="text-sm font-semibold">{status.port ?? "—"}</div>
+                        </div>
+                    </div>
+                    {sortedAccounts.map((account) => (
+                        <div key={account.id || account.email} className="space-y-1 rounded-lg border p-2 text-sm">
+                            <div className="flex flex-wrap items-center gap-3">
+                                <span className="min-w-0 flex-1 truncate">{account.email || "未识别邮箱"}</span>
+                                <span className="opacity-65">{typeof account.credits === "number" ? `${account.credits} 点` : "点数未知"}</span>
+                                {account.active === false ? <Tag color="error">已失效</Tag> : <Tag color="success">可用</Tag>}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 text-xs">
+                                {account.imageEnabled === false ? (
+                                    <Tag>不能出图</Tag>
+                                ) : (
+                                    <Tag color="blue">可出图</Tag>
+                                )}
+                                {account.videoEnabled === false ? (
+                                    <Tag>不能出视频</Tag>
+                                ) : (
+                                    <Tag color="purple">可出视频</Tag>
+                                )}
+                            </div>
                         </div>
                     ))}
                 </div>

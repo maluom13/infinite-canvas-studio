@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
-import { App, Button, Checkbox, Empty, Input, Modal, Spin, Tag } from "antd";
-import { ExternalLink, LogIn, Music2, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { App, Button, Checkbox, Empty, Input, Modal, Select, Spin, Tag } from "antd";
+import { ExternalLink, LogIn, Music2, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 type FlowClip = { id: string; title: string; audioUrl: string; duration: number; imageUrl: string; createdAt: string };
@@ -18,6 +18,16 @@ function formatDuration(seconds: number) {
     if (!Number.isFinite(seconds) || seconds <= 0) return "";
     const total = Math.round(seconds);
     return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/** 曲目创建时间：能解析就写「12月8日 14:18」，解析不了就原样给出。 */
+function formatClipTime(value: string) {
+    if (!value) return "";
+    const at = Date.parse(value);
+    if (!Number.isFinite(at)) return value;
+    const date = new Date(at);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function base64ToBlob(base64: string, mimeType: string) {
@@ -45,6 +55,56 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
     const [loading, setLoading] = useState(false);
     const [importing, setImporting] = useState(false);
     const [error, setError] = useState("");
+    // 曲库一多就找不到想要的：加搜索、排序、全选，以及逐首试听
+    const [query, setQuery] = useState("");
+    const [orderBy, setOrderBy] = useState<"new" | "old" | "long">("new");
+    const [playingId, setPlayingId] = useState("");
+    const audioRef = useRef<HTMLAudioElement | null>(null);
+
+    useEffect(() => {
+        return () => {
+            audioRef.current?.pause();
+            audioRef.current = null;
+        };
+    }, []);
+
+    /** 试听：同一首再点就停；换一首就切过去。音频走服务端代理，避免 CORS。 */
+    const togglePlay = (clip: FlowClip) => {
+        if (playingId === clip.id) {
+            audioRef.current?.pause();
+            audioRef.current = null;
+            setPlayingId("");
+            return;
+        }
+        audioRef.current?.pause();
+        const audio = new Audio(`/local-flow-music/audio?id=${encodeURIComponent(clip.id)}`);
+        audio.onended = () => setPlayingId("");
+        audio.onerror = () => {
+            setPlayingId("");
+            setError(t("canvas.flowMusic.playFailed"));
+        };
+        audioRef.current = audio;
+        setPlayingId(clip.id);
+        void audio.play().catch(() => {
+            setPlayingId("");
+            setError(t("canvas.flowMusic.playFailed"));
+        });
+    };
+
+    /** 过滤 + 排序：搜索按标题模糊匹配，排序默认最新在前（Flow 那边也是按生成时间倒序）。 */
+    const visibleClips = useMemo(() => {
+        const keyword = query.trim().toLowerCase();
+        const filtered = keyword ? clips.filter((clip) => clip.title.toLowerCase().includes(keyword)) : clips;
+        const time = (value: string) => {
+            const at = Date.parse(value);
+            return Number.isFinite(at) ? at : 0;
+        };
+        return [...filtered].sort((a, b) => {
+            if (orderBy === "long") return b.duration - a.duration;
+            if (orderBy === "old") return time(a.createdAt) - time(b.createdAt);
+            return time(b.createdAt) - time(a.createdAt);
+        });
+    }, [clips, query, orderBy]);
 
     const loadStatus = useCallback(async () => {
         try {
@@ -210,18 +270,79 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
                             <Spin />
                         </div>
                     ) : clips.length ? (
-                        <div className="max-h-[420px] space-y-1.5 overflow-y-auto pr-1">
-                            {clips.map((clip) => (
-                                <label
-                                    key={clip.id}
-                                    className="flex cursor-pointer items-center gap-3 rounded-lg border border-stone-200 px-3 py-2 transition hover:border-stone-400 dark:border-stone-700 dark:hover:border-stone-500"
-                                >
-                                    <Checkbox checked={selected.has(clip.id)} onChange={() => toggle(clip.id)} />
-                                    {clip.imageUrl ? <img src={clip.imageUrl} alt={clip.title} className="size-10 shrink-0 rounded object-cover" loading="lazy" decoding="async" /> : <Music2 className="size-5 shrink-0 text-stone-400" />}
-                                    <span className="line-clamp-1 flex-1 text-xs text-stone-800 dark:text-stone-200">{clip.title}</span>
-                                    {clip.duration ? <Tag className="m-0 shrink-0 text-[10px]">{formatDuration(clip.duration)}</Tag> : null}
-                                </label>
-                            ))}
+                        <div className="space-y-2">
+                            {/* 曲库工具栏：搜索 + 排序 + 全选。曲目一多，没有这些只能从头翻。 */}
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Input
+                                    size="small"
+                                    allowClear
+                                    value={query}
+                                    onChange={(event) => setQuery(event.target.value)}
+                                    placeholder={t("canvas.flowMusic.searchPlaceholder")}
+                                    className="max-w-[220px]"
+                                />
+                                <Select
+                                    size="small"
+                                    value={orderBy}
+                                    style={{ width: 108 }}
+                                    onChange={(value) => setOrderBy(value)}
+                                    options={[
+                                        { value: "new", label: t("canvas.flowMusic.orderNew") },
+                                        { value: "old", label: t("canvas.flowMusic.orderOld") },
+                                        { value: "long", label: t("canvas.flowMusic.orderLong") },
+                                    ]}
+                                />
+                                <span className="text-xs opacity-55">
+                                    {t("canvas.flowMusic.detailCount", { total: clips.length, shown: visibleClips.length })}
+                                </span>
+                                <div className="ml-auto flex items-center gap-2">
+                                    <Button
+                                        size="small"
+                                        type="link"
+                                        onClick={() => setSelected(new Set(visibleClips.map((clip) => clip.id)))}
+                                    >
+                                        {t("canvas.flowMusic.selectAll")}
+                                    </Button>
+                                    <Button size="small" type="link" onClick={() => setSelected(new Set())}>
+                                        {t("canvas.flowMusic.selectNone")}
+                                    </Button>
+                                </div>
+                            </div>
+                            <div className="max-h-[420px] space-y-1.5 overflow-y-auto pr-1">
+                                {visibleClips.length ? (
+                                    visibleClips.map((clip) => (
+                                        <label
+                                            key={clip.id}
+                                            className="flex cursor-pointer items-center gap-3 rounded-lg border border-stone-200 px-3 py-2 transition hover:border-stone-400 dark:border-stone-700 dark:hover:border-stone-500"
+                                        >
+                                            <Checkbox checked={selected.has(clip.id)} onChange={() => toggle(clip.id)} />
+                                            {clip.imageUrl ? <img src={clip.imageUrl} alt={clip.title} className="size-10 shrink-0 rounded object-cover" loading="lazy" decoding="async" /> : <Music2 className="size-5 shrink-0 text-stone-400" />}
+                                            <div className="min-w-0 flex-1">
+                                                <div className="line-clamp-1 text-xs text-stone-800 dark:text-stone-200">{clip.title}</div>
+                                                {clip.createdAt ? (
+                                                    <div className="mt-0.5 text-[10px] text-stone-500 dark:text-stone-400">{formatClipTime(clip.createdAt)}</div>
+                                                ) : null}
+                                            </div>
+                                            {clip.duration ? <Tag className="m-0 shrink-0 text-[10px]">{formatDuration(clip.duration)}</Tag> : null}
+                                            <Button
+                                                size="small"
+                                                type="text"
+                                                className="shrink-0"
+                                                aria-label={playingId === clip.id ? t("canvas.flowMusic.pause") : t("canvas.flowMusic.play")}
+                                                onClick={(event) => {
+                                                    // label 包着 checkbox，点按钮不能顺带勾选
+                                                    event.preventDefault();
+                                                    event.stopPropagation();
+                                                    togglePlay(clip);
+                                                }}
+                                                icon={playingId === clip.id ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+                                            />
+                                        </label>
+                                    ))
+                                ) : (
+                                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("canvas.flowMusic.noMatch")} className="!my-6" />
+                                )}
+                            </div>
                         </div>
                     ) : (
                         <div className="flex flex-col items-center gap-3 py-6">

@@ -212,6 +212,43 @@ export function ConfigDoubao() {
                         <div className="mt-1 break-all opacity-80">{status?.home || "—"}</div>
                     </div>
                 </div>
+
+                {/* 生成统计：以前这里只有一个「登录时间」，跑过多少、失败多少、最近一次什么结果全都看不到 */}
+                {status?.jobs ? (
+                    <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                        <div className="rounded-md border p-2">
+                            <div className="opacity-55">累计生成</div>
+                            <div className="text-sm font-semibold">
+                                {status.jobs.total} 次
+                                <span className="ml-1 text-[11px] font-normal opacity-55">图 {status.jobs.image} · 视 {status.jobs.video}</span>
+                            </div>
+                        </div>
+                        <div className="rounded-md border p-2">
+                            <div className="opacity-55">成功 / 失败</div>
+                            <div className="text-sm font-semibold">
+                                <span className="text-emerald-600 dark:text-emerald-400">{status.jobs.done}</span>
+                                <span className="opacity-40"> / </span>
+                                <span className={status.jobs.failed ? "text-red-500" : "opacity-55"}>{status.jobs.failed}</span>
+                            </div>
+                        </div>
+                        <div className="rounded-md border p-2">
+                            <div className="opacity-55">进行中</div>
+                            <div className="text-sm font-semibold">{status.jobs.running || "无"}</div>
+                        </div>
+                        <div className="rounded-md border p-2">
+                            <div className="opacity-55">最近一次</div>
+                            <div className="text-sm font-semibold">
+                                {status.jobs.lastAt ? new Date(status.jobs.lastAt).toLocaleString() : "还没跑过"}
+                            </div>
+                        </div>
+                        {status.jobs.lastMessage ? (
+                            <div className="col-span-2 rounded-md border px-2 py-1 text-[11px] leading-5 sm:col-span-4">
+                                <span className="opacity-55">最近任务（{status.jobs.lastKind === "video" ? "视频" : "图片"} · {status.jobs.lastStatus}）：</span>
+                                <span className={status.jobs.lastStatus === "failed" ? "text-red-500" : "opacity-80"}>{status.jobs.lastMessage}</span>
+                            </div>
+                        ) : null}
+                    </div>
+                ) : null}
                 <div className="flex flex-wrap gap-2">
                     <Button type="primary" icon={<LogIn className="size-4" />} loading={busy === "login"} disabled={Boolean(busy) || status?.state === "waiting"} onClick={() => void login()}>
                         {loggedIn ? "重新登录豆包" : "登录豆包"}

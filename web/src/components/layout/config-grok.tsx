@@ -240,6 +240,17 @@ export function ConfigGrok() {
                         </span>
                         <span>·</span>
                         <span>视频 {status.entitlement?.video ? "可用" : "需 SuperGrok"}</span>
+                        <span>·</span>
+                        <span>
+                            累计生成 {accounts.reduce((sum, account) => sum + (account.useCount ?? 0), 0)} 次
+                            {(() => {
+                                const fails = accounts.reduce((sum, account) => sum + (account.failCount ?? 0), 0);
+                                const uses = accounts.reduce((sum, account) => sum + (account.useCount ?? 0), 0) + fails;
+                                if (!fails) return null;
+                                const rate = uses ? Math.round((fails / uses) * 1000) / 10 : 0;
+                                return <span className="text-red-500"> · 失败 {fails} 次（{rate}%）</span>;
+                            })()}
+                        </span>
                         <Button
                             className="ml-auto"
                             size="small"
@@ -250,7 +261,15 @@ export function ConfigGrok() {
                             刷新额度
                         </Button>
                     </div>
-                    {accounts.map((account, index) => (
+                    {/* 可用账号排前面，其次按出图额度多的在前——多个号时一眼看出该用哪个 */}
+                    {[...accounts]
+                        .sort((a, b) => {
+                            const aReady = a.status === "active";
+                            const bReady = b.status === "active";
+                            if (aReady !== bReady) return aReady ? -1 : 1;
+                            return (b.imageRemaining ?? 0) - (a.imageRemaining ?? 0);
+                        })
+                        .map((account, index) => (
                         <div key={`${account.masked}-${index}`} className="space-y-2 rounded-lg border p-3 text-sm">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-mono text-[13px]">{account.masked || "账号"}</span>
