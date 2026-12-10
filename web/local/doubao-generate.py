@@ -240,6 +240,27 @@ async def select_skill_or_fallback(page, kind: str) -> bool:
     return False
 
 
+LOGIN_HINTS = ("扫码登录", "手机号登录", "验证码登录", "登录后继续", "请先登录", "立即登录")
+
+
+async def is_logged_out(page) -> bool:
+    """检测豆包是否已掉登录态（URL 带 from_logout 或页面出现登录弹窗）。"""
+    if "from_logout" in (page.url or ""):
+        return True
+    try:
+        modal_text = await page.evaluate(
+            """() => {
+                const dialogs = [...document.querySelectorAll('[role="dialog"], .dbd-modal, [class*="modal"], [class*="login"]')];
+                return dialogs.map((el) => el.innerText || '').join(' ').slice(0, 600);
+            }"""
+        )
+        if any(hint in modal_text for hint in LOGIN_HINTS):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 async def run(args) -> None:
     JOBS.mkdir(parents=True, exist_ok=True)
     MEDIA.mkdir(parents=True, exist_ok=True)
@@ -248,6 +269,10 @@ async def run(args) -> None:
         browser = await p.chromium.connect_over_cdp(CDP)
         context = browser.contexts[0] if browser.contexts else await browser.new_context()
         page = await open_chat(context)
+
+        if await is_logged_out(page):
+            write_job(args.job, status="failed", message="豆包网页登录已失效，请在右上角「设置 → 豆包」里重新登录一次。")
+            return
 
         skill_selected = await select_skill_or_fallback(page, args.kind)
         try:
@@ -293,6 +318,9 @@ async def run(args) -> None:
         confirm_clicked = False
         video_attempts = 0
         while time.time() < deadline:
+            if await is_logged_out(page):
+                write_job(args.job, status="failed", message="豆包要求重新登录，请在右上角「设置 → 豆包」里重新登录后重试。")
+                return
             data = await collect_media(page)
             text = data["text"]
             if CAPTCHA_HINT in text:

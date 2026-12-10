@@ -71,13 +71,13 @@ async function cdpAlive() {
     }
 }
 
-/** 豆包浏览器默认后台无头常驻（不弹窗、不抢焦点）；仅在登录或设置 DOUBAO_SHOW_BROWSER=1 时显示窗口。 */
+/** 豆包浏览器默认后台最小化常驻（不弹窗、不抢焦点，且保留真实 Chrome 指纹与 Cookie，避免 headless 被豆包踢出登录）。 */
 async function ensureBrowser(home: string) {
     if (await cdpAlive()) return;
     await mkdir(home, { recursive: true });
     const showWindow = process.env.DOUBAO_SHOW_BROWSER === "1";
     const args = [
-        ...(showWindow ? [] : ["--headless=new"]),
+        ...(showWindow ? [] : ["--start-minimized", "--window-position=-32000,-32000"]),
         `--user-data-dir=${path.join(home, "profile")}`,
         `--remote-debugging-port=${cdpPort}`,
         "--remote-allow-origins=*",
