@@ -18,7 +18,6 @@ const latestVersionUrls = () => {
     return [
         `https://raw.githubusercontent.com/${REPO}/main/VERSION?t=${bust}`,
         `https://gh-proxy.com/https://raw.githubusercontent.com/${REPO}/main/VERSION?t=${bust}`,
-        `https://ghproxy.net/https://raw.githubusercontent.com/${REPO}/main/VERSION?t=${bust}`,
         `https://cdn.jsdelivr.net/gh/${REPO}@main/VERSION`,
     ];
 };

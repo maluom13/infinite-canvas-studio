@@ -38,31 +38,44 @@ export function AgentAvatar({ size = 24, status = "offline", onClick, showRing =
 
     // 干活时轻轻呼吸一下：这是"小机器人"最便宜的生命感
     const pulse = status === "busy" || status === "connecting";
-    const bubble = (
-            <button
-                type="button"
-                onClick={onClick}
-                className="relative grid shrink-0 place-items-center rounded-full transition hover:scale-105"
-                style={{ width: size, height: size }}
-                aria-label="智能体"
+    const inner = (
+        <>
+            <span
+                className="absolute inset-0 rounded-full p-[1.5px]"
+                style={{ background: showRing ? "linear-gradient(135deg,#60a5fa,#3b82f6 50%,#6366f1)" : "transparent" }}
             >
-                <span
-                    className="absolute inset-0 rounded-full p-[1.5px]"
-                    style={{ background: showRing ? "linear-gradient(135deg,#60a5fa,#3b82f6 50%,#6366f1)" : "transparent" }}
-                >
-                    <span className="grid size-full place-items-center overflow-hidden rounded-full bg-white dark:bg-stone-900">
-                        {!failed ? (
-                            <img src={url || DEFAULT_AVATAR} alt="" className="size-full scale-110 object-cover" onError={() => setFailed(true)} />
-                        ) : (
-                            <Bot style={{ width: "62%", height: "62%", color: "#3b82f6" }} />
-                        )}
-                    </span>
+                <span className="grid size-full place-items-center overflow-hidden rounded-full bg-white dark:bg-stone-900">
+                    {!failed ? (
+                        <img src={url || DEFAULT_AVATAR} alt="" className="size-full scale-110 object-cover" onError={() => setFailed(true)} />
+                    ) : (
+                        <Bot style={{ width: "62%", height: "62%", color: "#3b82f6" }} />
+                    )}
                 </span>
-                <span
-                    className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-white dark:ring-stone-900"
-                    style={{ background: STATUS_COLOR[status], animation: pulse ? "agent-avatar-pulse 1.4s ease-in-out infinite" : undefined }}
-                />
-            </button>
+            </span>
+            <span
+                className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-white dark:ring-stone-900"
+                style={{ background: STATUS_COLOR[status], animation: pulse ? "agent-avatar-pulse 1.4s ease-in-out infinite" : undefined }}
+            />
+        </>
+    );
+    const bubble = onClick ? (
+        <button
+            type="button"
+            onClick={onClick}
+            className="relative grid shrink-0 place-items-center rounded-full transition hover:scale-105"
+            style={{ width: size, height: size }}
+            aria-label="智能体"
+        >
+            {inner}
+        </button>
+    ) : (
+        <span
+            className="relative grid shrink-0 place-items-center rounded-full"
+            style={{ width: size, height: size }}
+            aria-hidden="true"
+        >
+            {inner}
+        </span>
     );
     return withTooltip ? <Tooltip title="智能体">{bubble}</Tooltip> : bubble;
 }

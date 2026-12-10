@@ -3195,9 +3195,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setContextMenu(null);
             const node = nodesRef.current.find((item) => item.id === nodeId);
             const video = Array.from(containerRef.current!.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]")).find((item) => item.dataset.canvasVideo === nodeId);
-            if (node?.type !== CanvasNodeType.Video || !node.metadata?.content || !video) return message.error(t("canvas.videoFrames.failed"));
+            if (node?.type !== CanvasNodeType.Video || (!node.metadata?.content && !node.metadata?.storageKey) || !video) return message.error(t("canvas.videoFrames.failed"));
+            let tempUrl = "";
             try {
-                const image = await uploadImage(await captureVideoFrame(node.metadata.content, position, video.currentTime));
+                const stored = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
+                if (stored) tempUrl = URL.createObjectURL(stored);
+                const playable = tempUrl || node.metadata?.content || "";
+                const image = await uploadImage(await captureVideoFrame(playable, position, video.currentTime));
                 const size = fitNodeSize(image.width, image.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const id = nanoid();
                 const x = node.position.x + node.width + 96;
@@ -3219,6 +3223,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 message.success(t("canvas.videoFrames.captured"));
             } catch {
                 message.error(t("canvas.videoFrames.failed"));
+            } finally {
+                if (tempUrl) URL.revokeObjectURL(tempUrl);
             }
         },
         [message, t],
@@ -3446,63 +3452,75 @@ const loadedProjectIdRef = useRef<string | null>(null);
     );
 
     const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
-        if (!node.metadata?.content) return;
-        const cropped = await cropDataUrl(node.metadata.content, crop);
-        const image = await uploadImage(cropped);
-        const width = Math.min(node.width, Math.max(220, image.width));
-        const childId = nanoid();
-        const child: CanvasNodeData = {
-            id: childId,
-            type: CanvasNodeType.Image,
-            title: "Cropped Image",
-            position: { x: node.position.x + node.width + 96, y: node.position.y },
-            width,
-            height: width * (image.height / image.width),
-            metadata: {
-                ...imageMetadata(image),
-                prompt: node.metadata?.prompt,
-            },
-        };
-        setNodes((prev) => [...prev, child]);
-        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
-        setSelectedNodeIds(new Set([childId]));
-        setDialogNodeId(childId);
-        setCropNodeId(null);
-    }, []);
-
-    const splitImageNode = useCallback(
-        async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
-            if (!node.metadata?.content) return;
-            setSplitNodeId(null);
-            const pieces = await splitDataUrl(node.metadata.content, params);
-            const gap = 16;
-            const uploaded = await Promise.all(pieces.map(async (piece) => ({ piece, image: await uploadImage(piece.dataUrl) })));
-            // 按每块的真实像素比例换算尺寸：自定义分割线不是等分时，等分计算会让子节点重叠或留缝。
-            const columnWidths = Array.from({ length: params.columns }, (_, column) => uploaded.find((item) => item.piece.column === column)?.image.width || 1);
-            const rowHeights = Array.from({ length: params.rows }, (_, row) => uploaded.find((item) => item.piece.row === row)?.image.height || 1);
-            const scale = node.width / Math.max(1, columnWidths.reduce((sum, width) => sum + width, 0));
-            const columnOffsets = columnWidths.map((_, column) => columnWidths.slice(0, column).reduce((sum, width) => sum + width, 0) * scale + column * gap);
-            const rowOffsets = rowHeights.map((_, row) => rowHeights.slice(0, row).reduce((sum, height) => sum + height, 0) * scale + row * gap);
-            const startX = node.position.x + node.width + 96;
-            const startY = node.position.y;
-            const childNodes = uploaded.map(({ piece, image }) => ({
-                id: nanoid(),
+        if (!node.metadata?.content && !node.metadata?.storageKey) return;
+        try {
+            const src = (await resolveImageUrl(node.metadata?.storageKey, node.metadata?.content || "")) || node.metadata?.content || "";
+            if (!src) throw new Error("图片读取失败");
+            const cropped = await cropDataUrl(src, crop);
+            const image = await uploadImage(cropped);
+            const width = Math.min(node.width, Math.max(220, image.width));
+            const childId = nanoid();
+            const child: CanvasNodeData = {
+                id: childId,
                 type: CanvasNodeType.Image,
-                title: t("canvas.projectPage.splitTitle", { name: node.title || t("assets.kinds.image"), row: piece.row + 1, column: piece.column + 1 }),
-                position: { x: startX + columnOffsets[piece.column], y: startY + rowOffsets[piece.row] },
-                width: columnWidths[piece.column] * scale,
-                height: rowHeights[piece.row] * scale,
+                title: "Cropped Image",
+                position: { x: node.position.x + node.width + 96, y: node.position.y },
+                width,
+                height: width * (image.height / image.width),
                 metadata: {
                     ...imageMetadata(image),
                     prompt: node.metadata?.prompt,
                 },
-            }) satisfies CanvasNodeData);
-            setNodes((prev) => [...prev, ...childNodes]);
-            setConnections((prev) => [...prev, ...childNodes.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }))]);
-            setSelectedNodeIds(new Set(childNodes.map((child) => child.id)));
-            setSelectedConnectionId(null);
-            setDialogNodeId(null);
-            message.success(t("canvas.projectPage.splitSuccess", { count: childNodes.length }));
+            };
+            setNodes((prev) => [...prev, child]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+            setSelectedNodeIds(new Set([childId]));
+            setDialogNodeId(childId);
+            setCropNodeId(null);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "裁剪图片失败");
+        }
+    }, [message]);
+
+    const splitImageNode = useCallback(
+        async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
+            if (!node.metadata?.content && !node.metadata?.storageKey) return;
+            setSplitNodeId(null);
+            try {
+                const src = (await resolveImageUrl(node.metadata?.storageKey, node.metadata?.content || "")) || node.metadata?.content || "";
+                if (!src) throw new Error("图片读取失败");
+                const pieces = await splitDataUrl(src, params);
+                const gap = 16;
+                const uploaded = await Promise.all(pieces.map(async (piece) => ({ piece, image: await uploadImage(piece.dataUrl) })));
+                // 按每块的真实像素比例换算尺寸：自定义分割线不是等分时，等分计算会让子节点重叠或留缝。
+                const columnWidths = Array.from({ length: params.columns }, (_, column) => uploaded.find((item) => item.piece.column === column)?.image.width || 1);
+                const rowHeights = Array.from({ length: params.rows }, (_, row) => uploaded.find((item) => item.piece.row === row)?.image.height || 1);
+                const scale = node.width / Math.max(1, columnWidths.reduce((sum, width) => sum + width, 0));
+                const columnOffsets = columnWidths.map((_, column) => columnWidths.slice(0, column).reduce((sum, width) => sum + width, 0) * scale + column * gap);
+                const rowOffsets = rowHeights.map((_, row) => rowHeights.slice(0, row).reduce((sum, height) => sum + height, 0) * scale + row * gap);
+                const startX = node.position.x + node.width + 96;
+                const startY = node.position.y;
+                const childNodes = uploaded.map(({ piece, image }) => ({
+                    id: nanoid(),
+                    type: CanvasNodeType.Image,
+                    title: t("canvas.projectPage.splitTitle", { name: node.title || t("assets.kinds.image"), row: piece.row + 1, column: piece.column + 1 }),
+                    position: { x: startX + columnOffsets[piece.column], y: startY + rowOffsets[piece.row] },
+                    width: columnWidths[piece.column] * scale,
+                    height: rowHeights[piece.row] * scale,
+                    metadata: {
+                        ...imageMetadata(image),
+                        prompt: node.metadata?.prompt,
+                    },
+                }) satisfies CanvasNodeData);
+                setNodes((prev) => [...prev, ...childNodes]);
+                setConnections((prev) => [...prev, ...childNodes.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }))]);
+                setSelectedNodeIds(new Set(childNodes.map((child) => child.id)));
+                setSelectedConnectionId(null);
+                setDialogNodeId(null);
+                message.success(t("canvas.projectPage.splitSuccess", { count: childNodes.length }));
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "切分图片失败");
+            }
         },
         [message, t],
     );
@@ -3578,29 +3596,35 @@ const loadedProjectIdRef = useRef<string | null>(null);
     );
 
     const upscaleImageNode = useCallback(async (node: CanvasNodeData, params: CanvasImageUpscaleParams) => {
-        if (!node.metadata?.content) return;
+        if (!node.metadata?.content && !node.metadata?.storageKey) return;
         setUpscaleNodeId(null);
-        const upscaled = await upscaleDataUrl(node.metadata.content, params);
-        const image = await uploadImage(upscaled);
-        const size = fitNodeSize(image.width, image.height);
-        const childId = nanoid();
-        const child: CanvasNodeData = {
-            id: childId,
-            type: CanvasNodeType.Image,
-            title: "Upscaled Image",
-            position: { x: node.position.x + node.width + 96, y: node.position.y },
-            width: size.width,
-            height: size.height,
-            metadata: {
-                ...imageMetadata(image),
-                prompt: node.metadata?.prompt,
-            },
-        };
-        setNodes((prev) => [...prev, child]);
-        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
-        setSelectedNodeIds(new Set([childId]));
-        setDialogNodeId(childId);
-    }, []);
+        try {
+            const src = (await resolveImageUrl(node.metadata?.storageKey, node.metadata?.content || "")) || node.metadata?.content || "";
+            if (!src) throw new Error("图片读取失败");
+            const upscaled = await upscaleDataUrl(src, params);
+            const image = await uploadImage(upscaled);
+            const size = fitNodeSize(image.width, image.height);
+            const childId = nanoid();
+            const child: CanvasNodeData = {
+                id: childId,
+                type: CanvasNodeType.Image,
+                title: "Upscaled Image",
+                position: { x: node.position.x + node.width + 96, y: node.position.y },
+                width: size.width,
+                height: size.height,
+                metadata: {
+                    ...imageMetadata(image),
+                    prompt: node.metadata?.prompt,
+                },
+            };
+            setNodes((prev) => [...prev, child]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+            setSelectedNodeIds(new Set([childId]));
+            setDialogNodeId(childId);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "图片放大失败");
+        }
+    }, [message]);
 
     const generateAngleNode = useCallback(
         async (node: CanvasNodeData, params: CanvasImageAngleParams) => {
