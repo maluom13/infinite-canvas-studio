@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## v0.22.82 - 2026-12-10
+
++ [修复] **新机器安装报 lightningcss.win32-x64-msvc.node 缺失**：
++      ① 重新生成包含完整 Windows 原生包（`lightningcss-win32-x64-msvc`、`@tailwindcss/oxide-win32-x64-msvc`、`@rollup/rollup-win32-x64-msvc`、`@esbuild/win32-x64`）的 `web/package-lock.json`；
++      ② 新增 `web/.npmrc`（`legacy-peer-deps=true`），避免 `antd@6` 与 `@ant-design/pro-components` 的 peer 依赖冲突阻断安装；
++      ③ `install.ps1` 与 `Start-InfiniteCanvas.ps1` 启动前增加原生样式模块自检，缺失时自动补装，已安装旧包的机器重启即可自愈。
++ [新增] **五大出片与配音入口全面支持弹窗选素材**：
++      「15 秒片」「封面」「图文」「字幕片」「配全本」不再强制先在画布框选节点；点击后直接打开弹窗，支持从电脑本地多选/拖入图片、音频或文稿，也支持在弹窗内点选当前画布素材、混选调序与编辑标题。
+
 ## v0.22.81 - 2026-12-10
 
 + [修复] **免费配乐库关窗自动停播**：弹窗配置 `destroyOnHidden`，试听中直接关闭弹窗不再在后台继续播放音频。

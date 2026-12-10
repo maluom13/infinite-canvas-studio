@@ -257,9 +257,44 @@ if (-not $SkipDeps) {
     Push-Location (Join-Path $Destination 'web')
     try {
         Write-Host '    web ...' -ForegroundColor DarkGray
-        & $npm install --no-audit --no-fund 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { Add-Result 'pass' '前端依赖' '' }
-        else { Add-Result 'fail' '前端依赖' "npm install 返回 $LASTEXITCODE，可在 $Destination\web 手动执行 npm install 查看详细报错" }
+        & $npm install --legacy-peer-deps --no-audit --no-fund 2>&1 | Out-Null
+        $webInstallCode = $LASTEXITCODE
+        # Windows 上 npm 有时会漏装 optionalDependencies 原生包（如 lightningcss-win32-x64-msvc），
+        # 导致打开页面报 Cannot find module '../lightningcss.win32-x64-msvc.node'。这里装完立刻自检并补齐。
+        if ($webInstallCode -eq 0) {
+            $nativeOk = $false
+            try {
+                & $node -e "require('lightningcss'); require('@tailwindcss/oxide')" 2>$null
+                if ($LASTEXITCODE -eq 0) { $nativeOk = $true }
+            } catch { }
+            if (-not $nativeOk) {
+                Write-Host '    正在补装 Windows 原生 CSS 依赖（lightningcss / tailwind oxide）...' -ForegroundColor DarkGray
+                $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+                $pkgs = @()
+                foreach ($pair in @(
+                    @('lightningcss', "lightningcss-win32-$arch-msvc"),
+                    @('@tailwindcss/oxide', "@tailwindcss/oxide-win32-$arch-msvc")
+                )) {
+                    $pkgJson = Join-Path $Destination "web\node_modules\$($pair[0])\package.json"
+                    if (Test-Path -LiteralPath $pkgJson) {
+                        try {
+                            $ver = (Get-Content -LiteralPath $pkgJson -Raw | ConvertFrom-Json).version
+                            if ($ver) { $pkgs += "$($pair[1])@$ver" }
+                        } catch { $pkgs += $pair[1] }
+                    }
+                }
+                if ($pkgs.Count -gt 0) {
+                    & $npm install --no-save --legacy-peer-deps --no-audit --no-fund @pkgs 2>&1 | Out-Null
+                }
+                try {
+                    & $node -e "require('lightningcss'); require('@tailwindcss/oxide')" 2>$null
+                    if ($LASTEXITCODE -eq 0) { $nativeOk = $true }
+                } catch { }
+            }
+            if ($nativeOk) { Add-Result 'pass' '前端依赖' '' }
+            else { Add-Result 'fail' '前端依赖' "缺少 Windows 原生模块（lightningcss-win32-x64-msvc）。可在 $Destination\web 执行 npm install --no-save --legacy-peer-deps lightningcss-win32-x64-msvc @tailwindcss/oxide-win32-x64-msvc" }
+        }
+        else { Add-Result 'fail' '前端依赖' "npm install 返回 $webInstallCode，可在 $Destination\web 手动执行 npm install --legacy-peer-deps 查看详细报错" }
     } finally { Pop-Location }
 
     Push-Location (Join-Path $Destination 'canvas-agent')

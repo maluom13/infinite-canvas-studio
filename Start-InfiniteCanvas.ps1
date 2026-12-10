@@ -280,7 +280,45 @@ if (-not (Test-Endpoint "http://127.0.0.1:$agentPort/health")) {
     $agent.Id | Set-Content (Join-Path $state 'agent.pid')
 }
 if (-not (Test-Endpoint "http://127.0.0.1:$webPort")) {
-    $web = Start-Process -FilePath $node -ArgumentList @("`"$root\web\node_modules\vite\bin\vite.js`"", '--host', '127.0.0.1', '--port', "$webPort", '--strictPort') -WorkingDirectory (Join-Path $root 'web') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $state 'logs\web.log') -RedirectStandardError (Join-Path $state 'logs\web-error.log') -PassThru
+    # 兜底自检：部分新装机器因 npm 漏装 optionalDependencies 原生包，Vite 会报
+    # Cannot find module '../lightningcss.win32-x64-msvc.node'。启动前检查一次，缺失则自动补装。
+    $webDir = Join-Path $root 'web'
+    $nativeOk = $false
+    Push-Location $webDir
+    try {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & $node -e "require('lightningcss'); require('@tailwindcss/oxide')" 2>$null
+            if ($LASTEXITCODE -eq 0) { $nativeOk = $true }
+        } finally { $ErrorActionPreference = $prevEap }
+        if (-not $nativeOk) {
+            Write-Host '   检测到前端原生样式依赖缺失，正在自动补装（约 15 秒）...' -ForegroundColor Yellow
+            $npmCmd = Join-Path (Split-Path $node -Parent) 'npm.cmd'
+            if (-not (Test-Path -LiteralPath $npmCmd)) { $npmCmd = 'npm.cmd' }
+            $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+            $pkgs = @()
+            foreach ($pair in @(
+                @('lightningcss', "lightningcss-win32-$arch-msvc"),
+                @('@tailwindcss/oxide', "@tailwindcss/oxide-win32-$arch-msvc")
+            )) {
+                $pkgJson = Join-Path $webDir "node_modules\$($pair[0])\package.json"
+                if (Test-Path -LiteralPath $pkgJson) {
+                    try {
+                        $ver = (Get-Content -LiteralPath $pkgJson -Raw | ConvertFrom-Json).version
+                        if ($ver) { $pkgs += "$($pair[1])@$ver" }
+                    } catch { $pkgs += $pair[1] }
+                }
+            }
+            if ($pkgs.Count -gt 0) {
+                $prevEap2 = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try { & $npmCmd install --no-save --legacy-peer-deps --no-audit --no-fund @pkgs *> $null } finally { $ErrorActionPreference = $prevEap2 }
+            }
+        }
+    } finally { Pop-Location }
+
+    $web = Start-Process -FilePath $node -ArgumentList @("`"$root\web\node_modules\vite\bin\vite.js`"", '--host', '127.0.0.1', '--port', "$webPort", '--strictPort') -WorkingDirectory $webDir -WindowStyle Hidden -RedirectStandardOutput (Join-Path $state 'logs\web.log') -RedirectStandardError (Join-Path $state 'logs\web-error.log') -PassThru
     $web.Id | Set-Content (Join-Path $state 'web.pid')
 }
 # 随包带的 Muse2API：装了就在后台一起拉起来，客户不用记着单独启动

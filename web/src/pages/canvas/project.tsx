@@ -68,6 +68,8 @@ import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
 import { FILM_GENRE_OPTIONS, assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, type DirectorPlan, type DirectorShot, type FilmGenreChoice } from "@/lib/canvas/auto-short-film";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
+import { PromoFilmDialog, type MediaPickerMode, type MediaPickerResult, type PromoFilmItem } from "@/components/canvas/promo-film-dialog";
+import { CaptionFilmDialog, VoiceScriptDialog, type CaptionConfirmPayload, type VoiceScriptConfirmPayload } from "@/components/canvas/script-media-dialogs";
 import { useCanvasJobsStore } from "@/stores/canvas/use-canvas-jobs-store";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
@@ -380,6 +382,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [charactersOpen, setCharactersOpen] = useState(false);
     const [flowMusicOpen, setFlowMusicOpen] = useState(false);
     const [freeBgmOpen, setFreeBgmOpen] = useState(false);
+    const [mediaPickerMode, setMediaPickerMode] = useState<MediaPickerMode | null>(null);
+    const [voiceScriptOpen, setVoiceScriptOpen] = useState(false);
+    const [captionDialogOpen, setCaptionDialogOpen] = useState(false);
     const [autoFilmOpen, setAutoFilmOpen] = useState(false);
     const [autoPremise, setAutoPremise] = useState("");
     const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
@@ -4766,18 +4771,68 @@ const loadedProjectIdRef = useRef<string | null>(null);
     }
     const retainedPreview = retainedPreviewRef.current;
 
+    const canvasTextNodes = useMemo(
+        () =>
+            nodes
+                .filter((node) => node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim())
+                .sort((a, b) => (Math.abs(a.position.y - b.position.y) > 40 ? a.position.y - b.position.y : a.position.x - b.position.x)),
+        [nodes],
+    );
+
+    const canvasAudioNodes = useMemo(
+        () =>
+            nodes
+                .filter((node) => node.type === CanvasNodeType.Audio && (node.metadata?.content || node.metadata?.storageKey))
+                .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y),
+        [nodes],
+    );
+
+    const selectedCanvasTextIds = useMemo(
+        () => canvasTextNodes.filter((node) => selectedNodeIds.has(node.id)).map((node) => node.id),
+        [canvasTextNodes, selectedNodeIds],
+    );
+
+    const posterInitialMeta = useMemo(() => {
+        const textNode = canvasTextNodes.find((node) => selectedNodeIds.has(node.id));
+        const lines = (textNode?.metadata?.content || "")
+            .split(/\n+/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+        const rawLine = lines[0] || currentProject?.title || "封面";
+        const firstClause = rawLine.split(/[。！？；，,.!?;]/)[0].trim() || rawLine;
+        const restLine = rawLine.slice(firstClause.length).replace(/^[。！？；，,.!?;\s]+/, "").trim();
+        return {
+            title: firstClause.slice(0, 18),
+            subtitle: (lines[1] || restLine || "").slice(0, 22),
+            lines,
+        };
+    }, [canvasTextNodes, selectedNodeIds, currentProject?.title]);
+
+    const captionInitialIds = useMemo(() => {
+        const selectedTexts = canvasTextNodes.filter((node) => selectedNodeIds.has(node.id));
+        const timelinePick = selectedTexts.find((node) => parseTimelineSheet(node.metadata?.content || "").length > 0);
+        const audioNode = canvasAudioNodes.find((node) => selectedNodeIds.has(node.id));
+        return {
+            audioId: audioNode?.id,
+            textId: (timelinePick || selectedTexts[0])?.id,
+        };
+    }, [canvasTextNodes, canvasAudioNodes, selectedNodeIds]);
+
     const runVoiceScript = () => {
-        // 「配全本」：选中的几段文字按画布上从上到下、从左到右的顺序连成一篇，
-        // 按「角色：台词」拆句、每个角色自动分一个音色，合成一条完整音轨。
-        const picked = nodes
-            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim())
-            .sort((a, b) => (Math.abs(a.position.y - b.position.y) > 40 ? a.position.y - b.position.y : a.position.x - b.position.x));
-        if (!picked.length) {
-            message.warning("先选中一段或几段文字。写成「角色：台词」每行一句，会给每个角色分不同的声音。");
+        setVoiceScriptOpen(true);
+    };
+
+    const executeVoiceScript = ({ script, sourceNodeIds }: VoiceScriptConfirmPayload) => {
+        if (!script.trim()) {
+            message.warning("请先输入或导入剧本内容。");
             return;
         }
-        const script = picked.map((node) => (node.metadata?.content || "").trim()).join("\n");
+        setVoiceScriptOpen(false);
+        const picked = nodes.filter((node) => sourceNodeIds.includes(node.id));
         const key = `voice-script-${Date.now()}`;
+        const jobId = `voice-script-job-${Date.now()}`;
+        const jobsStore = useCanvasJobsStore.getState();
+        jobsStore.startJob(jobId, "配全本 · 多角色配音", "正在逐句合成音轨…");
         message.open({ key, type: "loading", content: "正在配全本，一句一句合成…", duration: 0 });
         void (async () => {
             try {
@@ -4800,8 +4855,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const blob = await (await fetch(result.audio)).blob();
                 const audio = await uploadMediaFile(blob, "audio");
                 const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
-                const right = Math.max(...picked.map((node) => node.position.x + node.width)) + 96;
-                const top = Math.min(...picked.map((node) => node.position.y));
+                const center = getCanvasCenter();
+                const right = picked.length > 0 ? Math.max(...picked.map((node) => node.position.x + node.width)) + 96 : center.x - spec.width / 2;
+                const top = picked.length > 0 ? Math.min(...picked.map((node) => node.position.y)) : center.y - spec.height / 2;
                 const audioId = nanoid();
                 const sheetId = nanoid();
                 const sheet = (result.segments || [])
@@ -4832,35 +4888,59 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ]);
                 setSelectedNodeIds(new Set([audioId]));
                 setSelectedConnectionId(null);
-                message.success({
-                    key,
-                    content: `配好了：${result.segments?.length || 0} 句 / ${Math.round(result.duration || 0)} 秒（${engine === "cosy" ? "本地真人音色" : "Edge 音色"}）`,
-                    duration: 5,
-                });
+                const doneMsg = `配好了：${result.segments?.length || 0} 句 / ${Math.round(result.duration || 0)} 秒（${engine === "cosy" ? "本地真人音色" : "Edge 音色"}）`;
+                jobsStore.finishJob(jobId, doneMsg, audioId);
+                message.success({ key, content: doneMsg, duration: 5 });
             } catch (error) {
-                message.error({ key, content: error instanceof Error ? error.message : "配全本失败", duration: 8 });
+                const errMsg = error instanceof Error ? error.message : "配全本失败";
+                jobsStore.failJob(jobId, errMsg);
+                message.error({ key, content: errMsg, duration: 8 });
             }
         })();
     };
 
+    const promoCanvasImages = useMemo(
+        () =>
+            nodes
+                .filter((node) => node.type === CanvasNodeType.Image && (node.metadata?.content || node.metadata?.storageKey))
+                .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y),
+        [nodes],
+    );
+
+    const promoInitialSelectedIds = useMemo(
+        () => promoCanvasImages.filter((node) => selectedNodeIds.has(node.id)).map((node) => node.id),
+        [promoCanvasImages, selectedNodeIds],
+    );
+
     const runPromoFilm = () => {
-        const picked = nodes
-            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content)
-            .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
-        if (picked.length < 6) {
+        setMediaPickerMode("promo");
+    };
+
+    const runPoster = () => {
+        setMediaPickerMode("poster");
+    };
+
+    const executePromoFilm = (pickedItems: PromoFilmItem[]) => {
+        if (pickedItems.length < 6) {
             message.warning("至少选 6 张图：牌流正好六拍，最多取前 12 张。");
             return;
         }
-        const sources = picked.slice(0, 12);
+        setMediaPickerMode(null);
+        const sources = pickedItems.slice(0, 12);
         const key = `guanmo-${Date.now()}`;
+        const jobId = `promo-${Date.now()}`;
+        const jobsStore = useCanvasJobsStore.getState();
+        jobsStore.startJob(jobId, `15 秒片 · ${sources.length} 张图`, "正在把画面送去渲染…");
         message.open({ key, type: "loading", content: "正在把画面送去渲染…", duration: 0 });
         void (async () => {
             try {
                 const cards: Array<{ title: string; sub: string; image: string }> = [];
-                for (const [index, node] of sources.entries()) {
-                    const blob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
-                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，先取消选中重选一次`);
-                    const rawTitle = (node.title || "").trim();
+                for (const [index, item] of sources.entries()) {
+                    const blob = item.source === "file"
+                        ? item.file || null
+                        : await readStoredBlob(item.storageKey, item.contentUrl);
+                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，请重新选择`);
+                    const rawTitle = (item.title || "").trim();
                     const generic = !rawTitle || /^(图片|图像|画布图片|生成图片|image)$/i.test(rawTitle);
                     cards.push({
                         title: generic ? `画面 ${index + 1}` : rawTitle.slice(0, 6),
@@ -4891,7 +4971,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     total = status.total || 0;
                     if (state === "error") throw new Error(status.error || "渲染失败");
                     const left = total ? Math.max(1, Math.ceil(((total - frames) * 0.4) / 60)) : 6;
-                    message.open({ key, type: "loading", content: total ? `正在渲染 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在渲染，还要约 6 分钟", duration: 0 });
+                    const progressText = total ? `正在渲染 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在渲染，还要约 6 分钟";
+                    jobsStore.updateJob(jobId, {
+                        detail: progressText,
+                        progress: total ? Math.min(99, Math.round((frames / total) * 100)) : undefined,
+                    });
+                    message.open({ key, type: "loading", content: progressText, duration: 0 });
                 }
 
                 const response = await fetch(`/guanmo/file?id=${start.id}`);
@@ -4899,58 +4984,73 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const video = await uploadMediaFile(await response.blob(), "video");
                 const size = fitNodeSize(video.width || 1920, video.height || 1080, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const id = nanoid();
+                const canvasSourceIds = new Set(sources.filter((item) => item.source === "canvas" && item.nodeId).map((item) => item.nodeId!));
+                const canvasSourceNodes = nodes.filter((node) => canvasSourceIds.has(node.id));
+                const center = getCanvasCenter();
+                const position = canvasSourceNodes.length > 0
+                    ? {
+                        x: Math.max(...canvasSourceNodes.map((node) => node.position.x + node.width)) + 96,
+                        y: Math.min(...canvasSourceNodes.map((node) => node.position.y)),
+                    }
+                    : {
+                        x: center.x - size.width / 2,
+                        y: center.y - size.height / 2,
+                    };
                 setNodes((prev) => [
                     ...prev,
                     {
                         id,
                         type: CanvasNodeType.Video,
                         title: "15 秒片",
-                        position: { x: Math.max(...sources.map((node) => node.position.x + node.width)) + 96, y: Math.min(...sources.map((node) => node.position.y)) },
+                        position,
                         ...size,
                         metadata: videoMetadata(video),
                     },
                 ]);
-                setConnections((prev) => [...prev, ...sources.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: id }))]);
+                if (canvasSourceNodes.length > 0) {
+                    setConnections((prev) => [...prev, ...canvasSourceNodes.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: id }))]);
+                }
                 setSelectedNodeIds(new Set([id]));
                 setSelectedConnectionId(null);
-                message.success({ key, content: `成片出来了：${size.width}×${size.height}，已连在这几张图后面`, duration: 5 });
+                jobsStore.finishJob(jobId, `15 秒片已就绪（${size.width}×${size.height}）`, id);
+                message.success({
+                    key,
+                    content: canvasSourceNodes.length > 0
+                        ? `成片出来了：${size.width}×${size.height}，已连在这几张图后面`
+                        : `成片出来了：${size.width}×${size.height}，已放到画布中央`,
+                    duration: 5,
+                });
             } catch (error) {
-                message.error({ key, content: error instanceof Error ? error.message : "出片失败", duration: 8 });
+                const errMsg = error instanceof Error ? error.message : "出片失败";
+                jobsStore.failJob(jobId, errMsg);
+                message.error({ key, content: errMsg, duration: 8 });
             }
         })();
     };
 
     const runCaption = () => {
-        const textCandidates = nodes.filter(
-            (node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim().length > 3,
-        );
-        const timelinePick = textCandidates
-            .map((node) => ({ node, cues: parseTimelineSheet(node.metadata?.content || "") }))
-            .find((item) => item.cues.length > 0);
-        const textNode = timelinePick?.node || textCandidates[0];
-        const timings = timelinePick?.cues.map((cue) => ({ text: cue.text, start: cue.start, end: cue.end })) || [];
-        const audioNode = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Audio && node.metadata?.content);
-        if (!audioNode) {
-            message.warning("先选一个音频节点：字幕是按这条音的时间走的。可以再选一段文字当稿子。");
-            return;
-        }
-        if (!textNode) {
-            message.warning("再选一段文字当稿子：没有文字就排不出字幕。");
-            return;
-        }
-        const script = (timings.length ? timings.map((item) => item.text).join("\n") : textNode.metadata?.content || "").trim();
+        setCaptionDialogOpen(true);
+    };
+
+    const executeCaption = ({ audio: audioSource, script, timings, textNodeId }: CaptionConfirmPayload) => {
         if (script.length > 3000) {
             message.warning(`稿子太长了（${script.length} 字），先控制在 3000 字以内。`);
             return;
         }
+        setCaptionDialogOpen(false);
         const key = `caption-${Date.now()}`;
+        const jobId = `caption-job-${Date.now()}`;
+        const jobsStore = useCanvasJobsStore.getState();
+        jobsStore.startJob(jobId, "字幕片 · 竖版逐字字幕", "正在读这段音、排字幕…");
         message.open({ key, type: "loading", content: "正在读这段音、排字幕…", duration: 0 });
         void (async () => {
             try {
-                const blob = audioNode.metadata?.storageKey
-                    ? await getMediaBlob(audioNode.metadata.storageKey)
-                    : await (await fetch(audioNode.metadata?.content || "")).blob();
-                if (!blob) throw new Error("这条音频读不出来，取消选中重选一次");
+                const blob = audioSource.source === "file"
+                    ? audioSource.file
+                    : audioSource.storageKey
+                        ? await getMediaBlob(audioSource.storageKey)
+                        : await (await fetch(audioSource.contentUrl || "")).blob();
+                if (!blob) throw new Error("这条音频读不出来，请重新选择");
                 const audio = await new Promise<string>((resolve, reject) => {
                     const reader = new FileReader();
                     reader.onload = () => resolve(String(reader.result || ""));
@@ -4980,7 +5080,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     total = status.total || 0;
                     if (state === "error") throw new Error(status.error || "出字幕片失败");
                     const left = total ? Math.max(1, Math.ceil(((total - frames) * 0.35) / 60)) : 3;
-                    message.open({ key, type: "loading", content: total ? `正在出字幕 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在出字幕，约 3 分钟", duration: 0 });
+                    const progressText = total ? `正在出字幕 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在出字幕，约 3 分钟";
+                    jobsStore.updateJob(jobId, {
+                        detail: progressText,
+                        progress: total ? Math.min(99, Math.round((frames / total) * 100)) : undefined,
+                    });
+                    message.open({ key, type: "loading", content: progressText, duration: 0 });
                 }
 
                 const response = await fetch(`/guanmo/file?id=${start.id}`);
@@ -4988,67 +5093,130 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const video = await uploadMediaFile(await response.blob(), "video");
                 const size = fitNodeSize(video.width || 1080, video.height || 1920, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const id = nanoid();
+                const anchorNodes = [
+                    ...(audioSource.source === "canvas" ? nodes.filter((node) => node.id === audioSource.nodeId) : []),
+                    ...(textNodeId ? nodes.filter((node) => node.id === textNodeId) : []),
+                ];
+                const center = getCanvasCenter();
+                const position = anchorNodes.length > 0
+                    ? {
+                        x: Math.max(...anchorNodes.map((node) => node.position.x + node.width)) + 96,
+                        y: Math.min(...anchorNodes.map((node) => node.position.y)),
+                    }
+                    : {
+                        x: center.x - size.width / 2,
+                        y: center.y - size.height / 2,
+                    };
                 setNodes((prev) => [
                     ...prev,
                     {
                         id,
                         type: CanvasNodeType.Video,
                         title: "字幕片",
-                        position: {
-                            x: Math.max(textNode.position.x + textNode.width, audioNode.position.x + audioNode.width) + 96,
-                            y: Math.min(textNode.position.y, audioNode.position.y),
-                        },
+                        position,
                         ...size,
                         metadata: videoMetadata(video),
                     },
                 ]);
-                setConnections((prev) => [
-                    ...prev,
-                    { id: nanoid(), fromNodeId: textNode.id, toNodeId: id },
-                    { id: nanoid(), fromNodeId: audioNode.id, toNodeId: id },
-                ]);
+                if (anchorNodes.length > 0) {
+                    setConnections((prev) => [...prev, ...anchorNodes.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: id }))]);
+                }
                 setSelectedNodeIds(new Set([id]));
                 setSelectedConnectionId(null);
-                message.success({
-                    key,
-                    content: timings.length
-                        ? `字幕片出来了：${size.width}×${size.height}，字幕已按配音时间轴精确对齐`
-                        : `字幕片出来了：${size.width}×${size.height}，字幕已经按这段音排好`,
-                    duration: 5,
-                });
+                const doneMsg = timings.length
+                    ? `字幕片出来了：${size.width}×${size.height}，字幕已按配音时间轴精确对齐`
+                    : `字幕片出来了：${size.width}×${size.height}，字幕已经按这段音排好`;
+                jobsStore.finishJob(jobId, doneMsg, id);
+                message.success({ key, content: doneMsg, duration: 5 });
             } catch (error) {
-                message.error({ key, content: error instanceof Error ? error.message : "出字幕片失败", duration: 8 });
+                const errMsg = error instanceof Error ? error.message : "出字幕片失败";
+                jobsStore.failJob(jobId, errMsg);
+                message.error({ key, content: errMsg, duration: 8 });
             }
         })();
     };
 
     const runCardset = () => {
-        const picks = nodes
-            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content)
-            .slice(0, 9);
-        if (picks.length < 2) {
+        setMediaPickerMode("cardset");
+    };
+
+    const executePoster = (result: MediaPickerResult) => {
+        const picked = result.items[0];
+        if (!picked) {
+            message.warning("请先选一张封面底图。");
+            return;
+        }
+        setMediaPickerMode(null);
+        const title = (result.title || currentProject?.title || "封面").slice(0, 18);
+        const subtitle = (result.subtitle || "").slice(0, 22);
+        const key = `poster-${Date.now()}`;
+        message.open({ key, type: "loading", content: "正在排版封面…", duration: 0 });
+        void (async () => {
+            try {
+                const blob = picked.source === "file"
+                    ? picked.file || null
+                    : await readStoredBlob(picked.storageKey, picked.contentUrl);
+                if (!blob) throw new Error("这张图读不出来，请重新选择");
+                const response = (await fetch("/guanmo/poster", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ image: await blobToRenderDataUrl(blob, 1440), title, subtitle, kicker: currentProject?.title || "灵境画布" }),
+                }).then((item) => item.json())) as { id?: string; files?: string[]; error?: { message?: string } };
+                if (!response.id || !response.files?.length) throw new Error(response.error?.message || "封面没出来");
+
+                const sourceNode = picked.source === "canvas" && picked.nodeId ? nodes.find((node) => node.id === picked.nodeId) : undefined;
+                const center = getCanvasCenter();
+                const originX = sourceNode ? sourceNode.position.x + sourceNode.width + 96 : center.x - 180;
+                let top = sourceNode ? sourceNode.position.y : center.y - 240;
+                const created: CanvasNodeData[] = [];
+                for (const [index, name] of response.files.entries()) {
+                    const png = await fetch(`/guanmo/poster-file?id=${response.id}&name=${name}`);
+                    if (!png.ok) throw new Error(`第 ${index + 1} 张封面读不出来`);
+                    const uploaded = await uploadImage(await png.blob());
+                    created.push({
+                        id: nanoid(),
+                        type: CanvasNodeType.Image,
+                        title: `封面 · ${["斜卡", "侧栏", "压色", "胶带"][index] || name}`,
+                        position: { x: originX, y: top },
+                        ...fitNodeSize(uploaded.width, uploaded.height, 360, 480),
+                        metadata: imageMetadata(uploaded),
+                    });
+                    top += 500;
+                }
+                setNodes((prev) => [...prev, ...created]);
+                if (sourceNode) {
+                    setConnections((prev) => [...prev, ...created.map((node) => ({ id: nanoid(), fromNodeId: sourceNode.id, toNodeId: node.id }))]);
+                }
+                setSelectedNodeIds(new Set(created.map((node) => node.id)));
+                setSelectedConnectionId(null);
+                message.success({ key, content: `出了 ${created.length} 张封面（1080×1440）`, duration: 4 });
+            } catch (error) {
+                message.error({ key, content: error instanceof Error ? error.message : "出封面失败", duration: 7 });
+            }
+        })();
+    };
+
+    const executeCardset = (pickedItems: PromoFilmItem[]) => {
+        if (pickedItems.length < 2) {
             message.warning("至少选 2 张图：第一张当封面，中间是内容，最后一张当收尾。");
             return;
         }
-        const textNode = nodes.find(
-            (node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim(),
-        );
-        const lines = (textNode?.metadata?.content || "")
-            .split(/\n+/)
-            .map((line) => line.trim())
-            .filter(Boolean);
+        setMediaPickerMode(null);
+        const picks = pickedItems.slice(0, 9);
         const key = `cardset-${Date.now()}`;
         message.open({ key, type: "loading", content: "正在排图文卡…", duration: 0 });
         void (async () => {
             try {
                 const cards: Array<{ title: string; body: string; image: string }> = [];
-                for (const [index, node] of picks.entries()) {
-                    const blob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
-                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，取消选中重选一次`);
-                    const rawTitle = (node.title || "").trim();
+                for (const [index, item] of picks.entries()) {
+                    const blob = item.source === "file"
+                        ? item.file || null
+                        : await readStoredBlob(item.storageKey, item.contentUrl);
+                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，请重新选择`);
+                    const rawTitle = (item.title || "").trim();
                     const generic = !rawTitle || /^(图片|图像|画布图片|生成图片|image)$/i.test(rawTitle);
                     cards.push({
-                        title: (lines[index] || (generic ? "" : rawTitle)).slice(0, 40),
+                        title: (generic ? "" : rawTitle).slice(0, 40),
                         body: "",
                         image: await blobToRenderDataUrl(blob, 1440),
                     });
@@ -5061,9 +5229,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }).then((item) => item.json())) as { id?: string; files?: string[]; error?: { message?: string } };
                 if (!response.id || !response.files?.length) throw new Error(response.error?.message || "没有生成卡片");
 
+                const sourceIds = new Set(picks.filter((item) => item.source === "canvas" && item.nodeId).map((item) => item.nodeId!));
+                const sourceNodes = nodes.filter((node) => sourceIds.has(node.id));
+                const center = getCanvasCenter();
+                const originX = sourceNodes.length > 0 ? Math.max(...sourceNodes.map((node) => node.position.x + node.width)) + 96 : center.x - 540;
+                const originY = sourceNodes.length > 0 ? Math.min(...sourceNodes.map((node) => node.position.y)) : center.y - 260;
                 const created: CanvasNodeData[] = [];
-                const originX = Math.max(...picks.map((node) => node.position.x + node.width)) + 96;
-                const originY = Math.min(...picks.map((node) => node.position.y));
                 for (const [index, name] of response.files.entries()) {
                     const png = await fetch(`/guanmo/cardset-file?id=${response.id}&name=${name}`);
                     if (!png.ok) throw new Error(`第 ${index + 1} 张卡读不出来`);
@@ -5706,65 +5877,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }}
                     onVoiceScript={runVoiceScript}
                     onPromoFilm={runPromoFilm}
-                    onPoster={() => {
-                        // 「封面」：拿选中的图当底，选中的文字当标题，一次出三种 3:4 版式。
-                        // 只截一帧，所以不像 15 秒片那样要任务制，几秒就回来。
-                        const image = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content);
-                        if (!image) {
-                            message.warning("先选一张图当封面底图（可以再选一段文字当标题）。");
-                            return;
-                        }
-                        const textNode = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim());
-                        const lines = (textNode?.metadata?.content || "")
-                            .split(/\n+/)
-                            .map((line) => line.trim())
-                            .filter(Boolean);
-                        // 封面标题取第一句，而不是硬切 14 个字：切在逗号后面比切在词中间好看。
-                        const rawLine = lines[0] || currentProject?.title || "封面";
-                        const firstClause = rawLine.split(/[。！？；，,.!?;]/)[0].trim() || rawLine;
-                        const title = firstClause.slice(0, 18);
-                        // 没换行时，第二句可以当副标题
-                        const restLine = rawLine.slice(firstClause.length).replace(/^[。！？；，,.!?;\s]+/, "").trim();
-                        const subtitle = (lines[1] || restLine || "").slice(0, 22);
-                        const key = `poster-${Date.now()}`;
-                        message.open({ key, type: "loading", content: "正在排版封面…", duration: 0 });
-                        void (async () => {
-                            try {
-                                const blob = await readStoredBlob(image.metadata?.storageKey, image.metadata?.content);
-                                if (!blob) throw new Error("这张图读不出来，取消选中重选一次");
-                                const response = (await fetch("/guanmo/poster", {
-                                    method: "POST",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({ image: await blobToRenderDataUrl(blob, 1440), title, subtitle, kicker: currentProject?.title || "灵境画布" }),
-                                }).then((item) => item.json())) as { id?: string; files?: string[]; error?: { message?: string } };
-                                if (!response.id || !response.files?.length) throw new Error(response.error?.message || "封面没出来");
-
-                                const created: CanvasNodeData[] = [];
-                                let top = image.position.y;
-                                for (const [index, name] of response.files.entries()) {
-                                    const png = await fetch(`/guanmo/poster-file?id=${response.id}&name=${name}`);
-                                    if (!png.ok) throw new Error(`第 ${index + 1} 张封面读不出来`);
-                                    const uploaded = await uploadImage(await png.blob());
-                                    created.push({
-                                        id: nanoid(),
-                                        type: CanvasNodeType.Image,
-                                        title: `封面 · ${["斜卡", "侧栏", "压色", "胶带"][index] || name}`,
-                                        position: { x: image.position.x + image.width + 96, y: top },
-                                        ...fitNodeSize(uploaded.width, uploaded.height, 360, 480),
-                                        metadata: imageMetadata(uploaded),
-                                    });
-                                    top += 500;
-                                }
-                                setNodes((prev) => [...prev, ...created]);
-                                setConnections((prev) => [...prev, ...created.map((node) => ({ id: nanoid(), fromNodeId: image.id, toNodeId: node.id }))]);
-                                setSelectedNodeIds(new Set(created.map((node) => node.id)));
-                                setSelectedConnectionId(null);
-                                message.success({ key, content: `出了 ${created.length} 张封面（1080×1440）`, duration: 4 });
-                            } catch (error) {
-                                message.error({ key, content: error instanceof Error ? error.message : "出封面失败", duration: 7 });
-                            }
-                        })();
-                    }}
+                    onPoster={runPoster}
                     onCaption={runCaption}
                     onCardset={runCardset}
                     canUndo={historyState.canUndo}
@@ -6195,6 +6308,42 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         setSelectedNodeIds(new Set([id]));
                         setSelectedConnectionId(null);
                     }}
+                />
+                <PromoFilmDialog
+                    open={mediaPickerMode !== null}
+                    mode={mediaPickerMode || "promo"}
+                    canvasImages={promoCanvasImages}
+                    canvasTexts={canvasTextNodes}
+                    initialSelectedNodeIds={promoInitialSelectedIds}
+                    initialTitle={posterInitialMeta.title}
+                    initialSubtitle={posterInitialMeta.subtitle}
+                    initialLines={posterInitialMeta.lines}
+                    onClose={() => setMediaPickerMode(null)}
+                    onConfirm={(result) => {
+                        if (mediaPickerMode === "poster") {
+                            executePoster(result);
+                        } else if (mediaPickerMode === "cardset") {
+                            executeCardset(result.items);
+                        } else {
+                            executePromoFilm(result.items);
+                        }
+                    }}
+                />
+                <VoiceScriptDialog
+                    open={voiceScriptOpen}
+                    canvasTexts={canvasTextNodes}
+                    initialSelectedNodeIds={selectedCanvasTextIds}
+                    onClose={() => setVoiceScriptOpen(false)}
+                    onConfirm={executeVoiceScript}
+                />
+                <CaptionFilmDialog
+                    open={captionDialogOpen}
+                    canvasAudios={canvasAudioNodes}
+                    canvasTexts={canvasTextNodes}
+                    initialAudioNodeId={captionInitialIds.audioId}
+                    initialTextNodeId={captionInitialIds.textId}
+                    onClose={() => setCaptionDialogOpen(false)}
+                    onConfirm={executeCaption}
                 />
                 <CanvasJobCapsule onLocate={focusNode} />
             <Modal

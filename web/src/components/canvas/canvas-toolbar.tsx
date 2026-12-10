@@ -377,7 +377,7 @@ export function CanvasToolbar({
                                         <WorkflowMenuItem
                                             icon={<Film className="size-4" />}
                                             title="15 秒片"
-                                            desc="选 6~12 张图排成 1080p60 卡片片"
+                                            desc="从本地或画布选 6~12 张图排成 1080p60 卡片片"
                                             theme={theme}
                                             onClick={() => {
                                                 setWorkflowMenu(null);
@@ -387,7 +387,7 @@ export function CanvasToolbar({
                                         <WorkflowMenuItem
                                             icon={<Type className="size-4" />}
                                             title="字幕片"
-                                            desc="选文稿/时间轴 + 音频 → 竖版逐字字幕"
+                                            desc="本地/画布选音频与文稿 → 竖版逐字字幕"
                                             theme={theme}
                                             onClick={() => {
                                                 setWorkflowMenu(null);
@@ -397,7 +397,7 @@ export function CanvasToolbar({
                                         <WorkflowMenuItem
                                             icon={<ImageIcon className="size-4" />}
                                             title="封面"
-                                            desc="选 1 张图 + 标题 → 4 套 3:4 封面"
+                                            desc="本地/画布选 1 张图 + 标题 → 4 套 3:4 封面"
                                             theme={theme}
                                             onClick={() => {
                                                 setWorkflowMenu(null);
@@ -407,7 +407,7 @@ export function CanvasToolbar({
                                         <WorkflowMenuItem
                                             icon={<Layers className="size-4" />}
                                             title="图文"
-                                            desc="选 2~9 张图排成同版式 3:4 图文卡组"
+                                            desc="本地/画布选 2~9 张图排成 3:4 图文卡组"
                                             theme={theme}
                                             onClick={() => {
                                                 setWorkflowMenu(null);
