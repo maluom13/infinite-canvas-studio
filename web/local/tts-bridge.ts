@@ -1,14 +1,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, readFile, rm } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { Plugin } from "vite";
 
-import { PYTHON, dataPath } from "./runtime-paths";
+import { runFfmpeg } from "./ffmpeg-run";
+import { FFMPEG, PYTHON, dataPath } from "./runtime-paths";
+import { assignVoices, moodInstruction, parseVoiceScript } from "./voice-script";
 
 /**
  * 画布音频节点的本地语音合成。
@@ -418,6 +420,105 @@ async function synthesizeDoubao(apiKey: string, model: string, text: string, voi
     throw new Error(`豆包语音合成超时（${Math.round(QUERY_TIMEOUT_MS / 1000)} 秒还没出音频），文本太长或服务繁忙`);
 }
 
+/** 「配全本」的 Edge 音色轮换：旁白温暖女声，其余男女交替，听得出是不同的人。 */
+const EDGE_SCRIPT_POOL = [
+    "zh-CN-XiaoxiaoNeural",
+    "zh-CN-YunxiNeural",
+    "zh-CN-XiaoyiNeural",
+    "zh-CN-YunjianNeural",
+    "zh-CN-liaoning-XiaobeiNeural",
+    "zh-CN-YunxiaNeural",
+    "zh-CN-shaanxi-XiaoniNeural",
+    "zh-CN-YunyangNeural",
+];
+const PCM_RATE = 24000;
+const MAX_SCRIPT_SEGMENTS = 200;
+
+/** voice-refs 里能当参考的音色：去掉 *-full（原始长版）和 *-8s（同一条的副本）。xiaoni 排第一当旁白。 */
+async function cosyVoicePool() {
+    const names = await readdir(dataPath("voice-refs")).catch(() => [] as string[]);
+    const pool = names
+        .filter((name) => /\.wav$/i.test(name) && !/-(full|8s)\.wav$/i.test(name))
+        .map((name) => name.replace(/\.wav$/i, ""))
+        .sort();
+    return [COSY_IDLE_VOICE, ...pool.filter((name) => name !== COSY_IDLE_VOICE)];
+}
+
+/** 任意音频 → 24k 单声道 s16le 裸 PCM，方便在 Node 里直接按样本拼接、精确算时间。 */
+async function toPcm(audio: Buffer, ext: string) {
+    const dir = path.join(tmpdir(), "canvas-tts");
+    await mkdir(dir, { recursive: true });
+    const input = path.join(dir, `${randomUUID()}.${ext}`);
+    const output = path.join(dir, `${randomUUID()}.pcm`);
+    try {
+        await writeFile(input, audio);
+        await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ar", String(PCM_RATE), "-ac", "1", "-f", "s16le", output]);
+        return await readFile(output);
+    } finally {
+        await rm(input, { force: true }).catch(() => undefined);
+        await rm(output, { force: true }).catch(() => undefined);
+    }
+}
+
+async function pcmToMp3(pcm: Buffer) {
+    const dir = path.join(tmpdir(), "canvas-tts");
+    await mkdir(dir, { recursive: true });
+    const input = path.join(dir, `${randomUUID()}.pcm`);
+    const output = path.join(dir, `${randomUUID()}.mp3`);
+    try {
+        await writeFile(input, pcm);
+        await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-f", "s16le", "-ar", String(PCM_RATE), "-ac", "1", "-i", input, "-codec:a", "libmp3lame", "-b:a", "128k", output]);
+        return await readFile(output);
+    } finally {
+        await rm(input, { force: true }).catch(() => undefined);
+        await rm(output, { force: true }).catch(() => undefined);
+    }
+}
+
+type ScriptRequest = { text?: string; engine?: string; voices?: Record<string, string>; gap?: number; speed?: number };
+
+/**
+ * 配全本：整篇稿子按「角色：台词」拆段 → 每个角色一个音色逐段合成 → 按顺序拼成一条 MP3。
+ * 顺带回传每段的起止时间（秒），字幕可以直接按这个排，不用再从停顿里猜句界。
+ */
+async function synthesizeScript(body: ScriptRequest) {
+    const segments = parseVoiceScript(String(body.text || ""));
+    if (!segments.length) throw new Error("稿子里没有能念的内容");
+    if (segments.length > MAX_SCRIPT_SEGMENTS) throw new Error(`一次最多 ${MAX_SCRIPT_SEGMENTS} 句，现在是 ${segments.length} 句，拆开分几次配`);
+    const cosy = String(body.engine || "cosy").toLowerCase() !== "edge";
+    if (cosy && !cosyPython()) throw new Error("这台机器没装本地真人音色（CosyVoice2），可以改用 Edge 音色");
+    const pool = cosy ? await cosyVoicePool() : EDGE_SCRIPT_POOL;
+    const voices = assignVoices(segments, pool, body.voices || {});
+    const gapSeconds = Number.isFinite(Number(body.gap)) ? Math.min(2, Math.max(0, Number(body.gap))) : 0.35;
+    const gap = Buffer.alloc(Math.round(gapSeconds * PCM_RATE) * 2);
+    const speed = Number(body.speed);
+
+    const parts: Buffer[] = [];
+    const timeline: Array<{ role: string; text: string; voice: string; start: number; end: number }> = [];
+    let samples = 0;
+    for (const [index, segment] of segments.entries()) {
+        const voice = voices[segment.role];
+        let pcm: Buffer;
+        try {
+            pcm = cosy
+                ? await toPcm(await synthesizeCosy(segment.text, voice, speed, moodInstruction(segment.mood)), "wav")
+                : await toPcm(await synthesizeEdge(segment.text, edgeVoiceOf(voice), edgeRateOf(speed)), "mp3");
+        } catch (error) {
+            throw new Error(`第 ${index + 1} 句（${segment.role}）没配出来：${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (index > 0) {
+            parts.push(gap);
+            samples += gap.length / 2;
+        }
+        const start = samples / PCM_RATE;
+        parts.push(pcm);
+        samples += pcm.length / 2;
+        timeline.push({ role: segment.role, text: segment.text, voice, start: Number(start.toFixed(3)), end: Number((samples / PCM_RATE).toFixed(3)) });
+    }
+    const mp3 = await pcmToMp3(Buffer.concat(parts));
+    return { mp3, segments: timeline, voices, duration: Number((samples / PCM_RATE).toFixed(3)) };
+}
+
 export function ttsBridge(): Plugin {
     return {
         name: "local-tts",
@@ -457,6 +558,31 @@ export function ttsBridge(): Plugin {
                         return sendJson(200, { state });
                     } catch (error) {
                         return fail(error instanceof Error ? error.message : String(error), 503);
+                    }
+                }
+                if (url.pathname.endsWith("/script")) {
+                    const chunks: Buffer[] = [];
+                    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+                    let body: ScriptRequest;
+                    try {
+                        body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+                    } catch {
+                        return fail("请求体不是合法 JSON");
+                    }
+                    try {
+                        const started = Date.now();
+                        const result = await synthesizeScript(body);
+                        process.stdout.write(`[local-tts] script ${result.segments.length}句 ${result.duration}s ${Date.now() - started}ms\n`);
+                        return sendJson(200, {
+                            audio: `data:audio/mpeg;base64,${result.mp3.toString("base64")}`,
+                            duration: result.duration,
+                            voices: result.voices,
+                            segments: result.segments,
+                        });
+                    } catch (error) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        console.error("[local-tts] script", message);
+                        return fail(message, 502);
                     }
                 }
                 if (!url.pathname.endsWith("/audio/speech")) return fail(`未知接口 ${url.pathname}`, 404);

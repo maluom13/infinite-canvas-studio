@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
+
+import { assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, detectFilmGenre, genreBgmKeyword, parseDirectorPlan } from "./auto-short-film";
+
+if (typeof globalThis.localStorage === "undefined") {
+    const store = new Map<string, string>();
+    (globalThis as unknown as { localStorage: Storage }).localStorage = {
+        get length() { return store.size; },
+        clear: () => store.clear(),
+        getItem: (key: string) => store.get(key) ?? null,
+        key: (index: number) => [...store.keys()][index] ?? null,
+        removeItem: (key: string) => void store.delete(key),
+        setItem: (key: string, value: string) => void store.set(key, value),
+    };
+}
+const { buildNodeGenerationContext } = await import("@/components/canvas/canvas-node-generation");
+
+test("智能成片：角色三视图提示词包含主角/对手与主题", () => {
+    const [hero, rival] = buildTurnaroundPrompts("雨夜天台双侠对决");
+    assert.match(hero, /主角/);
+    assert.match(hero, /雨夜天台双侠对决/);
+    assert.match(rival, /对手/);
+    assert.match(rival, /雨夜天台双侠对决/);
+});
+
+test("智能成片：分镜提示词支持 3/4/6/8 段且包含站位声明与时间轴", () => {
+    for (const count of [3, 4, 6, 8]) {
+        const prompts = buildSegmentPrompts("赛博机甲街头追逐", count);
+        assert.equal(prompts.length, count);
+        prompts.forEach((prompt) => {
+            assert.ok(prompt.includes("【站位声明】"));
+            assert.ok(prompt.includes("【时间轴分镜】"));
+            assert.ok(prompt.includes("【声音设计】"));
+        });
+    }
+});
+
+test("智能成片：按题材自动分流（6 大题材）并支持手动指定", () => {
+    assert.equal(detectFilmGenre("雨夜霓虹老街，白衣侦探与黑衣线人秘密接头"), "suspense");
+    assert.equal(detectFilmGenre("竹林白衣剑客对决黑衣刺客"), "action");
+    assert.equal(detectFilmGenre("冬日海边咖啡馆重逢"), "drama");
+    assert.equal(detectFilmGenre("深宫烛火，年轻宰相与王爷对弈密旨"), "ancient");
+    assert.equal(detectFilmGenre("太空空间站警报响起，两名宇航员争抢跃迁钥匙"), "scifi");
+    assert.equal(detectFilmGenre("总裁办公室退婚反转打脸"), "twist");
+    assert.equal(detectFilmGenre("随便写一句", "scifi"), "scifi");
+    const suspenseShots = buildSegmentShots("雨夜霓虹老街，白衣侦探与黑衣线人秘密接头", 3);
+    assert.equal(suspenseShots.length, 3);
+    assert.ok(!suspenseShots[1].prompt.includes("对撞"));
+    assert.match(suspenseShots[1].prompt, /过肩/);
+    assert.match(buildFilmNarration("雨夜霓虹老街，白衣侦探与黑衣线人秘密接头"), /东西带来了吗/);
+    assert.match(buildFilmNarration("深宫棋局密旨"), /这盘棋/);
+    assert.match(buildFilmNarration("星际飞船跃迁"), /跃迁坐标/);
+    assert.match(buildFilmNarration("总裁退婚反转"), /该离开的人是谁/);
+    assert.equal(genreBgmKeyword("suspense"), "悬疑");
+    assert.equal(genreBgmKeyword("ancient"), "古风");
+    assert.equal(genreBgmKeyword("scifi"), "科幻");
+    assert.equal(genreBgmKeyword("twist"), "反转");
+    assert.equal(genreBgmKeyword("action"), "动作");
+    assert.equal(genreBgmKeyword("drama"), "治愈");
+});
+
+test("智能成片：七段式组装与配置节点引用两张三视图（+ 可选尾帧），参考图不被清空", () => {
+    const hero: CanvasNodeData = {
+        id: "hero-1",
+        type: CanvasNodeType.Image,
+        title: "主角·三视图",
+        position: { x: 0, y: 0 },
+        width: 300,
+        height: 200,
+        metadata: { content: "data:image/png;base64,AAA", mimeType: "image/png" },
+    };
+    const rival: CanvasNodeData = {
+        id: "rival-1",
+        type: CanvasNodeType.Image,
+        title: "对手·三视图",
+        position: { x: 0, y: 280 },
+        width: 300,
+        height: 200,
+        metadata: { content: "data:image/png;base64,BBB", mimeType: "image/png" },
+    };
+    const shot = buildSegmentShots("雨夜霓虹老街秘密接头", 3)[0];
+    const composer = assembleCinemaPrompt({
+        shotPrompt: shot.prompt,
+        scene: "雨夜霓虹老街秘密接头",
+        genre: "suspense",
+        ratio: "16:9",
+        segmentIndex: 0,
+        totalSegments: 3,
+        heroNodeId: hero.id,
+        rivalNodeId: rival.id,
+    });
+    assert.match(composer, /严格 16:9 横屏画幅/);
+    assert.match(composer, /参考图分工/);
+    assert.match(composer, /限制与禁止/);
+    const cfg: CanvasNodeData = {
+        id: "cfg-1",
+        type: CanvasNodeType.Config,
+        title: shot.title,
+        position: { x: 400, y: 0 },
+        width: 340,
+        height: 240,
+        metadata: { generationMode: "video", videoMode: "reference", composerContent: composer, prompt: composer },
+    };
+    const connections: CanvasConnection[] = [
+        { id: "c1", fromNodeId: hero.id, toNodeId: cfg.id },
+        { id: "c2", fromNodeId: rival.id, toNodeId: cfg.id },
+    ];
+    const ctx = buildNodeGenerationContext(cfg.id, [hero, rival, cfg], connections, composer);
+    assert.equal(ctx.referenceImages.length, 2);
+    assert.ok(!ctx.prompt.includes("@[node:"));
+});
+
+test("智能成片：电影导演规划 JSON 解析与角色设定注入", () => {
+    const prompt = buildDirectorPlanPrompt("雨夜咖啡馆重逢", 3);
+    assert.match(prompt, /共 3 段连续电影镜头/);
+    const raw = "```json\n" + JSON.stringify({
+        title: "雨夜重逢",
+        style: "35mm胶片冷暖对比、窗外雨滴虚化",
+        hero: "28岁女性，米白风衣，短发",
+        rival: "30岁男性，深灰大衣，戴细框眼镜",
+        shots: [
+            { title: "镜1·雨夜远景", prompt: "【室外远景缓推】隔着挂满雨滴的咖啡馆落地窗，暖黄灯光映出窗边等待的米白风衣女子，远处街道霓虹闪烁。" },
+            { title: "镜2·门铃过肩", prompt: "【过肩中近景】风铃轻响，深灰大衣男子推门收伞，两人视线在暖光中交汇，女子微微一怔。" },
+            { title: "镜3·特写收束", prompt: "【极近特写→缓拉】两杯冒热气的黑咖啡并排放在木桌上，窗外雨势渐小，镜头缓慢后拉定格。" },
+        ],
+    }) + "\n```";
+    const plan = parseDirectorPlan(raw, 3);
+    assert.ok(plan);
+    assert.equal(plan.shots.length, 3);
+    const [heroPrompt, rivalPrompt] = buildTurnaroundPromptsFromPlan("雨夜咖啡馆重逢", plan);
+    assert.match(heroPrompt, /米白风衣/);
+    assert.match(rivalPrompt, /深灰大衣/);
+});

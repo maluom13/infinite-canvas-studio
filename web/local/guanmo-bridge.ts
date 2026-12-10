@@ -468,8 +468,13 @@ export function guanmoBridge(): Plugin {
                             if (!studioReady()) return sendJson(503, { error: { message: `没有找到 Guanmo Studio（${STUDIO_DIR}）` } });
                             if ([...jobs.values()].some((item) => item.state === "rendering")) return sendJson(409, { error: { message: "上一支还在渲染，等它出来再点。" } });
 
-                            const body = await readJson<{ audio?: string; text?: string; style?: string; kicker?: string }>(req);
-                            const text = String(body.text || "").trim();
+                            const body = await readJson<{ audio?: string; text?: string; style?: string; kicker?: string; timings?: Array<{ text?: string; start?: number; end?: number }> }>(req);
+                            const timings = Array.isArray(body.timings)
+                                ? body.timings
+                                      .map((item) => ({ text: String(item.text || "").trim(), start: Number(item.start), end: Number(item.end) }))
+                                      .filter((item) => item.text && Number.isFinite(item.start) && Number.isFinite(item.end) && item.end > item.start)
+                                : [];
+                            const text = (String(body.text || "").trim() || timings.map((item) => item.text).join("\n")).trim();
                             if (!text) return sendJson(400, { error: { message: "先给一段稿子：字幕是照着稿子出的。" } });
                             if (text.length > MAX_SCRIPT) return sendJson(400, { error: { message: `稿子太长了（${text.length} 字），先控制在 ${MAX_SCRIPT} 字以内。` } });
                             const decoded = audioDataUrlToBuffer(String(body.audio || ""));
@@ -496,6 +501,7 @@ export function guanmoBridge(): Plugin {
                                         height: 1920,
                                         fps: 30,
                                         tail: 0.6,
+                                        ...(timings.length ? { timings } : {}),
                                     },
                                     null,
                                     2,

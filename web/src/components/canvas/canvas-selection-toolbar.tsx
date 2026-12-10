@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
-import { Clapperboard, Film, ScanEye, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, Group, MoveHorizontal, MoveVertical, Ungroup, Wand2, Music, Layers } from "lucide-react";
+import { Clapperboard, Film, ScanEye, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, AudioLines, Group, MoveHorizontal, MoveVertical, Sparkles, Type, Ungroup, Wand2, Music, Layers } from "lucide-react";
 import { Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { nodeBounds } from "@/lib/canvas/canvas-node-geometry";
 import { useThemeStore } from "@/stores/use-theme-store";
-import type { CanvasNodeData, ViewportTransform } from "@/types/canvas";
+import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 
 const SELECTION_PAD = 14;
 
@@ -30,6 +30,11 @@ export function CanvasSelectionToolbar({
     canCheckConsistency,
     onCheckConsistency,
     onTimeline,
+    canPromoFilm,
+    onVoiceScript,
+    onCaption,
+    onPromoFilm,
+    onCardset,
 }: {
     nodes: CanvasNodeData[];
     viewport: ViewportTransform;
@@ -50,10 +55,23 @@ export function CanvasSelectionToolbar({
     canCheckConsistency: boolean;
     onCheckConsistency: () => void;
     onTimeline: () => void;
+    canPromoFilm?: boolean;
+    onVoiceScript?: () => void;
+    onCaption?: () => void;
+    onPromoFilm?: () => void;
+    onCardset?: () => void;
 }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     if (nodes.length < 2) return null;
+
+    const textWithContent = nodes.filter((node) => node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim().length > 0);
+    const imagesWithContent = nodes.filter((node) => node.type === CanvasNodeType.Image && Boolean(node.metadata?.content));
+    const hasLongText = textWithContent.some((node) => (node.metadata?.content || "").trim().length > 3);
+    const canVoiceScript = Boolean(onVoiceScript) && textWithContent.length >= 2;
+    const canCaption = Boolean(canPromoFilm && onCaption && hasLongText && hasAudioInSelection);
+    const canCardset = Boolean(canPromoFilm && onCardset && imagesWithContent.length >= 2 && imagesWithContent.length <= 9);
+    const canPromo = Boolean(canPromoFilm && onPromoFilm && imagesWithContent.length >= 6);
 
     const bounds = nodeBounds(nodes);
     const left = viewport.x + bounds.left * viewport.k - SELECTION_PAD;
@@ -83,8 +101,8 @@ export function CanvasSelectionToolbar({
             </svg>
             {showActions ? (
                 <div
-                    className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border border-black/10 bg-white text-[15px] text-[#242529] shadow-[0_8px_28px_rgba(15,23,42,.12)]"
-                    style={{ left: left + width / 2, top: top - 8 }}
+                    className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border text-[15px] shadow-[0_8px_28px_rgba(15,23,42,.16)] backdrop-blur-md"
+                    style={{ left: left + width / 2, top: top - 8, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                 >
@@ -105,8 +123,12 @@ export function CanvasSelectionToolbar({
                     {canBatchFilm && onBatchFilm ? <SelectionAction title="批量生成成片：选中的每个视频「生成配置」都会依次出片，全部完成后按从左到右自动拼成一条带配乐的成片（Muse 串行出片，耗时较长）" label="批量成片" icon={<Layers className="size-4" />} onClick={onBatchFilm} /> : null}
                     {canStitch ? <SelectionAction title="按从左到右直接拼成一条成片（竖屏、响度归一）" label="合成成片" icon={<Clapperboard className="size-4" />} onClick={onStitch} /> : null}
                     {canStitch ? <SelectionAction title="时间线剪辑：排序、掐头去尾、看总时长再导出" label="时间线" icon={<Film className="size-4" />} onClick={onTimeline} /> : null}
+                    {canVoiceScript && onVoiceScript ? <SelectionAction title="配全本：把选中的多段台词按顺序合成多角色配音与时间轴" label="配全本" icon={<AudioLines className="size-4" />} onClick={onVoiceScript} /> : null}
+                    {canCaption && onCaption ? <SelectionAction title="字幕片：按选中的文字/配音时间轴 + 音频排出竖版逐字字幕" label="字幕片" icon={<Type className="size-4" />} onClick={onCaption} /> : null}
+                    {canPromo && onPromoFilm ? <SelectionAction title="15 秒片：把选中的 6~12 张画面排成 1080p60 卡片片" label="15 秒片" icon={<Sparkles className="size-4" />} onClick={onPromoFilm} /> : null}
+                    {canCardset && onCardset ? <SelectionAction title="图文：把选中的 2~9 张图排成同版式 3:4 卡组" label="图文" icon={<Layers className="size-4" />} onClick={onCardset} /> : null}
                     {canCheckConsistency ? <SelectionAction title="逐镜比对结构/色调，标出跳戏的镜头" label="查一致性" icon={<ScanEye className="size-4" />} onClick={onCheckConsistency} /> : null}
-                    <span className="mx-1 h-6 w-px bg-black/10" />
+                    <span className="mx-1 h-6 w-px" style={{ background: theme.toolbar.border }} />
                     {canGroup ? <SelectionAction title={t("canvas.nodeToolbar.groupTitle")} label={t("canvas.nodeToolbar.group")} icon={<Group className="size-4" />} onClick={onGroup} /> : null}
                     {canUngroup ? <SelectionAction title={t("canvas.nodeToolbar.ungroupTitle")} label={t("canvas.nodeToolbar.ungroup")} icon={<Ungroup className="size-4" />} onClick={onUngroup} /> : null}
                 </div>

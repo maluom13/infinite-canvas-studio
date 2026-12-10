@@ -7,12 +7,15 @@ export type TimelineClip = {
     id: string;
     title: string;
     url: string;
+    storageKey?: string;
     thumb?: string;
     /** 原始时长（秒） */
     duration: number;
     /** 入点 / 出点（秒） */
     start: number;
     end: number;
+    /** 未能探测到真实时长时保持原片完整长度，不按兜底时长截断 */
+    keepFull?: boolean;
 };
 
 export type TimelineRatio = "keep" | "9:16" | "1:1" | "16:9";
@@ -31,6 +34,7 @@ export type TimelineExportOptions = {
 export type TimelineMusic = {
     /** 画布音频节点的 url（和 file 二选一） */
     url?: string;
+    storageKey?: string;
     file?: File;
     name: string;
     loop: boolean;
@@ -60,7 +64,7 @@ export function VideoTimelineEditor({
     clips: TimelineClip[];
     ratio: TimelineRatio;
     exporting: boolean;
-    musicOptions?: Array<{ id: string; title: string; url: string }>;
+    musicOptions?: Array<{ id: string; title: string; url: string; storageKey?: string }>;
     onRatioChange: (value: TimelineRatio) => void;
     onClose: () => void;
     onExport: (clips: TimelineClip[], options: TimelineExportOptions) => void;
@@ -459,7 +463,7 @@ export function VideoTimelineEditor({
                                       ? { file: musicFile, name: musicFile.name, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100, duck, duckDepth }
                                       : null
                                   : picked
-                                    ? { url: picked.url, name: picked.title, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100, duck, duckDepth }
+                                    ? { url: picked.url, storageKey: picked.storageKey, name: picked.title, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100, duck, duckDepth }
                                     : null;
                             onExport(items.filter((clip) => clip.end - clip.start > 0.15), { ratio, transition, transitionStyle, music, burnSubtitles, subtitleStyle });
                         }}

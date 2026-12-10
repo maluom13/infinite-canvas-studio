@@ -27,17 +27,21 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     const selected = selectedIds.includes(project.id);
     // 封面：优先用画布里第一张真的图片/视频，没有就退化成占位块。
     // 一排全是"12 个节点 · 11 条连线"看不出区别，缩略图是最快的辨认方式。
-    const coverNode = project.nodes.find((node) => (node.metadata?.content || node.metadata?.storageKey) && (node.type === "image" || node.type === "video"));
+    const coverNode =
+        project.nodes.find((node) => node.type === "image" && (node.metadata?.storageKey || node.metadata?.content)) ||
+        project.nodes.find((node) => node.type === "video" && node.metadata?.posterKey);
     const [cover, setCover] = useState<string | null>(null);
     useEffect(() => {
         let alive = true;
         setCover(null);
         if (!coverNode?.metadata) return;
-        void resolveImageUrl(coverNode.metadata.storageKey, coverNode.metadata.content)
+        const key = coverNode.type === "video" ? coverNode.metadata.posterKey : coverNode.metadata.storageKey;
+        const fallback = coverNode.type === "video" ? "" : coverNode.metadata.content;
+        void resolveImageUrl(key, fallback)
             .then((url) => { if (alive) setCover(url); })
             .catch(() => { if (alive) setCover(null); });
         return () => { alive = false; };
-    }, [coverNode?.id]);
+    }, [coverNode?.id, coverNode?.metadata?.storageKey, coverNode?.metadata?.posterKey]);
     const open = () => {
         const agentHash = hasAgentUrlBootstrap(window.location.hash) ? window.location.hash : "";
         navigate(`/canvas/${project.id}${searchParams.toString() ? `?${searchParams.toString()}` : ""}${agentHash}`, { replace: Boolean(agentHash) });
@@ -63,22 +67,14 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                         checked={selected}
                         onClick={(event) => event.stopPropagation()}
                         onChange={(event) => toggleSelected(project.id, event.target.checked)}
-                        className="size-4 accent-stone-950 opacity-0 transition group-hover:opacity-100 data-[checked=true]:opacity-100 dark:accent-stone-100"
+                        className="pointer-events-auto size-4 cursor-pointer accent-blue-600 opacity-0 transition group-hover:opacity-100 data-[checked=true]:opacity-100"
                         data-checked={selected}
                         aria-label={t("canvas.project.select", { name: project.title })}
                     />
                 </div>
             </div>
-            <div className="flex flex-1 flex-col justify-between gap-4 p-5">
+            <div className="flex flex-1 flex-col justify-between gap-3 p-5">
             <div className="flex items-start gap-3">
-                <input
-                    type="checkbox"
-                    checked={selected}
-                    onClick={(event) => event.stopPropagation()}
-                    onChange={(event) => toggleSelected(project.id, event.target.checked)}
-                    className="mt-1 size-4 accent-stone-950 dark:accent-stone-100"
-                    aria-label={t("canvas.project.select", { name: project.title })}
-                />
                 {editing ? (
                     <Input className="min-w-0" value={editingTitle} onClick={(event) => event.stopPropagation()} onChange={(event) => setEditingTitle(event.target.value)} onKeyDown={(event) => event.key === "Enter" && saveTitle()} autoFocus />
                 ) : (
@@ -97,7 +93,7 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                     </button>
                 )}
             </div>
-            <div className="mt-8 flex items-end justify-between gap-3">
+            <div className="mt-4 flex items-end justify-between gap-3">
                 <p className="text-xs text-stone-500">{t("canvas.project.updated", { date: new Date(project.updatedAt).toLocaleString(i18n.resolvedLanguage, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) })}</p>
                 <div className="flex items-center gap-1" onClick={(event) => event.stopPropagation()}>
                     {editing ? (

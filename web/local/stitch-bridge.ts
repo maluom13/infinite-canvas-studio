@@ -291,11 +291,13 @@ export function stitchBridge(): Plugin {
                             }
                         }
 
-                        const data = await readFile(output);
+                        const [data, outSize] = await Promise.all([readFile(output), probeSize(output)]);
                         res.statusCode = 200;
                         res.setHeader("Content-Type", "video/mp4");
                         res.setHeader("Content-Length", String(data.byteLength));
                         res.setHeader("X-Clip-Count", String(clips.length));
+                        res.setHeader("X-Video-Width", String(outSize.width));
+                        res.setHeader("X-Video-Height", String(outSize.height));
                         res.end(data);
                     } catch (error) {
                         res.statusCode = 500;

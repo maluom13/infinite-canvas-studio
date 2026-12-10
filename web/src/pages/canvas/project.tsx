@@ -40,6 +40,7 @@ import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { ActiveConnectionPath, ConnectionPath } from "@/components/canvas/canvas-connections";
 import { RemakeFramesModal } from "@/components/canvas/remake-frames-modal";
 import type { RemakeJob } from "../../../local/remake-types";
+import { parseTimelineSheet } from "../../../local/voice-script";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CHARACTER_REFERENCE_TIPS, buildCharacterLockPrompt } from "@/lib/canvas/character-lock-prompt";
 import { captureVideoCover, captureVideoGrid, fetchAsDataUrl } from "@/lib/canvas/video-frames";
@@ -64,7 +65,10 @@ import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
-import { buildTurnaroundPrompts, buildSegmentPrompts } from "@/lib/canvas/auto-short-film";
+import { FILM_GENRE_OPTIONS, assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, type DirectorPlan, type DirectorShot, type FilmGenreChoice } from "@/lib/canvas/auto-short-film";
+import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
+import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
+import { useCanvasJobsStore } from "@/stores/canvas/use-canvas-jobs-store";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { useAgentStore } from "@/stores/use-agent-store";
@@ -375,10 +379,26 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [tasksOpen, setTasksOpen] = useState(false);
     const [charactersOpen, setCharactersOpen] = useState(false);
     const [flowMusicOpen, setFlowMusicOpen] = useState(false);
+    const [freeBgmOpen, setFreeBgmOpen] = useState(false);
     const [autoFilmOpen, setAutoFilmOpen] = useState(false);
     const [autoPremise, setAutoPremise] = useState("");
     const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
     const [autoVideoModel, setAutoVideoModel] = useState(effectiveConfig.videoModel || "");
+    const [autoSegments, setAutoSegments] = useState(6);
+    const [autoTakes, setAutoTakes] = useState(1);
+    const [autoRatio, setAutoRatio] = useState<"9:16" | "16:9" | "1:1">("16:9");
+    const [autoGenre, setAutoGenre] = useState<FilmGenreChoice>("auto");
+    const [autoMusicNodeId, setAutoMusicNodeId] = useState<string>("");
+    const [autoMatchBgm, setAutoMatchBgm] = useState(true);
+    const [autoBurnSubtitles, setAutoBurnSubtitles] = useState(true);
+    // 默认关闭额外本地 TTS 叠层：Muse 原生音轨自带口型同步对白与实拍环境声，叠本地 TTS 易双人声打架；
+    // 仅在用户需要「原片静音只留环境声 + 本地旁白」时手动开启。
+    const [autoAutoVoice, setAutoAutoVoice] = useState(false);
+    const [autoDraftOpen, setAutoDraftOpen] = useState(false);
+    const [autoDraftShots, setAutoDraftShots] = useState<DirectorShot[]>([]);
+    const [autoDraftNarration, setAutoDraftNarration] = useState("");
+    // 智能成片弹窗「配乐」下拉：只列当前画布上有内容的音频节点
+    const autoAudioNodes = useMemo(() => nodes.filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.content), [nodes]);
     const [characterName, setCharacterName] = useState("");
     const [characterDescription, setCharacterDescription] = useState("");
     const [editingCharacterId, setEditingCharacterId] = useState<string | null>(null);
@@ -434,7 +454,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
     const [consistency, setConsistency] = useState<{ open: boolean; loading: boolean; rows: ConsistencyRow[] }>({ open: false, loading: false, rows: [] });
-    const [timeline, setTimeline] = useState<{ open: boolean; clips: TimelineClip[]; ratio: TimelineRatio; exporting: boolean; musicOptions: Array<{ id: string; title: string; url: string }> }>({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
+    const [timeline, setTimeline] = useState<{ open: boolean; clips: TimelineClip[]; ratio: TimelineRatio; exporting: boolean; musicOptions: Array<{ id: string; title: string; url: string; storageKey?: string }> }>({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
     /** 一键成片的参数面板：先把选中的视频/音频记下来，确认时再真正导出 */
     const [filmDialog, setFilmDialog] = useState<{
         open: boolean;
@@ -448,8 +468,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
         subtitleStyle: string;
         musicVolume: number;
         duckDepth: number;
+        loopMusic: boolean;
+        autoBgm: boolean;
+        autoBgmStyle: string;
         running: boolean;
-    }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "9:16", transition: 0, transitionStyle: "fade", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, running: false });
+    }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "9:16", transition: 0, transitionStyle: "fade", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "悬疑", running: false });
     /** 加字幕前的比例选择：默认保持原比例 */
     const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean }>({ open: false, node: null, ratio: "keep", style: "outline", running: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
@@ -1577,15 +1600,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
         const clips = await Promise.all(
             videos.map(async (node, index) => {
-                const duration = Math.max(0.5, (node.metadata?.durationMs || 0) / 1000 || 10);
+                const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
+                const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : 10;
                 const thumb = node.metadata?.posterKey ? await resolveImageUrl(node.metadata.posterKey, "").catch(() => "") : "";
-                return { id: node.id, title: node.title || `片段 ${index + 1}`, url: node.metadata?.content || "", thumb, duration, start: 0, end: duration };
+                return { id: node.id, title: node.title || `片段 ${index + 1}`, url: node.metadata?.content || "", storageKey: node.metadata?.storageKey, thumb, duration, start: 0, end: duration, keepFull: !hasDuration };
             }),
         );
         const musicOptions = nodesRef.current
             .filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.content)
             .slice(0, 20)
-            .map((node, index) => ({ id: node.id, title: node.title || `音频 ${index + 1}`, url: node.metadata?.content || "" }));
+            .map((node, index) => ({ id: node.id, title: node.title || `音频 ${index + 1}`, url: node.metadata?.content || "", storageKey: node.metadata?.storageKey }));
         setTimeline({ open: true, clips, ratio: "keep", exporting: false, musicOptions });
     }, [message, selectedNodeIds]);
 
@@ -1595,12 +1619,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const { ratio, transition, transitionStyle: style, music, burnSubtitles, subtitleStyle } = options;
             if (!clips.length) return;
             setTimeline((prev) => ({ ...prev, exporting: true }));
+            const jobId = `stitch-${Date.now()}`;
+            useCanvasJobsStore.getState().startJob(jobId, `合成成片 · ${clips.length} 段`, "正在上传片段并调用本地 ffmpeg 拼接…", 25);
             const hide = message.loading(`正在合成 ${clips.length} 段…（本地 ffmpeg）`, 0);
             try {
                 const form = new FormData();
                 form.append("ratio", ratio === "keep" ? "" : ratio);
                 form.append("loudness", "1");
-                form.append("trims", JSON.stringify(clips.map((clip) => ({ start: +clip.start.toFixed(2), end: +clip.end.toFixed(2) }))));
+                form.append("trims", JSON.stringify(clips.map((clip) => (clip.keepFull ? { start: +clip.start.toFixed(2) } : { start: +clip.start.toFixed(2), end: +clip.end.toFixed(2) }))));
                 if (transition > 0) {
                     form.append("transition", transition.toFixed(2));
                     form.append("transitionStyle", style);
@@ -1610,9 +1636,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     form.append("subtitleStyle", subtitleStyle);
                 }
                 if (music) {
-                    const musicBlob = music.file || (music.url ? await (await fetch(music.url)).blob() : null);
+                    const musicBlob = music.file || (await readStoredBlob(music.storageKey, music.url));
                     if (musicBlob) {
-                        form.append("music", new File([musicBlob], music.name.replace(/\.[^.]+$/, "") + ".mp3", { type: musicBlob.type || "audio/mpeg" }));
+                        const ext = musicBlob.type.includes("wav") ? ".wav" : ".mp3";
+                        form.append("music", new File([musicBlob], music.name.replace(/\.[^.]+$/, "") + ext, { type: musicBlob.type || "audio/mpeg" }));
                         form.append("loopMusic", music.loop ? "1" : "0");
                         form.append("musicVolume", String(music.musicVolume));
                         form.append("originalVolume", String(music.originalVolume));
@@ -1621,9 +1648,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                 }
                 for (let index = 0; index < clips.length; index += 1) {
-                    const response = await fetch(clips[index].url);
-                    if (!response.ok) throw new Error(`第 ${index + 1} 段读不出来（可能已被清理）`);
-                    const blob = await response.blob();
+                    const sourceNode = nodesRef.current.find((node) => node.id === clips[index].id);
+                    const blob = await readStoredBlob(clips[index].storageKey || sourceNode?.metadata?.storageKey, clips[index].url);
+                    if (!blob) throw new Error(`第 ${index + 1} 段读不出来（可能已被清理）`);
                     form.append("clip", new File([blob], `clip-${index}.mp4`, { type: blob.type || "video/mp4" }));
                 }
                 const result = await fetch("/local-stitch", { method: "POST", body: form });
@@ -1632,23 +1659,41 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     throw new Error(detail.error || `合成失败（HTTP ${result.status}）`);
                 }
                 const output = await result.blob();
-                const storageKey = `video:${nanoid()}`;
-                await setMediaBlob(storageKey, output);
+                const uploaded = await uploadMediaFile(output, "video");
+                const outWidth = uploaded.width || Number(result.headers.get("X-Video-Width")) || 720;
+                const outHeight = uploaded.height || Number(result.headers.get("X-Video-Height")) || 1280;
                 const cover = await captureVideoCover(output).catch(() => null);
                 const coverFile = cover ? await uploadImage(cover).catch(() => null) : null;
-                const last = clips[clips.length - 1];
-                const anchorNode = nodesRef.current.find((node) => node.id === last.id) || nodesRef.current[0];
+                const sourceNodes = clips
+                    .map((clip) => nodesRef.current.find((node) => node.id === clip.id))
+                    .filter((node): node is CanvasNodeData => Boolean(node));
+                const anchorNode = sourceNodes[sourceNodes.length - 1] || nodesRef.current[0];
+                const outX = sourceNodes.length
+                    ? Math.max(...sourceNodes.map((node) => node.position.x + node.width)) + 360
+                    : (anchorNode?.position.x || 0) + (anchorNode?.width || 360) + 360;
+                const outY = sourceNodes.length
+                    ? Math.round((Math.min(...sourceNodes.map((node) => node.position.y)) + Math.max(...sourceNodes.map((node) => node.position.y))) / 2)
+                    : anchorNode?.position.y || 0;
                 const created = createCanvasNode(
                     CanvasNodeType.Video,
-                    { x: (anchorNode?.position.x || 0) + 260, y: (anchorNode?.position.y || 0) + (anchorNode?.height || 400) + 140 },
-                    { ...videoMetadata({ url: URL.createObjectURL(output), storageKey, bytes: output.size, mimeType: "video/mp4", width: Number(result.headers.get("X-Video-Width")) || 720, height: Number(result.headers.get("X-Video-Height")) || 1280 }), posterKey: coverFile?.storageKey },
+                    { x: outX, y: outY },
+                    { ...videoMetadata({ ...uploaded, width: outWidth, height: outHeight }), posterKey: coverFile?.storageKey },
                 );
+                const sourceIds = sourceNodes.map((node) => node.id);
                 setNodes((prev) => [...prev, fitVideoNode({ ...created, title: `成片 · ${clips.length} 段` })]);
+                if (sourceIds.length) {
+                    setConnections((prev) => [...prev, ...sourceIds.map((fromNodeId) => ({ id: nanoid(), fromNodeId, toNodeId: created.id }))]);
+                }
+                setSelectedNodeIds(new Set([created.id]));
+                setSelectedConnectionId(null);
                 setTimeline({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
+                useCanvasJobsStore.getState().finishJob(jobId, `成片已就绪（${outWidth}×${outHeight}）`, created.id);
                 message.success("成片已生成");
             } catch (error) {
                 setTimeline((prev) => ({ ...prev, exporting: false }));
-                message.error(error instanceof Error ? error.message : "合成失败");
+                const errMsg = error instanceof Error ? error.message : "合成失败";
+                useCanvasJobsStore.getState().failJob(jobId, errMsg);
+                message.error(errMsg);
             } finally {
                 hide();
             }
@@ -1668,6 +1713,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("至少选中两段视频再一键成片");
             return;
         }
+        if (videos.length > 12) {
+            message.warning(`一次最多拼接 12 段视频，当前选中了 ${videos.length} 段，请精简后再试`);
+            return;
+        }
         const audio = picked.find((node) => node.type === CanvasNodeType.Audio);
         setFilmDialog((prev) => ({
             ...prev,
@@ -1678,34 +1727,103 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }));
     }, [message, selectedNodeIds]);
 
-    /** 确认参数后才真正合成 */
+    /** 确认参数后才真正合成（支持单段视频自动配乐或多段视频拼接 + 自动匹配免费配乐） */
     const runOneClickFilm = useCallback(async () => {
         const videos = filmDialog.videoIds
             .map((id) => nodesRef.current.find((node) => node.id === id))
             .filter((node): node is CanvasNodeData => Boolean(node?.metadata?.content));
-        if (videos.length < 2) {
+        if (!videos.length) {
             message.warning("素材不够了，重新选一次");
             setFilmDialog((prev) => ({ ...prev, open: false }));
             return;
         }
         const audio = filmDialog.audioId ? nodesRef.current.find((node) => node.id === filmDialog.audioId) : null;
         const clips: TimelineClip[] = videos.map((node) => {
-            const duration = Math.max(0.5, (node.metadata?.durationMs || 0) / 1000 || 10);
-            return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", thumb: "", duration, start: 0, end: duration };
+            const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
+            const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : 10;
+            return {
+                id: node.id,
+                title: node.title || "片段",
+                url: node.metadata?.content || "",
+                storageKey: node.metadata?.storageKey,
+                thumb: "",
+                duration,
+                start: 0,
+                end: duration,
+                keepFull: !hasDuration,
+            };
         });
-        const music: TimelineMusic | null = audio?.metadata?.content
-            ? { url: audio.metadata.content, name: audio.title || "背景音乐", loop: true, musicVolume: filmDialog.musicVolume / 100, originalVolume: 1, duck: true, duckDepth: filmDialog.duckDepth }
+        let music: TimelineMusic | null = audio?.metadata?.content
+            ? {
+                  url: audio.metadata.content,
+                  storageKey: audio.metadata.storageKey,
+                  name: audio.title || "背景音乐",
+                  loop: filmDialog.loopMusic,
+                  musicVolume: filmDialog.musicVolume / 100,
+                  originalVolume: 1,
+                  duck: true,
+                  duckDepth: filmDialog.duckDepth,
+              }
             : null;
         setFilmDialog((prev) => ({ ...prev, open: false }));
+        if (!music && filmDialog.autoBgm) {
+            const style = filmDialog.autoBgmStyle || "悬疑";
+            const hideBgm = message.loading(`正在自动匹配「${style}」配乐…`, 0);
+            try {
+                const searchRes = await fetch(`/local-bgm/search?q=${encodeURIComponent(style)}&category=music`);
+                const searchData = (await searchRes.json()) as {
+                    items?: Array<{ id: string; title: string; durationMs: number; proxyUrl: string }>;
+                };
+                const tracks = searchData.items || [];
+                const pickedTrack = tracks.find((item) => item.durationMs >= 25_000 && item.durationMs <= 240_000) || tracks[0];
+                if (pickedTrack?.proxyUrl) {
+                    const audioRes = await fetch(pickedTrack.proxyUrl);
+                    if (audioRes.ok) {
+                        const bgmBlob = await audioRes.blob();
+                        const bgmFile = new File([bgmBlob], `${pickedTrack.title.slice(0, 40) || "bgm"}.mp3`, {
+                            type: bgmBlob.type || "audio/mpeg",
+                        });
+                        const uploadedBgm = await uploadMediaFile(bgmFile, "audio");
+                        const first = videos[0];
+                        const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                        const bgmNode: CanvasNodeData = {
+                            id: nanoid(),
+                            type: CanvasNodeType.Audio,
+                            title: `配乐 · ${pickedTrack.title}`,
+                            position: { x: first.position.x, y: first.position.y - audioSpec.height - 48 },
+                            width: Math.min(audioSpec.width, first.width || audioSpec.width),
+                            height: audioSpec.height,
+                            metadata: audioMetadata(uploadedBgm),
+                        };
+                        setNodes((prev) => [...prev, bgmNode]);
+                        music = {
+                            url: uploadedBgm.url,
+                            storageKey: uploadedBgm.storageKey,
+                            name: pickedTrack.title || "背景音乐",
+                            loop: filmDialog.loopMusic,
+                            musicVolume: filmDialog.musicVolume / 100,
+                            originalVolume: 1,
+                            duck: true,
+                            duckDepth: filmDialog.duckDepth,
+                        };
+                    }
+                }
+            } catch (error) {
+                console.warn("一键成片：自动匹配配乐失败", error);
+                message.warning("自动匹配配乐失败，本次按原片声音合成");
+            } finally {
+                hideBgm();
+            }
+        }
         await exportTimeline(clips, {
             ratio: filmDialog.ratio,
-            transition: filmDialog.transition,
+            transition: videos.length > 1 ? filmDialog.transition : 0,
             transitionStyle: filmDialog.transitionStyle,
             music,
             burnSubtitles: filmDialog.burnSubtitles,
             subtitleStyle: filmDialog.subtitleStyle,
         });
-    }, [exportTimeline, filmDialog, message]);
+    }, [exportTimeline, filmDialog, message, setNodes]);
 
 
     /**
@@ -1837,7 +1955,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 message.error("一段都没生成成功，检查生成配置或稍后重试");
                 return;
             }
-            const ordered = [...results].sort((a, b) => a.position.x - b.position.x);
+            // results 已按第 1..N 段顺序收集，直接按段序拼接
+            const ordered = results;
             const clips: TimelineClip[] = ordered.map((node) => {
                 const duration = Math.max(0.5, (node.metadata?.durationMs || 0) / 1000 || 10);
                 return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", thumb: "", duration, start: 0, end: duration };
@@ -1869,31 +1988,105 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("生成器还没准备好，请稍后重试");
             return;
         }
+        const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
+        const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
+        if (!imageModel || !videoModel) {
+            message.warning("请先选择可用的图片模型和视频模型");
+            return;
+        }
         setAutoFilmOpen(false);
-        const hide = message.loading("智能成片：正在生成角色三视图…", 0);
+        const jobId = `autofilm-${Date.now()}`;
+        const jobsStore = useCanvasJobsStore.getState();
+        jobsStore.startJob(jobId, `智能成片 · ${autoSegments} 段`, "正在规划电影分镜与角色设定…", 5);
+        const hide = message.loading("智能成片：正在规划电影分镜与角色设定…", 0);
         try {
-            const [heroPrompt, rivalPrompt] = buildTurnaroundPrompts(premise);
+            // ① 若已配文本模型，先由 LLM 导演写出有起承转合、景别递进的电影分镜；失败则平滑降级到内置高反差模板
+            let directorPlan: DirectorPlan | null = null;
+            const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+            if (isAiConfigReady(textConfig, textConfig.model)) {
+                try {
+                    let raw = "";
+                    await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre) }], (delta) => {
+                        raw += delta;
+                    });
+                    directorPlan = parseDirectorPlan(raw, autoSegments);
+                } catch (error) {
+                    console.warn("智能成片：导演分镜规划降级到内置模板", error);
+                }
+            }
+
+            const [heroPrompt, rivalPrompt] = directorPlan
+                ? buildTurnaroundPromptsFromPlan(premise, directorPlan)
+                : buildTurnaroundPrompts(premise, autoGenre);
+            jobsStore.updateJob(jobId, { detail: "正在生成主角与对手三视图…", progress: 15 });
             const imgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-            const heroNode = createCanvasNode(CanvasNodeType.Image, { x: 0, y: 0 }, { prompt: heroPrompt, model: autoImageModel });
+            const startX = nodesRef.current.length ? Math.max(...nodesRef.current.map((item) => item.position.x + item.width)) + 160 : 0;
+            const startY = nodesRef.current.length ? Math.min(...nodesRef.current.map((item) => item.position.y)) : 0;
+            const heroNode = createCanvasNode(CanvasNodeType.Image, { x: startX, y: startY }, { prompt: heroPrompt, model: imageModel });
             heroNode.title = "主角·三视图";
-            const rivalNode = createCanvasNode(CanvasNodeType.Image, { x: 0, y: imgSpec.height + 80 }, { prompt: rivalPrompt, model: autoImageModel });
+            const rivalNode = createCanvasNode(CanvasNodeType.Image, { x: startX, y: startY + imgSpec.height + 80 }, { prompt: rivalPrompt, model: imageModel });
             rivalNode.title = "对手·三视图";
             setNodes((prev) => [...prev, heroNode, rivalNode]);
+            setSelectedNodeIds(new Set([heroNode.id, rivalNode.id]));
             await new Promise((resolve) => setTimeout(resolve, 200));
             await gen(heroNode.id, "image", heroPrompt);
             await gen(rivalNode.id, "image", rivalPrompt);
             await new Promise((resolve) => setTimeout(resolve, 400));
 
-            const segPrompts = buildSegmentPrompts(premise);
+            const heroDone = nodesRef.current.find((item) => item.id === heroNode.id)?.metadata?.content;
+            const rivalDone = nodesRef.current.find((item) => item.id === rivalNode.id)?.metadata?.content;
+            if (!heroDone && !rivalDone) {
+                hide();
+                const err = "角色三视图均未生成成功，已停止后续分镜生成；请检查图片模型配置后重试";
+                jobsStore.failJob(jobId, err);
+                message.error(err);
+                return;
+            }
+
+            const useExternalVoice = autoAutoVoice && !autoMusicNodeId;
+            const stripNativeDialogue = (text: string) =>
+                useExternalVoice
+                    ? text.replace(/，?台词：[^。\n]+[。]?/g, "，无对白，纯写实环境与动作声效。")
+                    : text;
+            const userEditedShots = autoDraftOpen && autoDraftShots.length === autoSegments && autoDraftShots.every((item) => item.prompt.trim().length > 0);
+            const rawShots = userEditedShots
+                ? autoDraftShots.map((shot, index) => ({ title: shot.title || `镜${index + 1}`, prompt: shot.prompt.trim() }))
+                : directorPlan
+                  ? directorPlan.shots
+                  : buildSegmentShots(premise, autoSegments, autoGenre);
+            const shots = rawShots.map((shot) => ({ ...shot, prompt: stripNativeDialogue(shot.prompt) }));
+            const genre = detectFilmGenre(premise, autoGenre);
+            const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
-            const baseX = imgSpec.width + 260;
-            const configs = segPrompts.map((seg, index) => {
+            const baseX = startX + imgSpec.width + 260;
+            const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", autoRatio) || "720x1280";
+            const configs = shots.map((shot, index) => {
+                const fullSeg = assembleCinemaPrompt({
+                    shotPrompt: shot.prompt,
+                    scene: sceneText,
+                    genre,
+                    ratio: autoRatio,
+                    segmentIndex: index,
+                    totalSegments: shots.length,
+                    styleOverride: directorPlan?.style,
+                    heroNodeId: heroNode.id,
+                    rivalNodeId: rivalNode.id,
+                });
                 const created = createCanvasNode(
                     CanvasNodeType.Config,
-                    { x: baseX + index * (cfgSpec.width + 60), y: 0 },
-                    { generationMode: "video", prompt: seg, composerContent: seg, model: autoVideoModel },
+                    // 纵向排布配置卡，每张卡右侧自然留出生成视频的空间，互不遮挡
+                    { x: baseX, y: startY + index * (cfgSpec.height + 180) },
+                    {
+                        generationMode: "video",
+                        videoMode: "reference",
+                        size: targetVideoSize,
+                        prompt: fullSeg,
+                        composerContent: fullSeg,
+                        model: videoModel,
+                        count: autoTakes,
+                    },
                 );
-                created.title = `第 ${index + 1} 段`;
+                created.title = shot.title || `镜${index + 1}`;
                 return created;
             });
             setNodes((prev) => [...prev, ...configs]);
@@ -1908,44 +2101,218 @@ const loadedProjectIdRef = useRef<string | null>(null);
             await new Promise((resolve) => setTimeout(resolve, 400));
 
             const results: CanvasNodeData[] = [];
-            const hide2 = message.loading(`智能成片：正在逐段生成 ${configs.length} 段视频（Muse 串行，请耐心等待）…`, 0);
+            const hide2 = message.loading(`智能成片：正在逐段生成 ${configs.length} 段电影分镜${directorPlan ? "（已启用导演分镜 + 尾帧衔接）" : ""}${autoTakes > 1 ? `（每段 ${autoTakes} 条候选）` : ""}…`, 0);
             for (let index = 0; index < configs.length; index += 1) {
-                const cfg = configs[index];
+                const cfg = nodesRef.current.find((item) => item.id === configs[index].id) || configs[index];
                 const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
+                jobsStore.updateJob(jobId, {
+                    detail: `正在生成 ${cfg.title || `镜${index + 1}`}（${index + 1}/${configs.length}）…`,
+                    progress: Math.round(25 + (index / configs.length) * 60),
+                });
                 try {
                     await gen(cfg.id, "video", prompt);
-                    const findChild = () => {
-                        const edge = connectionsRef.current.find((item) => item.fromNodeId === cfg.id);
-                        const child = edge ? nodesRef.current.find((node) => node.id === edge.toNodeId) : undefined;
-                        return child && child.type === CanvasNodeType.Video && child.metadata?.content ? child : null;
+                    // 每段可能生成多条候选：取该配置节点连出的全部视频子节点，按最长时长挑最好的一条
+                    const candidates = () => {
+                        const edgeIds = new Set(connectionsRef.current.filter((item) => item.fromNodeId === cfg.id).map((item) => item.toNodeId));
+                        return nodesRef.current.filter((node) => edgeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content);
                     };
-                    let found: CanvasNodeData | null = findChild();
-                    for (let wait = 0; !found && wait < 30; wait += 1) {
+                    let list: CanvasNodeData[] = candidates();
+                    for (let wait = 0; !list.length && wait < 30; wait += 1) {
                         await new Promise((resolve) => setTimeout(resolve, 500));
-                        found = findChild();
+                        list = candidates();
                     }
-                    if (found) results.push(found);
+                    if (list.length) {
+                        const best = [...list].sort((a, b) => (b.metadata?.durationMs || 0) - (a.metadata?.durationMs || 0))[0];
+                        results.push(best);
+                        // 尾帧视觉衔接：把本段末帧抽成参考图连给下一段配置，让场景光影与上一镜自然延续
+                        const nextCfg = configs[index + 1];
+                        if (nextCfg) {
+                            try {
+                                const videoBlob = await readStoredBlob(best.metadata?.storageKey, best.metadata?.content);
+                                if (videoBlob) {
+                                    const tempUrl = URL.createObjectURL(videoBlob);
+                                    try {
+                                        const frameBlob = await captureVideoFrame(tempUrl, "last", 0);
+                                        const uploadedFrame = await uploadImage(frameBlob);
+                                        const tailNode = createCanvasNode(
+                                            CanvasNodeType.Image,
+                                            { x: baseX - 220, y: nextCfg.position.y + 40 },
+                                            imageMetadata(uploadedFrame),
+                                        );
+                                        tailNode.title = `第 ${index + 1} 段·尾帧`;
+                                        tailNode.width = 160;
+                                        tailNode.height = Math.max(90, Math.round(160 * ((uploadedFrame.height || 16) / (uploadedFrame.width || 9))));
+                                        const nextShot = shots[index + 1];
+                                        const rebuilt = assembleCinemaPrompt({
+                                            shotPrompt: nextShot?.prompt || "",
+                                            scene: sceneText,
+                                            genre,
+                                            ratio: autoRatio,
+                                            segmentIndex: index + 1,
+                                            totalSegments: shots.length,
+                                            styleOverride: directorPlan?.style,
+                                            heroNodeId: heroNode.id,
+                                            rivalNodeId: rivalNode.id,
+                                            tailFrameNodeId: tailNode.id,
+                                        });
+                                        setNodes((prev) => [
+                                            ...prev.map((item) =>
+                                                item.id === nextCfg.id
+                                                    ? {
+                                                          ...item,
+                                                          metadata: {
+                                                              ...item.metadata,
+                                                              prompt: rebuilt,
+                                                              composerContent: rebuilt,
+                                                          },
+                                                      }
+                                                    : item,
+                                            ),
+                                            tailNode,
+                                        ]);
+                                        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: tailNode.id, toNodeId: nextCfg.id }]);
+                                        await new Promise((resolve) => setTimeout(resolve, 200));
+                                    } finally {
+                                        URL.revokeObjectURL(tempUrl);
+                                    }
+                                }
+                            } catch (error) {
+                                console.warn("智能成片：提取尾帧衔接失败，跳过继续", error);
+                            }
+                        }
+                    }
                 } catch (error) {
                     console.warn("智能成片某段生成失败", error);
                 }
             }
             hide2();
             if (!results.length) {
-                message.error("一段都没生成成功，检查图片/视频模型配置后重试");
+                const err = "一段都没生成成功，检查图片/视频模型配置后重试";
+                jobsStore.failJob(jobId, err);
+                message.error(err);
                 return;
             }
-            const ordered = [...results].sort((a, b) => a.position.x - b.position.x);
+            // results 已按第 1..N 段顺序收集，直接按段序拼接
+            const ordered = results;
             const clips: TimelineClip[] = ordered.map((node) => {
-                const duration = Math.max(0.5, (node.metadata?.durationMs || 0) / 1000 || 10);
-                return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", thumb: "", duration, start: 0, end: duration };
+                const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
+                const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : 10;
+                return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", storageKey: node.metadata?.storageKey, thumb: "", duration, start: 0, end: duration, keepFull: !hasDuration };
             });
-            await exportTimeline(clips, { ratio: "9:16", transition: 0, transitionStyle: "fade", music: null, burnSubtitles: true, subtitleStyle: "outline" });
-            message.success("智能成片成片完成");
+            // 配乐 / 电影旁白：
+            // 1) 若用户手动选了配乐节点，直接使用；
+            // 2) 未手动选且开启「自动配对应题材配乐」时，按当前题材自动从免费配乐库拉一首对应风格的音乐入画布并做 14dB 自动闪避混音；
+            // 3) 仅在用户主动开启「额外叠加本地旁白轨」且无配乐时，才合成外部 TTS 旁白。
+            const musicNode = autoMusicNodeId ? nodesRef.current.find((node) => node.id === autoMusicNodeId) : undefined;
+            let music: TimelineMusic | null = musicNode?.metadata?.content
+                ? { url: musicNode.metadata.content, storageKey: musicNode.metadata.storageKey, name: musicNode.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
+                : null;
+            if (!music && autoMatchBgm && !autoAutoVoice) {
+                const keyword = genreBgmKeyword(genre);
+                jobsStore.updateJob(jobId, { detail: `正在自动匹配「${keyword}」题材电影配乐…`, progress: 88 });
+                const hideBgm = message.loading(`智能成片：正在匹配「${keyword}」电影配乐…`, 0);
+                try {
+                    const searchRes = await fetch(`/local-bgm/search?q=${encodeURIComponent(keyword)}&category=music`);
+                    const searchData = (await searchRes.json()) as {
+                        items?: Array<{ id: string; title: string; durationMs: number; proxyUrl: string }>;
+                    };
+                    const tracks = searchData.items || [];
+                    const pickedTrack =
+                        tracks.find((item) => item.durationMs >= 25_000 && item.durationMs <= 240_000) || tracks[0];
+                    if (pickedTrack?.proxyUrl) {
+                        const audioRes = await fetch(pickedTrack.proxyUrl);
+                        if (audioRes.ok) {
+                            const bgmBlob = await audioRes.blob();
+                            const bgmFile = new File([bgmBlob], `${pickedTrack.title.slice(0, 40) || "bgm"}.mp3`, {
+                                type: bgmBlob.type || "audio/mpeg",
+                            });
+                            const uploadedBgm = await uploadMediaFile(bgmFile, "audio");
+                            const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                            const bgmNode: CanvasNodeData = {
+                                id: nanoid(),
+                                type: CanvasNodeType.Audio,
+                                title: `配乐 · ${pickedTrack.title}`,
+                                position: { x: startX, y: startY + (imgSpec.height + 80) * 2 + 24 },
+                                width: Math.min(audioSpec.width, imgSpec.width),
+                                height: audioSpec.height,
+                                metadata: audioMetadata(uploadedBgm),
+                            };
+                            setNodes((prev) => [...prev, bgmNode]);
+                            music = {
+                                url: uploadedBgm.url,
+                                storageKey: uploadedBgm.storageKey,
+                                name: pickedTrack.title || "背景音乐",
+                                loop: true,
+                                musicVolume: 0.35,
+                                originalVolume: 1,
+                                duck: true,
+                                duckDepth: 14,
+                            };
+                        }
+                    }
+                } catch (error) {
+                    console.warn("智能成片：自动匹配配乐失败，退回原片声音", error);
+                } finally {
+                    hideBgm();
+                }
+            }
+            if (!music && autoAutoVoice) {
+                const narrationScript = (autoDraftOpen && autoDraftNarration.trim()) || directorPlan?.narration || buildFilmNarration(premise, genre);
+                if (narrationScript.trim()) {
+                    jobsStore.updateJob(jobId, { detail: "正在合成外部旁白音轨…", progress: 88 });
+                    const hideVoice = message.loading("智能成片：正在合成电影旁白/对白音轨…", 0);
+                    try {
+                        const health = (await fetch("/tts/health", { method: "POST", cache: "no-store" })
+                            .then((response) => (response.ok ? response.json() : null))
+                            .catch(() => null)) as { ready?: boolean } | null;
+                        const engine = health?.ready ? "cosy" : "edge";
+                        const voiceResult = (await fetch("/tts/script", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ text: narrationScript, engine }),
+                        }).then((response) => response.json())) as { audio?: string; error?: { message?: string } };
+                        if (voiceResult.audio) {
+                            const voiceBlob = await (await fetch(voiceResult.audio)).blob();
+                            const uploadedVoice = await uploadMediaFile(voiceBlob, "audio");
+                            const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                            const voiceNode: CanvasNodeData = {
+                                id: nanoid(),
+                                type: CanvasNodeType.Audio,
+                                title: "电影旁白·对白",
+                                position: { x: startX, y: startY + (imgSpec.height + 80) * 2 + 24 },
+                                width: Math.min(audioSpec.width, imgSpec.width),
+                                height: audioSpec.height,
+                                metadata: audioMetadata(uploadedVoice),
+                            };
+                            setNodes((prev) => [...prev, voiceNode]);
+                            music = {
+                                url: uploadedVoice.url,
+                                storageKey: uploadedVoice.storageKey,
+                                name: voiceNode.title || "电影旁白",
+                                loop: false,
+                                musicVolume: 1,
+                                originalVolume: 0.35,
+                                duck: false,
+                                duckDepth: 0,
+                            };
+                        }
+                    } catch (error) {
+                        console.warn("智能成片：自动合成旁白失败，退回原片声音", error);
+                    } finally {
+                        hideVoice();
+                    }
+                }
+            }
+            jobsStore.updateJob(jobId, { detail: "正在拼接最终成片…", progress: 94 });
+            await exportTimeline(clips, { ratio: autoRatio, transition: 0.2, transitionStyle: "fade", music, burnSubtitles: autoBurnSubtitles, subtitleStyle: "outline" });
+            jobsStore.finishJob(jobId, `已完成 ${results.length} 段电影成片`);
         } catch (error) {
             hide();
-            message.error(error instanceof Error ? error.message : "智能成片失败");
+            const err = error instanceof Error ? error.message : "智能成片失败";
+            jobsStore.failJob(jobId, err);
+            message.error(err);
         }
-    }, [autoPremise, autoImageModel, autoVideoModel, exportTimeline, message]);
+    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoTakes, autoRatio, autoGenre, autoMusicNodeId, autoMatchBgm, autoBurnSubtitles, autoAutoVoice, autoDraftOpen, autoDraftShots, autoDraftNarration, effectiveConfig, exportTimeline, message]);
 
 
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
@@ -1965,9 +2332,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
             const hide = message.loading("正在本地识别语音并烧字幕…（离线运行，可能要一两分钟）", 0);
             try {
-                const response = await fetch(source);
-                if (!response.ok) throw new Error("源视频读不出来（可能已被清理）");
-                const blob = await response.blob();
+                const blob = await readStoredBlob(node.metadata?.storageKey, source);
+                if (!blob) throw new Error("源视频读不出来（可能已被清理）");
                 const form = new FormData();
                 form.append("video", new File([blob], "in.mp4", { type: blob.type || "video/mp4" }));
                 form.append("maxChars", "14");
@@ -2063,9 +2429,19 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const sources: string[] = [];
         const signatures: Array<Awaited<ReturnType<typeof computeShotSignature>> | null> = [];
         for (const node of picked) {
-            const url = node.type === CanvasNodeType.Video && node.metadata?.posterKey
-                ? await resolveImageUrl(node.metadata.posterKey, "").catch(() => "")
-                : await resolveImageUrl(node.metadata?.storageKey, node.metadata?.content || "").catch(() => "");
+            let url = "";
+            if (node.type === CanvasNodeType.Video) {
+                if (node.metadata?.posterKey) {
+                    url = await resolveImageUrl(node.metadata.posterKey, "").catch(() => "");
+                }
+                if (!url) {
+                    const videoBlob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content).catch(() => null);
+                    const cover = videoBlob ? await captureVideoCover(videoBlob).catch(() => null) : null;
+                    if (cover) url = URL.createObjectURL(cover);
+                }
+            } else {
+                url = await resolveImageUrl(node.metadata?.storageKey, node.metadata?.content || "").catch(() => "");
+            }
             sources.push(url || "");
             signatures.push(url ? await computeShotSignature(url).catch(() => null) : null);
         }
@@ -4388,6 +4764,327 @@ const loadedProjectIdRef = useRef<string | null>(null);
     }
     const retainedPreview = retainedPreviewRef.current;
 
+    const runVoiceScript = () => {
+        // 「配全本」：选中的几段文字按画布上从上到下、从左到右的顺序连成一篇，
+        // 按「角色：台词」拆句、每个角色自动分一个音色，合成一条完整音轨。
+        const picked = nodes
+            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim())
+            .sort((a, b) => (Math.abs(a.position.y - b.position.y) > 40 ? a.position.y - b.position.y : a.position.x - b.position.x));
+        if (!picked.length) {
+            message.warning("先选中一段或几段文字。写成「角色：台词」每行一句，会给每个角色分不同的声音。");
+            return;
+        }
+        const script = picked.map((node) => (node.metadata?.content || "").trim()).join("\n");
+        const key = `voice-script-${Date.now()}`;
+        message.open({ key, type: "loading", content: "正在配全本，一句一句合成…", duration: 0 });
+        void (async () => {
+            try {
+                const health = (await fetch("/tts/health", { method: "POST", cache: "no-store" })
+                    .then((response) => (response.ok ? response.json() : null))
+                    .catch(() => null)) as { ready?: boolean } | null;
+                const engine = health?.ready ? "cosy" : "edge";
+                const result = (await fetch("/tts/script", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ text: script, engine }),
+                }).then((response) => response.json())) as {
+                    audio?: string;
+                    duration?: number;
+                    voices?: Record<string, string>;
+                    segments?: Array<{ role: string; text: string; start: number; end: number }>;
+                    error?: { message?: string };
+                };
+                if (!result.audio) throw new Error(result.error?.message || "配全本失败");
+                const blob = await (await fetch(result.audio)).blob();
+                const audio = await uploadMediaFile(blob, "audio");
+                const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                const right = Math.max(...picked.map((node) => node.position.x + node.width)) + 96;
+                const top = Math.min(...picked.map((node) => node.position.y));
+                const audioId = nanoid();
+                const sheetId = nanoid();
+                const sheet = (result.segments || [])
+                    .map((item) => `[${item.start.toFixed(2)}–${item.end.toFixed(2)}] ${item.role}：${item.text}`)
+                    .join("\n");
+                const cast = Object.entries(result.voices || {}).map(([role, voice]) => `${role} → ${voice}`).join("\n");
+                setNodes((prev) => [
+                    ...prev,
+                    {
+                        id: audioId,
+                        type: CanvasNodeType.Audio,
+                        title: `配全本 · ${Object.keys(result.voices || {}).length} 个角色`,
+                        position: { x: right, y: top },
+                        width: spec.width,
+                        height: spec.height,
+                        metadata: audioMetadata(audio),
+                    },
+                    {
+                        ...createCanvasNode(CanvasNodeType.Text, { x: right, y: top + spec.height + 48 }, { content: `【配音表】\n${cast}\n\n【时间轴】\n${sheet}` }),
+                        id: sheetId,
+                        title: "配音时间轴",
+                    },
+                ]);
+                setConnections((prev) => [
+                    ...prev,
+                    ...picked.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: audioId })),
+                    { id: nanoid(), fromNodeId: audioId, toNodeId: sheetId },
+                ]);
+                setSelectedNodeIds(new Set([audioId]));
+                setSelectedConnectionId(null);
+                message.success({
+                    key,
+                    content: `配好了：${result.segments?.length || 0} 句 / ${Math.round(result.duration || 0)} 秒（${engine === "cosy" ? "本地真人音色" : "Edge 音色"}）`,
+                    duration: 5,
+                });
+            } catch (error) {
+                message.error({ key, content: error instanceof Error ? error.message : "配全本失败", duration: 8 });
+            }
+        })();
+    };
+
+    const runPromoFilm = () => {
+        const picked = nodes
+            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content)
+            .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
+        if (picked.length < 6) {
+            message.warning("至少选 6 张图：牌流正好六拍，最多取前 12 张。");
+            return;
+        }
+        const sources = picked.slice(0, 12);
+        const key = `guanmo-${Date.now()}`;
+        message.open({ key, type: "loading", content: "正在把画面送去渲染…", duration: 0 });
+        void (async () => {
+            try {
+                const cards: Array<{ title: string; sub: string; image: string }> = [];
+                for (const [index, node] of sources.entries()) {
+                    const blob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
+                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，先取消选中重选一次`);
+                    const rawTitle = (node.title || "").trim();
+                    const generic = !rawTitle || /^(图片|图像|画布图片|生成图片|image)$/i.test(rawTitle);
+                    cards.push({
+                        title: generic ? `画面 ${index + 1}` : rawTitle.slice(0, 6),
+                        sub: `Frame ${String(index + 1).padStart(2, "0")}`,
+                        image: await blobToRenderDataUrl(blob),
+                    });
+                }
+
+                const start = (await fetch("/guanmo/render", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ cards }),
+                }).then((response) => response.json())) as { id?: string; error?: { message?: string } };
+                if (!start.id) throw new Error(start.error?.message || "渲染任务没能启动");
+
+                let state = "rendering";
+                let frames = 0;
+                let total = 0;
+                while (state === "rendering") {
+                    await new Promise((resolve) => setTimeout(resolve, 3000));
+                    const status = (await fetch("/guanmo/status", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ id: start.id }),
+                    }).then((response) => response.json())) as { state?: string; frames?: number; total?: number; error?: string };
+                    state = status.state || "error";
+                    frames = status.frames || 0;
+                    total = status.total || 0;
+                    if (state === "error") throw new Error(status.error || "渲染失败");
+                    const left = total ? Math.max(1, Math.ceil(((total - frames) * 0.4) / 60)) : 6;
+                    message.open({ key, type: "loading", content: total ? `正在渲染 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在渲染，还要约 6 分钟", duration: 0 });
+                }
+
+                const response = await fetch(`/guanmo/file?id=${start.id}`);
+                if (!response.ok) throw new Error("成片读不出来");
+                const video = await uploadMediaFile(await response.blob(), "video");
+                const size = fitNodeSize(video.width || 1920, video.height || 1080, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                const id = nanoid();
+                setNodes((prev) => [
+                    ...prev,
+                    {
+                        id,
+                        type: CanvasNodeType.Video,
+                        title: "15 秒片",
+                        position: { x: Math.max(...sources.map((node) => node.position.x + node.width)) + 96, y: Math.min(...sources.map((node) => node.position.y)) },
+                        ...size,
+                        metadata: videoMetadata(video),
+                    },
+                ]);
+                setConnections((prev) => [...prev, ...sources.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: id }))]);
+                setSelectedNodeIds(new Set([id]));
+                setSelectedConnectionId(null);
+                message.success({ key, content: `成片出来了：${size.width}×${size.height}，已连在这几张图后面`, duration: 5 });
+            } catch (error) {
+                message.error({ key, content: error instanceof Error ? error.message : "出片失败", duration: 8 });
+            }
+        })();
+    };
+
+    const runCaption = () => {
+        const textCandidates = nodes.filter(
+            (node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim().length > 3,
+        );
+        const timelinePick = textCandidates
+            .map((node) => ({ node, cues: parseTimelineSheet(node.metadata?.content || "") }))
+            .find((item) => item.cues.length > 0);
+        const textNode = timelinePick?.node || textCandidates[0];
+        const timings = timelinePick?.cues.map((cue) => ({ text: cue.text, start: cue.start, end: cue.end })) || [];
+        const audioNode = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Audio && node.metadata?.content);
+        if (!audioNode) {
+            message.warning("先选一个音频节点：字幕是按这条音的时间走的。可以再选一段文字当稿子。");
+            return;
+        }
+        if (!textNode) {
+            message.warning("再选一段文字当稿子：没有文字就排不出字幕。");
+            return;
+        }
+        const script = (timings.length ? timings.map((item) => item.text).join("\n") : textNode.metadata?.content || "").trim();
+        if (script.length > 3000) {
+            message.warning(`稿子太长了（${script.length} 字），先控制在 3000 字以内。`);
+            return;
+        }
+        const key = `caption-${Date.now()}`;
+        message.open({ key, type: "loading", content: "正在读这段音、排字幕…", duration: 0 });
+        void (async () => {
+            try {
+                const blob = audioNode.metadata?.storageKey
+                    ? await getMediaBlob(audioNode.metadata.storageKey)
+                    : await (await fetch(audioNode.metadata?.content || "")).blob();
+                if (!blob) throw new Error("这条音频读不出来，取消选中重选一次");
+                const audio = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result || ""));
+                    reader.onerror = () => reject(new Error("音频读不出来"));
+                    reader.readAsDataURL(blob);
+                });
+
+                const start = (await fetch("/guanmo/caption", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ text: script, audio, style: "paper", ...(timings.length ? { timings } : {}) }),
+                }).then((response) => response.json())) as { id?: string; error?: { message?: string } };
+                if (!start.id) throw new Error(start.error?.message || "字幕片没能启动");
+
+                let state = "rendering";
+                let frames = 0;
+                let total = 0;
+                while (state === "rendering") {
+                    await new Promise((resolve) => setTimeout(resolve, 3000));
+                    const status = (await fetch("/guanmo/status", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ id: start.id }),
+                    }).then((response) => response.json())) as { state?: string; frames?: number; total?: number; error?: string };
+                    state = status.state || "error";
+                    frames = status.frames || 0;
+                    total = status.total || 0;
+                    if (state === "error") throw new Error(status.error || "出字幕片失败");
+                    const left = total ? Math.max(1, Math.ceil(((total - frames) * 0.35) / 60)) : 3;
+                    message.open({ key, type: "loading", content: total ? `正在出字幕 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在出字幕，约 3 分钟", duration: 0 });
+                }
+
+                const response = await fetch(`/guanmo/file?id=${start.id}`);
+                if (!response.ok) throw new Error("字幕片读不出来");
+                const video = await uploadMediaFile(await response.blob(), "video");
+                const size = fitNodeSize(video.width || 1080, video.height || 1920, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                const id = nanoid();
+                setNodes((prev) => [
+                    ...prev,
+                    {
+                        id,
+                        type: CanvasNodeType.Video,
+                        title: "字幕片",
+                        position: {
+                            x: Math.max(textNode.position.x + textNode.width, audioNode.position.x + audioNode.width) + 96,
+                            y: Math.min(textNode.position.y, audioNode.position.y),
+                        },
+                        ...size,
+                        metadata: videoMetadata(video),
+                    },
+                ]);
+                setConnections((prev) => [
+                    ...prev,
+                    { id: nanoid(), fromNodeId: textNode.id, toNodeId: id },
+                    { id: nanoid(), fromNodeId: audioNode.id, toNodeId: id },
+                ]);
+                setSelectedNodeIds(new Set([id]));
+                setSelectedConnectionId(null);
+                message.success({
+                    key,
+                    content: timings.length
+                        ? `字幕片出来了：${size.width}×${size.height}，字幕已按配音时间轴精确对齐`
+                        : `字幕片出来了：${size.width}×${size.height}，字幕已经按这段音排好`,
+                    duration: 5,
+                });
+            } catch (error) {
+                message.error({ key, content: error instanceof Error ? error.message : "出字幕片失败", duration: 8 });
+            }
+        })();
+    };
+
+    const runCardset = () => {
+        const picks = nodes
+            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content)
+            .slice(0, 9);
+        if (picks.length < 2) {
+            message.warning("至少选 2 张图：第一张当封面，中间是内容，最后一张当收尾。");
+            return;
+        }
+        const textNode = nodes.find(
+            (node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim(),
+        );
+        const lines = (textNode?.metadata?.content || "")
+            .split(/\n+/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+        const key = `cardset-${Date.now()}`;
+        message.open({ key, type: "loading", content: "正在排图文卡…", duration: 0 });
+        void (async () => {
+            try {
+                const cards: Array<{ title: string; body: string; image: string }> = [];
+                for (const [index, node] of picks.entries()) {
+                    const blob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
+                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，取消选中重选一次`);
+                    const rawTitle = (node.title || "").trim();
+                    const generic = !rawTitle || /^(图片|图像|画布图片|生成图片|image)$/i.test(rawTitle);
+                    cards.push({
+                        title: (lines[index] || (generic ? "" : rawTitle)).slice(0, 40),
+                        body: "",
+                        image: await blobToRenderDataUrl(blob, 1440),
+                    });
+                }
+
+                const response = (await fetch("/guanmo/cardset", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ kicker: currentProject?.title || "灵境画布", cards }),
+                }).then((item) => item.json())) as { id?: string; files?: string[]; error?: { message?: string } };
+                if (!response.id || !response.files?.length) throw new Error(response.error?.message || "没有生成卡片");
+
+                const created: CanvasNodeData[] = [];
+                const originX = Math.max(...picks.map((node) => node.position.x + node.width)) + 96;
+                const originY = Math.min(...picks.map((node) => node.position.y));
+                for (const [index, name] of response.files.entries()) {
+                    const png = await fetch(`/guanmo/cardset-file?id=${response.id}&name=${name}`);
+                    if (!png.ok) throw new Error(`第 ${index + 1} 张卡读不出来`);
+                    const uploaded = await uploadImage(await png.blob());
+                    created.push({
+                        id: nanoid(),
+                        type: CanvasNodeType.Image,
+                        title: `图文 ${String(index + 1).padStart(2, "0")}`,
+                        position: { x: originX + (index % 3) * 380, y: originY + Math.floor(index / 3) * 520 },
+                        ...fitNodeSize(uploaded.width, uploaded.height, 360, 480),
+                        metadata: imageMetadata(uploaded),
+                    });
+                }
+                setNodes((prev) => [...prev, ...created]);
+                setSelectedNodeIds(new Set(created.map((node) => node.id)));
+                setSelectedConnectionId(null);
+                message.success({ key, content: `出了 ${created.length} 张图文卡（1080×1440）`, duration: 5 });
+            } catch (error) {
+                message.error({ key, content: error instanceof Error ? error.message : "出图文失败", duration: 7 });
+            }
+        })();
+    };
+
     if (!projectLoaded) return <CanvasRefreshShell />;
 
     return (
@@ -4571,6 +5268,23 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || Boolean(referencePickerNodeId) || expandedBatchNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}
                     viewport={viewport}
                     onAddSubtitle={openSubtitleDialog}
+                    onAutoBgmVideo={(node) => {
+                        if (!node.metadata?.content) {
+                            message.warning("这个节点还没有视频");
+                            return;
+                        }
+                        setFilmDialog((prev) => ({
+                            ...prev,
+                            open: true,
+                            videoIds: [node.id],
+                            audioId: null,
+                            audioTitle: "自动匹配免费配乐",
+                            ratio: "keep",
+                            transition: 0,
+                            burnSubtitles: false,
+                            autoBgm: true,
+                        }));
+                    }}
                     onAudioToText={audioNodeToText}
                     onSpeakText={(node) => {
                         // 「开口」：文本节点直接出声。走的是生成音频那条现成链路
@@ -4675,6 +5389,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         canBatchFilm={selectedNodes.filter((node) => node.type === CanvasNodeType.Config && (node.metadata?.generationMode || "video") === "video").length >= 1}
                         onBatchFilm={batchFilm}
                         onTimeline={openTimeline}
+                        canPromoFilm={studioReady}
+                        onVoiceScript={runVoiceScript}
+                        onCaption={runCaption}
+                        onPromoFilm={runPromoFilm}
+                        onCardset={runCardset}
                         canCheckConsistency={selectedNodes.filter((node) => node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video).length >= 2}
                         onCheckConsistency={checkShotConsistency}
                         nodes={selectedNodes}
@@ -4800,6 +5519,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
                     {filmDialog.audioId ? (
                         <div className="mt-2 space-y-1">
+                            <div className="mb-1 flex items-center gap-2 text-xs text-stone-500">
+                                <span>音频循环铺满整片（配音/旁白建议关闭）</span>
+                                <Switch size="small" checked={filmDialog.loopMusic} onChange={(checked) => setFilmDialog((prev) => ({ ...prev, loopMusic: checked }))} />
+                            </div>
                             <label className="block text-[11px] text-stone-500">
                                 音乐音量 {filmDialog.musicVolume}%
                                 <Slider min={0} max={100} value={filmDialog.musicVolume} onChange={(value) => setFilmDialog((prev) => ({ ...prev, musicVolume: value }))} tooltip={{ formatter: (value) => `${value}%` }} />
@@ -4810,7 +5533,44 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             </label>
                         </div>
                     ) : (
-                        <p className="mt-2 text-[11px] text-stone-400">没有选中音频节点，这次成片不带背景音乐。想配乐就再选一个音频节点。</p>
+                        <div className="mt-2 space-y-2 rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
+                            <div className="flex items-center justify-between gap-2 text-xs text-stone-500">
+                                <span>自动匹配免费电影配乐（说话自动压低音乐）</span>
+                                <Switch size="small" checked={filmDialog.autoBgm} onChange={(checked) => setFilmDialog((prev) => ({ ...prev, autoBgm: checked }))} />
+                            </div>
+                            {filmDialog.autoBgm ? (
+                                <>
+                                    <div className="flex items-center gap-2 text-xs text-stone-500">
+                                        <span>配乐风格</span>
+                                        <Select
+                                            size="small"
+                                            value={filmDialog.autoBgmStyle}
+                                            style={{ width: 150 }}
+                                            onChange={(value) => setFilmDialog((prev) => ({ ...prev, autoBgmStyle: value }))}
+                                            options={[
+                                                { value: "悬疑", label: "悬疑谍战" },
+                                                { value: "古风", label: "古风权谋" },
+                                                { value: "科幻", label: "科幻太空" },
+                                                { value: "动作", label: "动作燃向" },
+                                                { value: "治愈", label: "都市治愈" },
+                                                { value: "反转", label: "紧张反转" },
+                                                { value: "咖啡馆", label: "爵士轻音乐" },
+                                            ]}
+                                        />
+                                    </div>
+                                    <label className="block text-[11px] text-stone-500">
+                                        音乐音量 {filmDialog.musicVolume}%
+                                        <Slider min={0} max={100} value={filmDialog.musicVolume} onChange={(value) => setFilmDialog((prev) => ({ ...prev, musicVolume: value }))} tooltip={{ formatter: (value) => `${value}%` }} />
+                                    </label>
+                                    <label className="block text-[11px] text-stone-500">
+                                        说话时压低 {filmDialog.duckDepth} dB
+                                        <Slider min={0} max={24} value={filmDialog.duckDepth} onChange={(value) => setFilmDialog((prev) => ({ ...prev, duckDepth: value }))} tooltip={{ formatter: (value) => (value ? `${value} dB` : "不压") }} />
+                                    </label>
+                                </>
+                            ) : (
+                                <p className="text-[11px] text-stone-400">未开启自动配乐，本次保留原片声音。</p>
+                            )}
+                        </div>
                     )}
                 </Modal>
 
@@ -4910,6 +5670,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                     onCharacters={() => setCharactersOpen(true)}
                     onFlowMusic={() => setFlowMusicOpen(true)}
+                    onFreeBgm={() => setFreeBgmOpen(true)}
                     onAutoShortFilm={() => setAutoFilmOpen(true)}
                     canPromoFilm={studioReady}
                     onSpeakSelection={() => {
@@ -4938,86 +5699,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             }
                         })();
                     }}
-                    onPromoFilm={() => {
-                        // 「15 秒片」：选中的画面交给本机 Guanmo Studio 渲一支卡片片。
-                        // 图片在 IndexedDB 里（blob: 地址服务端拿不到），这里压成 JPEG 一起传过去；
-                        // 渲染约 5~6 分钟，所以是任务制：提交 → 轮询帧数 → 成品回存成视频节点。
-                        const picked = nodes
-                            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content)
-                            .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
-                        if (picked.length < 6) {
-                            message.warning("至少选 6 张图：牌流正好六拍，最多取前 12 张。");
-                            return;
-                        }
-                        const sources = picked.slice(0, 12);
-                        const key = `guanmo-${Date.now()}`;
-                        message.open({ key, type: "loading", content: "正在把画面送去渲染…", duration: 0 });
-                        void (async () => {
-                            try {
-                                const cards: Array<{ title: string; sub: string; image: string }> = [];
-                                for (const [index, node] of sources.entries()) {
-                                    const blob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
-                                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，先取消选中重选一次`);
-                                    // 节点名常常就是「图片」，全一样的话牌下面一排全重复，统一退回「画面 N」
-                                    const rawTitle = (node.title || "").trim();
-                                    const generic = !rawTitle || /^(图片|图像|画布图片|生成图片|image)$/i.test(rawTitle);
-                                    cards.push({
-                                        title: generic ? `画面 ${index + 1}` : rawTitle.slice(0, 6),
-                                        sub: `Frame ${String(index + 1).padStart(2, "0")}`,
-                                        image: await blobToRenderDataUrl(blob),
-                                    });
-                                }
-
-                                const start = (await fetch("/guanmo/render", {
-                                    method: "POST",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({ cards }),
-                                }).then((response) => response.json())) as { id?: string; error?: { message?: string } };
-                                if (!start.id) throw new Error(start.error?.message || "渲染任务没能启动");
-
-                                let state = "rendering";
-                                let frames = 0;
-                                let total = 0;
-                                while (state === "rendering") {
-                                    await new Promise((resolve) => setTimeout(resolve, 3000));
-                                    const status = (await fetch("/guanmo/status", {
-                                        method: "POST",
-                                        headers: { "Content-Type": "application/json" },
-                                        body: JSON.stringify({ id: start.id }),
-                                    }).then((response) => response.json())) as { state?: string; frames?: number; total?: number; error?: string };
-                                    state = status.state || "error";
-                                    frames = status.frames || 0;
-                                    total = status.total || 0;
-                                    if (state === "error") throw new Error(status.error || "渲染失败");
-                                    const left = total ? Math.max(1, Math.ceil(((total - frames) * 0.4) / 60)) : 6;
-                                    message.open({ key, type: "loading", content: total ? `正在渲染 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在渲染，还要约 6 分钟", duration: 0 });
-                                }
-
-                                const response = await fetch(`/guanmo/file?id=${start.id}`);
-                                if (!response.ok) throw new Error("成片读不出来");
-                                const video = await uploadMediaFile(await response.blob(), "video");
-                                const size = fitNodeSize(video.width || 1920, video.height || 1080, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-                                const id = nanoid();
-                                setNodes((prev) => [
-                                    ...prev,
-                                    {
-                                        id,
-                                        type: CanvasNodeType.Video,
-                                        title: "15 秒片",
-                                        position: { x: Math.max(...sources.map((node) => node.position.x + node.width)) + 96, y: Math.min(...sources.map((node) => node.position.y)) },
-                                        ...size,
-                                        metadata: videoMetadata(video),
-                                    },
-                                ]);
-                                setConnections((prev) => [...prev, ...sources.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: id }))]);
-                                setSelectedNodeIds(new Set([id]));
-                                setSelectedConnectionId(null);
-                                message.success({ key, content: `成片出来了：${size.width}×${size.height}，已连在这几张图后面`, duration: 5 });
-                            } catch (error) {
-                                message.error({ key, content: error instanceof Error ? error.message : "出片失败", duration: 8 });
-                            }
-                        })();
-                    }}
+                    onVoiceScript={runVoiceScript}
+                    onPromoFilm={runPromoFilm}
                     onPoster={() => {
                         // 「封面」：拿选中的图当底，选中的文字当标题，一次出三种 3:4 版式。
                         // 只截一帧，所以不像 15 秒片那样要任务制，几秒就回来。
@@ -5077,164 +5760,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             }
                         })();
                     }}
-                    onCaption={() => {
-                        // 「字幕片」：选中的稿子 + 一段已经配好的音 → 竖版逐句出字（1080×1920 / 30fps）。
-                        // 句子边界是从音频里的停顿算出来的，所以要读整段音频，不能只给时长。
-                        const textNode = nodes.find(
-                            (node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim().length > 3,
-                        );
-                        const audioNode = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Audio && node.metadata?.content);
-                        if (!audioNode) {
-                            message.warning("先选一个音频节点：字幕是按这条音的时间走的。可以再选一段文字当稿子。");
-                            return;
-                        }
-                        if (!textNode) {
-                            message.warning("再选一段文字当稿子：没有文字就排不出字幕。");
-                            return;
-                        }
-                        const script = (textNode.metadata?.content || "").trim();
-                        if (script.length > 3000) {
-                            message.warning(`稿子太长了（${script.length} 字），先控制在 3000 字以内。`);
-                            return;
-                        }
-                        const key = `caption-${Date.now()}`;
-                        message.open({ key, type: "loading", content: "正在读这段音、排字幕…", duration: 0 });
-                        void (async () => {
-                            try {
-                                const blob = audioNode.metadata?.storageKey
-                                    ? await getMediaBlob(audioNode.metadata.storageKey)
-                                    : await (await fetch(audioNode.metadata?.content || "")).blob();
-                                if (!blob) throw new Error("这条音频读不出来，取消选中重选一次");
-                                const audio = await new Promise<string>((resolve, reject) => {
-                                    const reader = new FileReader();
-                                    reader.onload = () => resolve(String(reader.result || ""));
-                                    reader.onerror = () => reject(new Error("音频读不出来"));
-                                    reader.readAsDataURL(blob);
-                                });
-
-                                const start = (await fetch("/guanmo/caption", {
-                                    method: "POST",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({ text: script, audio, style: "paper" }),
-                                }).then((response) => response.json())) as { id?: string; error?: { message?: string } };
-                                if (!start.id) throw new Error(start.error?.message || "字幕片没能启动");
-
-                                let state = "rendering";
-                                let frames = 0;
-                                let total = 0;
-                                while (state === "rendering") {
-                                    await new Promise((resolve) => setTimeout(resolve, 3000));
-                                    const status = (await fetch("/guanmo/status", {
-                                        method: "POST",
-                                        headers: { "Content-Type": "application/json" },
-                                        body: JSON.stringify({ id: start.id }),
-                                    }).then((response) => response.json())) as { state?: string; frames?: number; total?: number; error?: string };
-                                    state = status.state || "error";
-                                    frames = status.frames || 0;
-                                    total = status.total || 0;
-                                    if (state === "error") throw new Error(status.error || "出字幕片失败");
-                                    const left = total ? Math.max(1, Math.ceil(((total - frames) * 0.35) / 60)) : 3;
-                                    message.open({ key, type: "loading", content: total ? `正在出字幕 ${frames}/${total} 帧，还要约 ${left} 分钟` : "正在出字幕，约 3 分钟", duration: 0 });
-                                }
-
-                                const response = await fetch(`/guanmo/file?id=${start.id}`);
-                                if (!response.ok) throw new Error("字幕片读不出来");
-                                const video = await uploadMediaFile(await response.blob(), "video");
-                                const size = fitNodeSize(video.width || 1080, video.height || 1920, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-                                const id = nanoid();
-                                setNodes((prev) => [
-                                    ...prev,
-                                    {
-                                        id,
-                                        type: CanvasNodeType.Video,
-                                        title: "字幕片",
-                                        position: {
-                                            x: Math.max(textNode.position.x + textNode.width, audioNode.position.x + audioNode.width) + 96,
-                                            y: Math.min(textNode.position.y, audioNode.position.y),
-                                        },
-                                        ...size,
-                                        metadata: videoMetadata(video),
-                                    },
-                                ]);
-                                setConnections((prev) => [
-                                    ...prev,
-                                    { id: nanoid(), fromNodeId: textNode.id, toNodeId: id },
-                                    { id: nanoid(), fromNodeId: audioNode.id, toNodeId: id },
-                                ]);
-                                setSelectedNodeIds(new Set([id]));
-                                setSelectedConnectionId(null);
-                                message.success({ key, content: `字幕片出来了：${size.width}×${size.height}，字幕已经按这段音排好`, duration: 5 });
-                            } catch (error) {
-                                message.error({ key, content: error instanceof Error ? error.message : "出字幕片失败", duration: 8 });
-                            }
-                        })();
-                    }}
-                    onCardset={() => {
-                        // 「图文」：选中的图排成一组同版式的 3:4 卡（封面 / 内容 / 收尾）。
-                        // 文字节点按行对应到每张卡：第 1 行给第 1 张图当标题，以此类推。
-                        const picks = nodes
-                            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && node.metadata?.content)
-                            .slice(0, 9);
-                        if (picks.length < 2) {
-                            message.warning("至少选 2 张图：第一张当封面，中间是内容，最后一张当收尾。");
-                            return;
-                        }
-                        const textNode = nodes.find(
-                            (node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim(),
-                        );
-                        const lines = (textNode?.metadata?.content || "")
-                            .split(/\n+/)
-                            .map((line) => line.trim())
-                            .filter(Boolean);
-                        const key = `cardset-${Date.now()}`;
-                        message.open({ key, type: "loading", content: "正在排图文卡…", duration: 0 });
-                        void (async () => {
-                            try {
-                                const cards: Array<{ title: string; body: string; image: string }> = [];
-                                for (const [index, node] of picks.entries()) {
-                                    const blob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
-                                    if (!blob) throw new Error(`第 ${index + 1} 张图读不出来，取消选中重选一次`);
-                                    const rawTitle = (node.title || "").trim();
-                                    const generic = !rawTitle || /^(图片|图像|画布图片|生成图片|image)$/i.test(rawTitle);
-                                    cards.push({
-                                        title: (lines[index] || (generic ? "" : rawTitle)).slice(0, 40),
-                                        body: "",
-                                        image: await blobToRenderDataUrl(blob, 1440),
-                                    });
-                                }
-
-                                const response = (await fetch("/guanmo/cardset", {
-                                    method: "POST",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({ kicker: currentProject?.title || "灵境画布", cards }),
-                                }).then((item) => item.json())) as { id?: string; files?: string[]; error?: { message?: string } };
-                                if (!response.id || !response.files?.length) throw new Error(response.error?.message || "没有生成卡片");
-
-                                const created: CanvasNodeData[] = [];
-                                const originX = Math.max(...picks.map((node) => node.position.x + node.width)) + 96;
-                                const originY = Math.min(...picks.map((node) => node.position.y));
-                                for (const [index, name] of response.files.entries()) {
-                                    const png = await fetch(`/guanmo/cardset-file?id=${response.id}&name=${name}`);
-                                    if (!png.ok) throw new Error(`第 ${index + 1} 张卡读不出来`);
-                                    const uploaded = await uploadImage(await png.blob());
-                                    created.push({
-                                        id: nanoid(),
-                                        type: CanvasNodeType.Image,
-                                        title: `图文 ${String(index + 1).padStart(2, "0")}`,
-                                        position: { x: originX + (index % 3) * 380, y: originY + Math.floor(index / 3) * 520 },
-                                        ...fitNodeSize(uploaded.width, uploaded.height, 360, 480),
-                                        metadata: imageMetadata(uploaded),
-                                    });
-                                }
-                                setNodes((prev) => [...prev, ...created]);
-                                setSelectedNodeIds(new Set(created.map((node) => node.id)));
-                                setSelectedConnectionId(null);
-                                message.success({ key, content: `出了 ${created.length} 张图文卡（1080×1440）`, duration: 5 });
-                            } catch (error) {
-                                message.error({ key, content: error instanceof Error ? error.message : "出图文失败", duration: 7 });
-                            }
-                        })();
-                    }}
+                    onCaption={runCaption}
+                    onCardset={runCardset}
                     canUndo={historyState.canUndo}
                     canRedo={historyState.canRedo}
                     backgroundMode={backgroundMode}
@@ -5639,6 +6166,32 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
                 <AssetPickerModal open={assetPickerOpen} onInsert={handleAssetInsert} onClose={() => setAssetPickerOpen(false)} />
                 <FlowMusicDialog open={flowMusicOpen} onClose={() => setFlowMusicOpen(false)} onImported={importFlowMusicSongs} />
+                <FreeBgmDialog
+                    open={freeBgmOpen}
+                    onClose={() => setFreeBgmOpen(false)}
+                    onImportTrack={async (track, blob) => {
+                        const file = new File([blob], `${track.title.slice(0, 40) || "bgm"}.mp3`, { type: blob.type || "audio/mpeg" });
+                        const uploaded = await uploadMediaFile(file, "audio");
+                        const center = getCanvasCenter();
+                        const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                        const id = nanoid();
+                        setNodes((prev) => [
+                            ...prev,
+                            {
+                                id,
+                                type: CanvasNodeType.Audio,
+                                title: track.title,
+                                position: { x: center.x - spec.width / 2, y: center.y - spec.height / 2 },
+                                width: spec.width,
+                                height: spec.height,
+                                metadata: audioMetadata(uploaded),
+                            },
+                        ]);
+                        setSelectedNodeIds(new Set([id]));
+                        setSelectedConnectionId(null);
+                    }}
+                />
+                <CanvasJobCapsule onLocate={focusNode} />
             <Modal
                 open={autoFilmOpen}
                 title="智能成片（一键全流程）"
@@ -5649,7 +6202,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             >
                 <div className="space-y-2 text-sm">
                     <p className="text-xs leading-5 text-stone-500">
-                        输入一句主题/场景，其余全自动：先生成主角、对手两张三视图 → 自动拆 6 段分镜、把三视图当参考 → 逐段生成 → 拼成 60 秒竖屏成片。Muse 串行出片，全程约 10 分钟。
+                        输入一句主题/场景，其余全自动：生成主角与对手两张三视图 → 按电影题材拆镜并自动尾帧衔接 → 逐段生成（保留原生电影对白与环境声）→ 拼接成片。可先点下方「预览 / 微调分镜」确认后再开跑。
                     </p>
                     <div className="flex items-center gap-2">
                         <span className="w-16 shrink-0 text-xs text-stone-500">图片模型</span>
@@ -5659,12 +6212,136 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <span className="w-16 shrink-0 text-xs text-stone-500">视频模型</span>
                         <ModelPicker className="flex-1" config={effectiveConfig} value={autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model} onChange={setAutoVideoModel} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth />
                     </div>
+                    <div className="flex items-center gap-2">
+                        <span className="w-16 shrink-0 text-xs text-stone-500">段数</span>
+                        <Select
+                            className="flex-1"
+                            value={autoSegments}
+                            onChange={setAutoSegments}
+                            options={[3, 4, 6, 8].map((n) => ({ value: n, label: `${n} 段（约 ${n * 10} 秒）` }))}
+                        />
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <span className="w-16 shrink-0 text-xs text-stone-500">每段候选</span>
+                        <Select
+                            className="flex-1"
+                            value={autoTakes}
+                            onChange={setAutoTakes}
+                            options={[1, 2, 3].map((n) => ({ value: n, label: n === 1 ? "1 条" : `${n} 条（自动挑最长的）` }))}
+                        />
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <span className="w-16 shrink-0 text-xs text-stone-500">画面比例</span>
+                        <Select
+                            className="flex-1"
+                            value={autoRatio}
+                            onChange={(v) => setAutoRatio(v as "9:16" | "16:9" | "1:1")}
+                            options={[
+                                { value: "16:9", label: "16:9 横屏（电影宽银幕推荐）" },
+                                { value: "9:16", label: "9:16 竖屏" },
+                                { value: "1:1", label: "1:1 方形" },
+                            ]}
+                        />
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <span className="w-16 shrink-0 text-xs text-stone-500">题材风格</span>
+                        <Select
+                            className="flex-1"
+                            value={autoGenre}
+                            onChange={(v) => {
+                                const next = v as FilmGenreChoice;
+                                setAutoGenre(next);
+                                if (autoDraftOpen) {
+                                    setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, next));
+                                    setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, next)));
+                                }
+                            }}
+                            options={FILM_GENRE_OPTIONS}
+                        />
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <span className="w-16 shrink-0 text-xs text-stone-500">配乐</span>
+                        <Select
+                            className="min-w-0 flex-1"
+                            allowClear
+                            placeholder="默认保留视频原生电影对白与环境声"
+                            value={autoMusicNodeId || undefined}
+                            onChange={(v) => setAutoMusicNodeId(v || "")}
+                            options={autoAudioNodes.map((node) => ({ value: node.id, label: node.title || "音频节点" }))}
+                        />
+                        <Button size="small" className="shrink-0" onClick={() => setFreeBgmOpen(true)}>找配乐</Button>
+                    </div>
+                    <div className="flex items-center justify-between">
+                        <span className="text-xs text-stone-500" title="未手动指定配乐时，按当前题材自动从免费配乐库匹配一首电影配乐并自动闪避压低">自动匹配对应题材电影配乐（免费配乐库）</span>
+                        <Switch checked={autoMatchBgm} onChange={setAutoMatchBgm} disabled={Boolean(autoMusicNodeId) || autoAutoVoice} />
+                    </div>
+                    <div className="flex items-center justify-between">
+                        <span className="text-xs text-stone-500" title="默认关闭以保留视频原生口型对白；开启后会静音原片对白并改用本地音色配纯旁白">额外叠加本地旁白轨（关闭原片对白）</span>
+                        <Switch checked={autoAutoVoice} onChange={setAutoAutoVoice} disabled={Boolean(autoMusicNodeId)} />
+                    </div>
+                    <div className="flex items-center justify-between">
+                        <span className="text-xs text-stone-500">成片自动烧字幕</span>
+                        <Switch checked={autoBurnSubtitles} onChange={setAutoBurnSubtitles} />
+                    </div>
+                    <div className="flex items-center justify-between pt-1">
+                        <span className="text-xs text-stone-500">电影主题 / 剧情一句话</span>
+                        <Button
+                            size="small"
+                            type="link"
+                            onClick={() => {
+                                if (!autoDraftOpen) {
+                                    setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre));
+                                    setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
+                                }
+                                setAutoDraftOpen((value) => !value);
+                            }}
+                        >
+                            {autoDraftOpen ? "收起分镜表" : "预览 / 微调分镜与台词"}
+                        </Button>
+                    </div>
                     <Input.TextArea
-                        rows={3}
+                        rows={2}
                         value={autoPremise}
                         onChange={(event) => setAutoPremise(event.target.value)}
-                        placeholder="例如：雨夜竹林，白衣剑客 vs 黑衣刀客，剑气劈开雨幕，最终一剑定胜负"
+                        placeholder="例如：雨夜霓虹老街，白衣侦探与黑衣线人秘密接头（支持悬疑/古风/科幻/反转/治愈/动作）"
                     />
+                    {autoDraftOpen ? (
+                        <div className="max-h-60 space-y-2 overflow-y-auto rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
+                            <div className="flex items-center justify-between text-[11px] text-stone-500">
+                                <span>分镜脚本（可直接修改每段景别与动作）</span>
+                                <Button
+                                    size="small"
+                                    type="text"
+                                    onClick={() => {
+                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre));
+                                        setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
+                                    }}
+                                >
+                                    按当前主题重生成
+                                </Button>
+                            </div>
+                            {autoDraftShots.map((shot, index) => (
+                                <div key={index} className="space-y-1">
+                                    <div className="text-[11px] font-medium text-stone-400">{shot.title}</div>
+                                    <Input.TextArea
+                                        rows={2}
+                                        value={shot.prompt}
+                                        onChange={(event) =>
+                                            setAutoDraftShots((prev) =>
+                                                prev.map((item, idx) => (idx === index ? { ...item, prompt: event.target.value } : item)),
+                                            )
+                                        }
+                                    />
+                                </div>
+                            ))}
+                            {autoAutoVoice && !autoMusicNodeId ? (
+                                <div className="space-y-1 pt-1">
+                                    <div className="text-[11px] font-medium text-stone-400">电影旁白 / 对白（支持「角色（语气）：台词」）</div>
+                                    <Input.TextArea rows={3} value={autoDraftNarration} onChange={(event) => setAutoDraftNarration(event.target.value)} />
+                                </div>
+                            ) : null}
+                        </div>
+                    ) : null}
                 </div>
             </Modal>
             </section>

@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Segmented, Switch } from "antd";
-import { AudioLines, CircleDot, Eraser, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
+import { AudioLines, ChevronUp, CircleDot, Clapperboard, Eraser, Film, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, Layers, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Sparkles, Square, Sun, Trash2, Type, Undo2, Upload, Users, Video, Wand2 } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
 import { getNodePluginId, listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
@@ -38,8 +38,10 @@ export function CanvasToolbar({
     taskCount = 0,
     onCharacters,
     onFlowMusic,
+    onFreeBgm,
     onAutoShortFilm,
     onSpeakSelection,
+    onVoiceScript,
     onPromoFilm,
     canPromoFilm = false,
     onPoster,
@@ -75,10 +77,14 @@ export function CanvasToolbar({
     onCharacters: () => void;
     /** 从 Flow Music 导入自己账号里的歌曲 */
     onFlowMusic: () => void;
+    /** 免费配乐库：在线检索可试听可下载的电影配乐与环境音效，一键导入画布 */
+    onFreeBgm?: () => void;
     /** 智能成片：一键生成角色三视图 → 6 段分镜逐段生成 → 拼接成片 */
     onAutoShortFilm: () => void;
     /** 开口：把选中的文本节点用本地真人音色念出来，各自生成一个音频节点 */
     onSpeakSelection: () => void;
+    /** 配全本：选中的几段文字按「角色：台词」拆句，每个角色一个音色，拼成一条完整音轨 */
+    onVoiceScript: () => void;
     /** 15 秒片：把选中的画面做成一支 15 秒卡片片（Guanmo Studio，本机渲染） */
     onPromoFilm: () => void;
     /** 本机没装 Guanmo Studio 时不显示这个入口，免得点了必然失败 */
@@ -102,6 +108,8 @@ export function CanvasToolbar({
     const [panelX, setPanelX] = useState(0);
     const [extensionsOpen, setExtensionsOpen] = useState(false);
     const [extPanelX, setExtPanelX] = useState(0);
+    const [workflowMenu, setWorkflowMenu] = useState<"voice" | "studio" | null>(null);
+    const [workflowPanelX, setWorkflowPanelX] = useState(0);
     // Keep extension plugin nodes synchronized with registry changes.
     useNodeRegistryVersion();
     const extensionDefs = listNodeDefinitions().filter((def) => def.showInCreateMenu !== false && getNodePluginId(def.type) !== "builtin");
@@ -110,18 +118,19 @@ export function CanvasToolbar({
     const activeStyle = { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
     const tip = hovered ? toolLabel(hovered, t) : "";
 
-    // Close extension-node and canvas-appearance popovers when clicking outside the toolbar and its panels.
+    // Close extension-node, workflow, and canvas-appearance popovers when clicking outside the toolbar and its panels.
     useEffect(() => {
-        if (!extensionsOpen && !appearanceOpen) return;
+        if (!extensionsOpen && !appearanceOpen && !workflowMenu) return;
         const handlePointerDown = (event: PointerEvent) => {
             if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
                 setExtensionsOpen(false);
                 setAppearanceOpen(false);
+                setWorkflowMenu(null);
             }
         };
         document.addEventListener("pointerdown", handlePointerDown, true);
         return () => document.removeEventListener("pointerdown", handlePointerDown, true);
-    }, [extensionsOpen, appearanceOpen]);
+    }, [extensionsOpen, appearanceOpen, workflowMenu]);
 
     return (
         <div ref={rootRef} className="pointer-events-none absolute bottom-5 z-50 flex justify-center" style={{ left: 300, right: 16 }} data-canvas-bottom-toolbar>
@@ -139,31 +148,56 @@ export function CanvasToolbar({
                 <ToolbarButton id="tool-focus" label={t("canvas.toolbar.focus")} disabled={!selectedCount} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onFocusSelected}>
                     <LocateFixed className="size-4.5" />
                 </ToolbarButton>
-                <button type="button" aria-label="自动整理布局" title="自动整理布局" onClick={onOrganize} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}><LayoutGrid className="size-4" />自动整理</button>
-                <button type="button" aria-label="角色库" title="人物参考图和角色设定" onClick={onCharacters} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>角色库</button>
-                <button type="button" aria-label={t("canvas.flowMusic.entry")} title={t("canvas.flowMusic.entryTitle")} onClick={onFlowMusic} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>{t("canvas.flowMusic.entry")}</button>
-                <button type="button" aria-label="智能成片" title="智能成片：一键生成角色三视图 → 6 段分镜逐段生成 → 拼接成片（Muse 串行，耗时较长）" onClick={onAutoShortFilm} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>智能成片</button>
-                {/* 开口：选中的文本节点直接用本地真人音色念出来。名字跟宣发片落点一致（像人说话）。 */}
-                <button type="button" aria-label="开口" title="开口：把选中的文本节点用本地真人音色念出来，每个节点右侧生成一条音频（本机合成，不联网、不花额度）" onClick={onSpeakSelection} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>
+                <ToolbarButton id="tool-organize" label="自动整理布局" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onOrganize}>
+                    <LayoutGrid className="size-4.5" />
+                </ToolbarButton>
+                <Divider theme={theme} />
+                <button
+                    type="button"
+                    aria-label="配音与音乐"
+                    title="配音与音乐：开口、配全本（多角色配音）、Flow Music"
+                    onClick={(event) => {
+                        setWorkflowPanelX(getTipX(wrapRef.current, event.currentTarget));
+                        setAppearanceOpen(false);
+                        setExtensionsOpen(false);
+                        setWorkflowMenu((current) => (current === "voice" ? null : "voice"));
+                    }}
+                    className="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition"
+                    style={workflowMenu === "voice" ? activeStyle : { color: theme.toolbar.item }}
+                    onMouseEnter={(event) => {
+                        if (workflowMenu !== "voice") event.currentTarget.style.background = theme.toolbar.itemHover;
+                    }}
+                    onMouseLeave={(event) => {
+                        if (workflowMenu !== "voice") event.currentTarget.style.background = "transparent";
+                    }}
+                >
                     <AudioLines className="size-4" />
-                    开口
+                    配音
+                    <ChevronUp className={`size-3.5 opacity-60 transition-transform ${workflowMenu === "voice" ? "" : "rotate-180"}`} />
                 </button>
-                {/* 15 秒片：选中的画面交给 Guanmo Studio 排成牌面渲一支 15 秒片（本机渲染，约 5~6 分钟）。 */}
-                {canPromoFilm ? (
-                    <button type="button" aria-label="15 秒片" title="15 秒片：把选中的 6 张以上画面做成一支 15 秒卡片片（Guanmo Studio 本机渲染，1080p60，约 5~6 分钟）" onClick={onPromoFilm} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>15 秒片</button>
-                ) : null}
-                {/* 封面：只截一帧，几秒出图，三种版式一次给全 */}
-                {canPromoFilm ? (
-                    <button type="button" aria-label="封面" title="封面：选 1 张图（可再选一段文字当标题），一次出三种 3:4 封面（1080×1440），几秒就好" onClick={onPoster} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>封面</button>
-                ) : null}
-                {/* 图文：一组图排成同版式的 3:4 卡，静态截图，十来秒 */}
-                {canPromoFilm ? (
-                    <button type="button" aria-label="图文" title="图文：选 2~9 张图（可再选一段多行文字当标题），排成一组 1080×1440 的 3:4 卡（封面 / 内容 / 收尾），十来秒" onClick={onCardset} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>图文</button>
-                ) : null}
-                {/* 字幕片：稿子 + 已经配好的音，按音频里的停顿逐句出字（本机渲染，约 3 分钟） */}
-                {canPromoFilm ? (
-                    <button type="button" aria-label="字幕片" title="字幕片：选一段文字（稿子）+ 一个音频节点，按这段音的时间排出竖版逐句字幕（1080×1920，本机渲染，约 3 分钟）" onClick={onCaption} className="flex h-9 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.toolbar.item }}>字幕片</button>
-                ) : null}
+                <button
+                    type="button"
+                    aria-label="创作与出片"
+                    title="创作与出片：智能成片、15 秒片、字幕片、封面、图文、角色库"
+                    onClick={(event) => {
+                        setWorkflowPanelX(getTipX(wrapRef.current, event.currentTarget));
+                        setAppearanceOpen(false);
+                        setExtensionsOpen(false);
+                        setWorkflowMenu((current) => (current === "studio" ? null : "studio"));
+                    }}
+                    className="flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition"
+                    style={workflowMenu === "studio" ? activeStyle : { color: theme.toolbar.item }}
+                    onMouseEnter={(event) => {
+                        if (workflowMenu !== "studio") event.currentTarget.style.background = theme.toolbar.itemHover;
+                    }}
+                    onMouseLeave={(event) => {
+                        if (workflowMenu !== "studio") event.currentTarget.style.background = "transparent";
+                    }}
+                >
+                    <Clapperboard className="size-4" />
+                    出片
+                    <ChevronUp className={`size-3.5 opacity-60 transition-transform ${workflowMenu === "studio" ? "" : "rotate-180"}`} />
+                </button>
                 <Divider theme={theme} />
                 <ToolbarButton id="tool-text" label={t("canvas.toolbar.text")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddText}>
                     <Type className="size-4.5" />
@@ -261,6 +295,132 @@ export function CanvasToolbar({
                     ) : null}
                 </button>
             </div>
+
+            {workflowMenu ? (
+                <div
+                    className="pointer-events-auto absolute bottom-[72px] z-30 w-[268px] -translate-x-1/2 rounded-xl border p-2 shadow-xl backdrop-blur"
+                    style={{ left: workflowPanelX || "50%", background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+                >
+                    <div className="px-2 pb-1.5 text-[11px] font-medium opacity-55">
+                        {workflowMenu === "voice" ? "配音与背景音乐" : "创作与出片工作流"}
+                    </div>
+                    <div className="grid gap-1">
+                        {workflowMenu === "voice" ? (
+                            <>
+                                <WorkflowMenuItem
+                                    icon={<AudioLines className="size-4" />}
+                                    title="开口"
+                                    desc="选中的文本节点各自配成真人音频"
+                                    theme={theme}
+                                    onClick={() => {
+                                        setWorkflowMenu(null);
+                                        onSpeakSelection();
+                                    }}
+                                />
+                                <WorkflowMenuItem
+                                    icon={<Sparkles className="size-4" />}
+                                    title="配全本"
+                                    desc="按「角色：台词」自动分音色并出时间轴"
+                                    theme={theme}
+                                    onClick={() => {
+                                        setWorkflowMenu(null);
+                                        onVoiceScript();
+                                    }}
+                                />
+                                <WorkflowMenuItem
+                                    icon={<Music2 className="size-4" />}
+                                    title={t("canvas.flowMusic.entry")}
+                                    desc={t("canvas.flowMusic.entryTitle")}
+                                    theme={theme}
+                                    onClick={() => {
+                                        setWorkflowMenu(null);
+                                        onFlowMusic();
+                                    }}
+                                />
+                                {onFreeBgm ? (
+                                    <WorkflowMenuItem
+                                        icon={<Music2 className="size-4 text-blue-500" />}
+                                        title="免费配乐库"
+                                        desc="免登录搜索下载各种电影配乐与音效"
+                                        theme={theme}
+                                        onClick={() => {
+                                            setWorkflowMenu(null);
+                                            onFreeBgm();
+                                        }}
+                                    />
+                                ) : null}
+                            </>
+                        ) : (
+                            <>
+                                <WorkflowMenuItem
+                                    icon={<Wand2 className="size-4" />}
+                                    title="智能成片"
+                                    desc="角色三视图 → 6 段分镜 → 自动成片"
+                                    theme={theme}
+                                    onClick={() => {
+                                        setWorkflowMenu(null);
+                                        onAutoShortFilm();
+                                    }}
+                                />
+                                <WorkflowMenuItem
+                                    icon={<Users className="size-4" />}
+                                    title="角色库"
+                                    desc="管理人物参考图与角色设定"
+                                    theme={theme}
+                                    onClick={() => {
+                                        setWorkflowMenu(null);
+                                        onCharacters();
+                                    }}
+                                />
+                                {canPromoFilm ? (
+                                    <>
+                                        <WorkflowMenuItem
+                                            icon={<Film className="size-4" />}
+                                            title="15 秒片"
+                                            desc="选 6~12 张图排成 1080p60 卡片片"
+                                            theme={theme}
+                                            onClick={() => {
+                                                setWorkflowMenu(null);
+                                                onPromoFilm();
+                                            }}
+                                        />
+                                        <WorkflowMenuItem
+                                            icon={<Type className="size-4" />}
+                                            title="字幕片"
+                                            desc="选文稿/时间轴 + 音频 → 竖版逐字字幕"
+                                            theme={theme}
+                                            onClick={() => {
+                                                setWorkflowMenu(null);
+                                                onCaption();
+                                            }}
+                                        />
+                                        <WorkflowMenuItem
+                                            icon={<ImageIcon className="size-4" />}
+                                            title="封面"
+                                            desc="选 1 张图 + 标题 → 4 套 3:4 封面"
+                                            theme={theme}
+                                            onClick={() => {
+                                                setWorkflowMenu(null);
+                                                onPoster();
+                                            }}
+                                        />
+                                        <WorkflowMenuItem
+                                            icon={<Layers className="size-4" />}
+                                            title="图文"
+                                            desc="选 2~9 张图排成同版式 3:4 图文卡组"
+                                            theme={theme}
+                                            onClick={() => {
+                                                setWorkflowMenu(null);
+                                                onCardset();
+                                            }}
+                                        />
+                                    </>
+                                ) : null}
+                            </>
+                        )}
+                    </div>
+                </div>
+            ) : null}
 
             {extensionsOpen && extensionDefs.length ? (
                 <div
@@ -464,4 +624,39 @@ function getTipX(wrap: HTMLDivElement | null, target: HTMLElement) {
     const wrapBox = wrap.parentElement?.getBoundingClientRect() || wrap.getBoundingClientRect();
     const box = target.getBoundingClientRect();
     return box.left - wrapBox.left + box.width / 2;
+}
+
+function WorkflowMenuItem({
+    icon,
+    title,
+    desc,
+    theme,
+    onClick,
+}: {
+    icon: ReactNode;
+    title: string;
+    desc: string;
+    theme: CanvasTheme;
+    onClick: () => void;
+}) {
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition"
+            style={{ color: theme.toolbar.item }}
+            onMouseEnter={(event) => (event.currentTarget.style.background = theme.toolbar.itemHover)}
+            onMouseLeave={(event) => (event.currentTarget.style.background = "transparent")}
+        >
+            <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-md" style={{ background: theme.toolbar.itemHover }}>
+                {icon}
+            </span>
+            <span className="min-w-0 flex-1">
+                <span className="block text-xs font-semibold leading-4" style={{ color: theme.toolbar.activeText }}>
+                    {title}
+                </span>
+                <span className="mt-0.5 block truncate text-[11px] leading-4 opacity-65">{desc}</span>
+            </span>
+        </button>
+    );
 }
