@@ -195,6 +195,51 @@ async def upload_reference_image(page, image_path: str) -> bool:
     return False
 
 
+IMAGE_SKILLS = ("图像生成", "图片生成", "生成图片", "AI 绘画", "AI生图", "画图")
+VIDEO_SKILLS = ("视频生成", "生成视频", "AI 视频", "AI视频", "图生视频")
+
+
+async def find_input_box(page):
+    """兼容豆包不同版本输入框（ProseMirror / textarea / contenteditable）。"""
+    for selector in ('textarea[data-testid="chat_input_input"]', "div.ProseMirror", "textarea", '[contenteditable="true"]'):
+        loc = page.locator(selector).first
+        try:
+            if await loc.is_visible():
+                return loc
+        except Exception:
+            continue
+    loc = page.locator('textarea[data-testid="chat_input_input"], div.ProseMirror, textarea, [contenteditable="true"]').first
+    await loc.wait_for(state="visible", timeout=12000)
+    return loc
+
+
+async def select_skill_or_fallback(page, kind: str) -> bool:
+    """尝试点击豆包首页的技能按钮；找不到时返回 False，由调用方改用对话指令兜底。"""
+    labels = IMAGE_SKILLS if kind == "image" else VIDEO_SKILLS
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        for label in labels:
+            for exact in (True, False):
+                try:
+                    chip = page.get_by_text(label, exact=exact).first
+                    if await chip.is_visible():
+                        await chip.click()
+                        await page.wait_for_timeout(1200)
+                        return True
+                except Exception:
+                    continue
+        # 偶发落在历史对话页，尝试点「新对话」回到技能首页
+        try:
+            new_chat = page.get_by_text("新对话", exact=True).first
+            if await new_chat.is_visible():
+                await new_chat.click()
+                await page.wait_for_timeout(800)
+        except Exception:
+            pass
+        await asyncio.sleep(0.6)
+    return False
+
+
 async def run(args) -> None:
     JOBS.mkdir(parents=True, exist_ok=True)
     MEDIA.mkdir(parents=True, exist_ok=True)
@@ -203,11 +248,22 @@ async def run(args) -> None:
         browser = await p.chromium.connect_over_cdp(CDP)
         context = browser.contexts[0] if browser.contexts else await browser.new_context()
         page = await open_chat(context)
-        skill = "图像生成" if args.kind == "image" else "视频生成"
-        chip = page.get_by_text(skill, exact=True).first
-        await chip.wait_for(state="visible", timeout=25000)
-        await chip.click()
-        await page.wait_for_timeout(1500)
+
+        skill_selected = await select_skill_or_fallback(page, args.kind)
+        try:
+            box = await find_input_box(page)
+        except Exception:
+            page_text = ""
+            try:
+                page_text = await page.evaluate("() => (document.body.innerText || '').slice(0, 400)")
+            except Exception:
+                pass
+            if "登录" in page_text:
+                write_job(args.job, status="failed", message="豆包登录已失效，请在右上角「设置 → 豆包」里重新登录。")
+            else:
+                write_job(args.job, status="failed", message="豆包页面未加载出输入框，请在弹出的豆包浏览器窗口里确认页面正常后重试。")
+            return
+
         before = await collect_media(page)
         before_set = set(before["images"]) | set(before["videos"])
 
@@ -220,9 +276,14 @@ async def run(args) -> None:
                 return
             write_job(args.job, status="running", message="参考图已上传，正在提交提示词…")
 
-        box = page.locator("div.ProseMirror").first
+        submit_prompt = args.prompt
+        if not skill_selected:
+            prefix = "请帮我生成一张图片：" if args.kind == "image" else "请根据我上传的参考图生成一段视频："
+            if not submit_prompt.startswith(prefix):
+                submit_prompt = f"{prefix}{submit_prompt}"
+
         await box.click()
-        await page.keyboard.type(args.prompt, delay=12)
+        await page.keyboard.type(submit_prompt, delay=12)
         await page.wait_for_timeout(300)
         await page.keyboard.press("Enter")
         write_job(args.job, status="running", message="已提交，等待豆包生成…")
