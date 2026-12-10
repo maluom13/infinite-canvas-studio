@@ -3304,103 +3304,145 @@ const loadedProjectIdRef = useRef<string | null>(null);
             };
 
             const generationConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
-            // 优先把视频本身交给模型（Muse / Gemini 支持视频输入），模型不支持才退回 6 帧拼图
-            const configState = useConfigStore.getState().config;
-            const channelId = (generationConfig.model || "").split("::")[0];
-            const channel = configState.channels.find((item) => item.id === channelId);
-            const canSendVideo = channel ? /muse2api|gemini|generativelanguage/i.test(`${channel.baseUrl} ${channel.apiFormat || ""}`) : false;
-            const videoDataUrl = canSendVideo ? await fetchAsDataUrl(node.metadata.content).catch(() => null) : null;
-            const grid = videoDataUrl ? null : await captureVideoGrid(node.metadata.content).catch(() => null);
-            if (!videoDataUrl && !grid) {
-                writeNode({ status: NODE_STATUS_ERROR, errorDetails: "抽帧失败：视频可能还没生成完，或浏览器不允许读取本地视频画面", content: "" });
+            if (!generationConfig.model) {
+                writeNode({ status: NODE_STATUS_ERROR, errorDetails: "还没配置看图/文本模型：请先在右上角「配置」里选择一个支持视觉的模型（如 Muse Spark / Gemini / GPT-4o）", content: "" });
                 return;
             }
+            // 先通过 IndexedDB/原地址拿到稳定 Blob，避免页面刷新后旧 blob: 链接失效导致抽帧或读取失败
+            const storedVideoBlob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
+            const tempVideoUrl = storedVideoBlob ? URL.createObjectURL(storedVideoBlob) : "";
+            const playableUrl = tempVideoUrl || node.metadata.content;
 
-            const buildMessages = (withVideo: boolean) => [
-                {
-                    role: "user" as const,
-                    content: withVideo && videoDataUrl && grid === null
-                        ? ([
-                              {
-                                  type: "text" as const,
-                                  text: `${t("canvas.projectPage.reverseVideoPreset")}\n\n（这就是那条视频本身，请直接看它来反推。）`,
-                              },
-                              { type: "video_url" as const, video_url: { url: videoDataUrl } },
-                          ])
-                        : ([
-                              {
-                                  type: "text" as const,
-                                  text: `${t("canvas.projectPage.reverseVideoPreset")}\n\n（本视频时长 ${grid?.duration ?? 0} 秒，上面这张图是同一视频按时间顺序抽取的 ${grid?.frameCount ?? 0} 帧，各帧时间点：${(grid?.timestamps ?? []).map((item) => `${item}s`).join(" / ")}。请把它当成这一条视频来反推，不要当成一张图片去描述。）`,
-                              },
-                              { type: "image_url" as const, image_url: { url: grid?.dataUrl ?? "" } },
-                          ]),
-                },
-            ];
-
-            let streamed = "";
             try {
-                try {
-                    await requestImageQuestion(generationConfig, buildMessages(true), (delta) => {
-                        streamed += delta;
-                        writeNode({ content: streamed, status: NODE_STATUS_LOADING });
-                    });
-                } catch (error) {
-                    // 视频通道不通（渠道不支持 / 文件太大 / 上游拒绝）→ 用抽帧再试一次，别让用户白等
-                    if (!videoDataUrl || !grid) throw error;
-                    streamed = "";
-                    writeNode({ content: "", status: NODE_STATUS_LOADING });
-                    await requestImageQuestion(generationConfig, buildMessages(false), (delta) => {
-                        streamed += delta;
-                        writeNode({ content: streamed, status: NODE_STATUS_LOADING });
-                    });
+                // 优先把视频本身交给模型（Gemini 等支持视频输入），模型不支持或失败时自动退回 6 帧拼图
+                const configState = useConfigStore.getState().config;
+                const channelId = (generationConfig.model || "").split("::")[0];
+                const channel = configState.channels.find((item) => item.id === channelId);
+                const canSendVideo = channel ? /gemini|generativelanguage/i.test(`${channel.baseUrl} ${channel.apiFormat || ""}`) : false;
+                const videoDataUrl = canSendVideo ? await fetchAsDataUrl(playableUrl).catch(() => null) : null;
+                let grid = videoDataUrl ? null : await captureVideoGrid(playableUrl).catch(() => null);
+                if (!videoDataUrl && !grid) {
+                    writeNode({ status: NODE_STATUS_ERROR, errorDetails: "抽帧失败：视频可能还没生成完，或浏览器不允许读取本地视频画面", content: "" });
+                    return;
                 }
-                writeNode({ content: streamed.trim(), status: NODE_STATUS_SUCCESS, errorDetails: undefined });
-            } catch (error) {
-                const detail = error instanceof Error ? error.message : "反推失败";
-                writeNode({ content: streamed, status: NODE_STATUS_ERROR, errorDetails: detail });
-                message.error(detail);
+
+                const buildMessages = (withVideo: boolean, currentGrid: typeof grid) => [
+                    {
+                        role: "user" as const,
+                        content: withVideo && videoDataUrl
+                            ? ([
+                                  {
+                                      type: "text" as const,
+                                      text: `${t("canvas.projectPage.reverseVideoPreset")}\n\n（这就是那条视频本身，请直接看它来反推。）`,
+                                  },
+                                  { type: "video_url" as const, video_url: { url: videoDataUrl } },
+                              ])
+                            : ([
+                                  {
+                                      type: "text" as const,
+                                      text: `${t("canvas.projectPage.reverseVideoPreset")}\n\n（本视频时长 ${currentGrid?.duration ?? 0} 秒，上面这张图是同一视频按时间顺序抽取的 ${currentGrid?.frameCount ?? 0} 帧，各帧时间点：${(currentGrid?.timestamps ?? []).map((item) => `${item}s`).join(" / ")}。请把它当成这一条视频来反推，不要当成一张图片去描述。）`,
+                                  },
+                                  { type: "image_url" as const, image_url: { url: currentGrid?.dataUrl ?? "" } },
+                              ]),
+                    },
+                ];
+
+                let streamed = "";
+                try {
+                    try {
+                        await requestImageQuestion(generationConfig, buildMessages(Boolean(videoDataUrl), grid), (delta) => {
+                            streamed += delta;
+                            writeNode({ content: streamed, status: NODE_STATUS_LOADING });
+                        });
+                    } catch (error) {
+                        // 视频直传失败（渠道不支持 / 文件太大 / 上游拒绝）→ 立刻补抽 6 帧拼图重试
+                        if (!videoDataUrl) throw error;
+                        if (!grid) grid = await captureVideoGrid(playableUrl).catch(() => null);
+                        if (!grid) throw error;
+                        streamed = "";
+                        writeNode({ content: "", status: NODE_STATUS_LOADING });
+                        await requestImageQuestion(generationConfig, buildMessages(false, grid), (delta) => {
+                            streamed += delta;
+                            writeNode({ content: streamed, status: NODE_STATUS_LOADING });
+                        });
+                    }
+                    writeNode({ content: streamed.trim(), status: NODE_STATUS_SUCCESS, errorDetails: undefined });
+                } catch (error) {
+                    const detail = error instanceof Error ? error.message : "反推失败";
+                    writeNode({ content: streamed, status: NODE_STATUS_ERROR, errorDetails: detail });
+                    message.error(detail);
+                }
+            } finally {
+                if (tempVideoUrl) URL.revokeObjectURL(tempVideoUrl);
             }
         },
         [effectiveConfig, message, setNodes, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, t],
     );
 
     const createImageReversePromptNodes = useCallback(
-        (node: CanvasNodeData) => {
-            if (node.type !== CanvasNodeType.Image || !node.metadata?.content) {
+        async (node: CanvasNodeData) => {
+            if (node.type !== CanvasNodeType.Image || (!node.metadata?.content && !node.metadata?.storageKey)) {
                 message.warning(t("canvas.projectPage.emptyReverse"));
                 return;
             }
 
             const gap = 96;
             const textSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Text];
-            const configSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
             const centerY = node.position.y + node.height / 2;
-            const textNode = {
-                ...createCanvasNode(CanvasNodeType.Text, { x: node.position.x + node.width + gap + textSpec.width / 2, y: centerY }, { content: t("canvas.projectPage.reversePreset"), prompt: t("canvas.projectPage.reversePreset"), status: NODE_STATUS_SUCCESS, fontSize: 14 }),
+            const textNode: CanvasNodeData = {
+                ...createCanvasNode(
+                    CanvasNodeType.Text,
+                    { x: node.position.x + node.width + gap + textSpec.width / 2, y: centerY },
+                    { content: "", prompt: "", status: NODE_STATUS_LOADING, fontSize: 14 },
+                ),
                 title: t("canvas.projectPage.reverseTitle"),
             };
-            const configNode = {
-                ...createCanvasNode(
-                    CanvasNodeType.Config,
-                    { x: textNode.position.x + textNode.width + gap + configSpec.width / 2, y: centerY },
-                    {
-                        generationMode: "text",
-                        model: effectiveConfig.textModel || effectiveConfig.model || defaultConfig.textModel,
-                        count: 1,
-                        composerContent: t("canvas.reverseComposer", { imageId: node.id, textId: textNode.id }),
-                    },
-                ),
-                title: t("canvas.projectPage.reverseConfigTitle"),
+
+            setNodes((prev) => [...prev, textNode]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: textNode.id }]);
+            setSelectedNodeIds(new Set([textNode.id]));
+            setSelectedConnectionId(null);
+            setContextMenu(null);
+
+            const writeNode = (patch: Partial<CanvasNodeData["metadata"]>) => {
+                setNodes((prev) => prev.map((item) => (item.id === textNode.id ? { ...item, metadata: { ...item.metadata, ...patch } } : item)));
             };
 
-            setNodes((prev) => [...prev, textNode, configNode]);
-            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: configNode.id }, { id: nanoid(), fromNodeId: textNode.id, toNodeId: configNode.id }]);
-            setSelectedNodeIds(new Set([configNode.id]));
-            setSelectedConnectionId(null);
-            setDialogNodeId(configNode.id);
-            setContextMenu(null);
+            const generationConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+            if (!generationConfig.model) {
+                writeNode({ status: NODE_STATUS_ERROR, errorDetails: "还没配置看图/文本模型：请先在右上角「配置」里选择一个支持视觉的模型（如 Muse Spark / Gemini / GPT-4o）", content: "" });
+                return;
+            }
+
+            let streamed = "";
+            try {
+                const blob = await readStoredBlob(node.metadata?.storageKey, node.metadata?.content);
+                if (!blob) throw new Error("这张图片读不出来，请刷新页面或重新上传后再试");
+                const imageDataUrl = await blobToRenderDataUrl(blob, 1440);
+                await requestImageQuestion(
+                    generationConfig,
+                    [
+                        {
+                            role: "user",
+                            content: [
+                                { type: "text", text: t("canvas.projectPage.reversePreset") },
+                                { type: "image_url", image_url: { url: imageDataUrl } },
+                            ],
+                        },
+                    ],
+                    (delta) => {
+                        streamed += delta;
+                        writeNode({ content: streamed, status: NODE_STATUS_LOADING });
+                    },
+                );
+                writeNode({ content: streamed.trim(), status: NODE_STATUS_SUCCESS, errorDetails: undefined });
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : "图片反推失败";
+                writeNode({ content: streamed, status: NODE_STATUS_ERROR, errorDetails: detail });
+                message.error(detail);
+            }
         },
-        [effectiveConfig.model, effectiveConfig.textModel, message, t],
+        [effectiveConfig, message, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, t],
     );
 
     const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
