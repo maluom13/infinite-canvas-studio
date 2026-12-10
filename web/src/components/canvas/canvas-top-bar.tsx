@@ -83,8 +83,8 @@ export function CanvasTopBar({
 
     return (
         <>
-            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between pl-1 pr-4">
-                <div className="pointer-events-auto flex min-w-0 items-center gap-2">
+            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between gap-3 pl-1 pr-4">
+                <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                     <Tooltip title={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}>
                         <button
                             type="button"
@@ -137,7 +137,7 @@ export function CanvasTopBar({
                         ) : (
                             <button
                                 type="button"
-                                className="max-w-[280px] truncate border-b border-dashed border-transparent text-left text-lg font-semibold tracking-normal transition hover:border-current"
+                                className={`${agentOpen ? "max-w-[140px] xl:max-w-[220px]" : "max-w-[240px]"} truncate border-b border-dashed border-transparent text-left text-base font-semibold tracking-normal transition hover:border-current xl:text-lg`}
                                 onDoubleClick={onStartTitleEditing}
                                 title={t("canvas.renameHint")}
                             >
@@ -181,29 +181,29 @@ export function CanvasTopBar({
                                 </button>
                             </Dropdown>
                     </div>
-                    <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} />
+                    {!agentOpen ? <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} /> : null}
                 </div>
 
-                <div className="pointer-events-auto flex items-center gap-1.5">
+                <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
                     <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} onOpenPlugins={onOpenPlugins} />
-                    <span className="h-6 w-px" style={{ background: theme.toolbar.border }} />
+                    <span className="h-6 w-px shrink-0" style={{ background: theme.toolbar.border }} />
                     <Button
                         type="text"
-                        className="!h-10 !rounded-xl !px-3 !font-semibold"
+                        className={`!h-9 !rounded-xl !font-semibold ${agentOpen ? "!px-2.5" : "!px-3"}`}
                         style={{ background: theme.toolbar.activeText, color: theme.toolbar.panel, boxShadow: "0 10px 30px rgba(28,25,23,.18)" }}
                         icon={<Upload className="size-4" />}
                         onClick={() => { setSidePanelTab("publish"); openSidePanel(); }}
                     >
-                        {t("canvas.sidePanel.publish")}
+                        <span className={agentOpen ? "hidden 2xl:inline" : ""}>{t("canvas.sidePanel.publish")}</span>
                     </Button>
                     <Button
                         type="text"
-                        className="!h-10 !rounded-xl !px-3 !font-medium"
+                        className={`!h-9 !rounded-xl !font-medium ${agentOpen ? "!px-2.5" : "!px-3"}`}
                         style={{ background: agentOpen ? theme.toolbar.activeBg : theme.toolbar.panel, color: theme.node.text, boxShadow: "0 10px 30px rgba(28,25,23,.10)" }}
                         icon={<AgentAvatar size={22} status={compactAgentStatus.activity === "busy" ? "busy" : compactAgentStatus.connected ? "connected" : compactAgentStatus.enabled ? "connecting" : "offline"} />}
                         onClick={onToggleAgent}
                     >
-                        Agent
+                        <span className={agentOpen ? "hidden xl:inline" : ""}>Agent</span>
                     </Button>
                 </div>
             </div>
