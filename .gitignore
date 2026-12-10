@@ -30,3 +30,6 @@ logs/
 muse2api/
 
 web/dist-check*/
+
+# 打包产物（随 Release 上传，不进版本库）
+lingjing-canvas-*.zip
