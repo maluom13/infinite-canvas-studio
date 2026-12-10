@@ -655,8 +655,23 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             }
             if (!data.url) throw new Error(String(i18n.t("agent.panel.workbuddyLoginFailed")));
             // 服务端只返回地址、不再自行拉起浏览器，这里保证全程只打开一个登录标签页
-            window.open(data.url, "_blank", "noopener,noreferrer");
-            message.success(String(i18n.t("agent.panel.workbuddyLoginOpened")));
+            const popup = window.open(data.url, "_blank");
+            if (!popup) {
+                message.warning({
+                    content: (
+                        <span>
+                            浏览器拦截了登录弹窗，请{" "}
+                            <a href={data.url} target="_blank" rel="noopener noreferrer" className="underline">
+                                点此打开 WorkBuddy 登录页
+                            </a>
+                            ，扫码后点「验证登录」
+                        </span>
+                    ),
+                    duration: 15,
+                });
+            } else {
+                message.success(String(i18n.t("agent.panel.workbuddyLoginOpened")));
+            }
             void loadWorkbuddyStatus();
         } catch (error) {
             message.error(error instanceof Error ? error.message : String(i18n.t("agent.panel.workbuddyLoginFailed")));

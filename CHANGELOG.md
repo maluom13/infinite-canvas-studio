@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## v0.22.83 - 2026-12-10
+
++ [修复] **新设备无法登录 WorkBuddy**：
++      ① 修复 `resolveCodebuddyRuntime()` 找不到时永久缓存 `null` 的问题（后装或后开 WorkBuddy 点「刷新」即可立刻识别）；
++      ② 扩展 WorkBuddy 安装目录探测：补充 `LOCALAPPDATA\WorkBuddy`、D/E 盘、`InstallLocation`、`WOW6432Node` 注册表与桌面/开始菜单快捷方式；
++      ③ 延长新机首次启动 `codebuddy --serve` 超时至 45 秒并同时监听 stderr，修复浏览器弹窗拦截导致登录页打不开却误报「已登录」的问题，面板直接展示可点击的手动登录链接；
++      ④ 未检测到 WorkBuddy 客户端时在设置卡片中给出清晰安装引导。
+
 ## v0.22.82 - 2026-12-10
 
 + [修复] **新机器安装报 lightningcss.win32-x64-msvc.node 缺失**：

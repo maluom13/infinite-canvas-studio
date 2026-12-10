@@ -39,9 +39,9 @@ let currentChild: ChildProcess | null = null;
 
 const execFileAsync = promisify(execFile);
 
-/** 解析 WorkBuddy 内置 CodeBuddy CLI，找不到时返回 null。 */
+/** 解析 WorkBuddy 内置 CodeBuddy CLI，找不到时返回 null。未找到时不缓存 null，便于用户安装或启动 WorkBuddy 后无需重启即可检测到。 */
 export function resolveCodebuddyRuntime(force = false): CodebuddyRuntime | null {
-    if (!force && cachedRuntime !== undefined) return cachedRuntime;
+    if (!force && cachedRuntime) return cachedRuntime;
     cachedRuntime = detectRuntime();
     if (cachedRuntime) logger.info("CodeBuddy CLI detected", { cliPath: cachedRuntime.cliPath, nodePath: cachedRuntime.nodePath });
     else logger.warn("CodeBuddy CLI not found; WorkBuddy engine unavailable");
@@ -671,22 +671,28 @@ function waitForServePassword(child: ChildProcess) {
     return new Promise<string>((resolve) => {
         let buffer = "";
         let settled = false;
-        const timer = setTimeout(() => finish(""), 25000);
+        const timer = setTimeout(() => finish(""), 45000);
         const finish = (value: string) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
             resolve(value);
         };
-        const decoder = new StringDecoder("utf8");
-        child.stdout?.on("data", (chunk: Buffer) => {
+        const stdoutDecoder = new StringDecoder("utf8");
+        const stderrDecoder = new StringDecoder("utf8");
+        const inspect = (text: string) => {
             if (settled) return;
-            buffer += decoder.write(chunk);
+            buffer += text;
             if (buffer.length > 65536) buffer = buffer.slice(-8192);
             const match = /Password\s+([A-Za-z0-9_-]{8,})/.exec(buffer);
             if (match) finish(match[1]);
+        };
+        child.stdout?.on("data", (chunk: Buffer) => inspect(stdoutDecoder.write(chunk)));
+        child.stderr?.on("data", (chunk: Buffer) => {
+            const text = stderrDecoder.write(chunk);
+            logger.debug("CodeBuddy serve stderr", { text: text.trim() });
+            inspect(text);
         });
-        child.stderr?.on("data", (chunk: Buffer) => logger.debug("CodeBuddy serve stderr", { text: chunk.toString("utf8").trim() }));
         child.on("error", () => finish(""));
     });
 }
@@ -797,19 +803,32 @@ function envCandidates() {
 /** 按常见安装目录枚举 CLI 路径。 */
 function installCandidates() {
     const roots = new Set<string>();
-    const localPrograms = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Programs") : "";
-    for (const base of [localPrograms, process.env.ProgramFiles || "", process.env["ProgramFiles(x86)"] || ""]) {
+    const localAppData = process.env.LOCALAPPDATA || "";
+    const localPrograms = localAppData ? path.join(localAppData, "Programs") : "";
+    for (const base of [localPrograms, localAppData, process.env.ProgramFiles || "", process.env["ProgramFiles(x86)"] || "", "D:\\", "D:\\Program Files", "E:\\"]) {
         if (base) roots.add(path.join(base, "WorkBuddy"));
     }
     return [...roots].map(cliUnderRoot).filter(Boolean);
 }
 
-/** 从正在运行的 WorkBuddy 进程或注册表推断安装目录。 */
+/** 从正在运行的 WorkBuddy 进程、卸载注册表或桌面/开始菜单快捷方式推断安装目录。 */
 function runningCandidates() {
     if (process.platform !== "win32") return [];
-    const exe = powerShell("(Get-Process WorkBuddy -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path)");
-    const icon = powerShell("(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*WorkBuddy*' } | Select-Object -First 1 -ExpandProperty DisplayIcon)");
-    return [exe ? cliUnderRoot(path.dirname(exe)) : "", icon ? cliUnderRoot(path.dirname(icon.replace(/,\d+$/, ""))) : ""].filter(Boolean);
+    const probe = powerShell([
+        "$dirs = New-Object System.Collections.Generic.List[string]",
+        "Get-Process WorkBuddy -ErrorAction SilentlyContinue | ForEach-Object { if ($_.Path) { $dirs.Add((Split-Path $_.Path -Parent)) } }",
+        "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*WorkBuddy*' } | ForEach-Object { if ($_.InstallLocation) { $dirs.Add($_.InstallLocation) }; if ($_.DisplayIcon) { $dirs.Add((Split-Path ($_.DisplayIcon -replace ',\\d+$','') -Parent)) } }",
+        "$shell = New-Object -ComObject WScript.Shell",
+        "foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('Programs'))) { if ($dir -and (Test-Path $dir)) { Get-ChildItem -LiteralPath $dir -Filter '*WorkBuddy*.lnk' -Recurse -Depth 2 -ErrorAction SilentlyContinue | ForEach-Object { try { $t = $shell.CreateShortcut($_.FullName).TargetPath; if ($t) { $dirs.Add((Split-Path $t -Parent)) } } catch {} } } }",
+        "$dirs | Where-Object { $_ } | Select-Object -Unique",
+    ].join("; "));
+    const dirs = probe.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const results: string[] = [];
+    for (const dir of dirs) {
+        const hit = cliUnderRoot(dir) || cliUnderRoot(path.dirname(dir));
+        if (hit) results.push(hit);
+    }
+    return results;
 }
 
 /** 以 UTF-8 输出调用 PowerShell，避免中文安装路径乱码。 */

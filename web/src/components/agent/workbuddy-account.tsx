@@ -55,10 +55,12 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
     }, [refresh]);
 
     const [loggingIn, setLoggingIn] = useState(false);
+    const [pendingLoginUrl, setPendingLoginUrl] = useState("");
     const openLoginPage = async () => {
         // 连点会重复启动登录流程，几个流程互相抢 state，最后一个反而拿不到地址。
         if (loggingIn) return;
         setLoggingIn(true);
+        setPendingLoginUrl("");
         try {
             const body = (await request("/agent/workbuddy/login", { method: "POST", body: "{}" })) as unknown as { url?: string; openedLocally?: boolean; hint?: string };
             if (!body?.url && body?.openedLocally) {
@@ -70,8 +72,13 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
                 message.warning(t("agent.workbuddy.readFailed"));
                 return;
             }
-            window.open(body.url, "_blank", "noopener,noreferrer");
-            message.success(t("agent.workbuddy.loggedIn"));
+            setPendingLoginUrl(body.url);
+            const popup = window.open(body.url, "_blank");
+            if (!popup) {
+                message.warning({ content: "浏览器拦截了登录弹窗，请点下方「手动打开登录页」完成扫码，再点「验证登录」", duration: 12 });
+            } else {
+                message.success({ content: t("agent.panel.workbuddyLoginOpened"), duration: 8 });
+            }
         } catch (error) {
             message.error({
                 content: error instanceof Error ? error.message : t("agent.workbuddy.readFailed"),
@@ -128,6 +135,19 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
             {status?.error ? (
                 <div className="mt-2 text-xs" style={{ color: dangerColor }}>
                     {status.error}
+                </div>
+            ) : null}
+            {status && !status.installed ? (
+                <div className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs leading-5 text-amber-700 dark:text-amber-300">
+                    未检测到本机 WorkBuddy 客户端。如需使用 WorkBuddy，请先安装并打开一次 WorkBuddy 客户端，再点下方「刷新」。
+                </div>
+            ) : null}
+            {pendingLoginUrl ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 px-2.5 py-2 text-xs">
+                    <a href={pendingLoginUrl} target="_blank" rel="noopener noreferrer" className="font-medium !text-blue-500 underline">
+                        点此手动打开 WorkBuddy 登录页
+                    </a>
+                    <span style={{ color: theme.node.muted }}>（扫码完成后点下方「验证登录」）</span>
                 </div>
             ) : null}
             <div className="mt-3 flex flex-wrap gap-2">
