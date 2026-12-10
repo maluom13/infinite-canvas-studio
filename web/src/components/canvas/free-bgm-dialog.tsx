@@ -102,6 +102,7 @@ export function FreeBgmDialog({
             footer={null}
             width={720}
             centered
+            destroyOnHidden
             title={
                 <span className="inline-flex items-center gap-2">
                     <Music2 className="size-4 text-blue-500" />

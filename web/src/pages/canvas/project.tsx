@@ -2228,12 +2228,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             });
                             const uploadedBgm = await uploadMediaFile(bgmFile, "audio");
                             const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                            const bgmWidth = Math.min(audioSpec.width, imgSpec.width);
                             const bgmNode: CanvasNodeData = {
                                 id: nanoid(),
                                 type: CanvasNodeType.Audio,
                                 title: `配乐 · ${pickedTrack.title}`,
-                                position: { x: startX, y: startY + (imgSpec.height + 80) * 2 + 24 },
-                                width: Math.min(audioSpec.width, imgSpec.width),
+                                position: { x: startX - bgmWidth - 64, y: startY },
+                                width: bgmWidth,
                                 height: audioSpec.height,
                                 metadata: audioMetadata(uploadedBgm),
                             };
@@ -2275,12 +2276,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             const voiceBlob = await (await fetch(voiceResult.audio)).blob();
                             const uploadedVoice = await uploadMediaFile(voiceBlob, "audio");
                             const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                            const voiceWidth = Math.min(audioSpec.width, imgSpec.width);
                             const voiceNode: CanvasNodeData = {
                                 id: nanoid(),
                                 type: CanvasNodeType.Audio,
                                 title: "电影旁白·对白",
-                                position: { x: startX, y: startY + (imgSpec.height + 80) * 2 + 24 },
-                                width: Math.min(audioSpec.width, imgSpec.width),
+                                position: { x: startX - voiceWidth - 64, y: startY },
+                                width: voiceWidth,
                                 height: audioSpec.height,
                                 metadata: audioMetadata(uploadedVoice),
                             };
@@ -5437,16 +5439,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 <Modal
                     open={filmDialog.open}
                     onCancel={() => setFilmDialog((prev) => ({ ...prev, open: false }))}
-                    title="一键成片"
+                    title={filmDialog.videoIds.length === 1 ? "视频自动配乐" : "一键成片"}
                     centered
                     width={560}
-                    okText="开始合成"
+                    okText={filmDialog.videoIds.length === 1 ? "开始配乐" : "开始合成"}
                     onOk={() => void runOneClickFilm()}
                     destroyOnHidden
                 >
                     <p className="mb-3 text-xs text-stone-500">
-                        {filmDialog.videoIds.length} 段视频，按画布从左到右拼接。音乐：{filmDialog.audioTitle}。
-                        默认竖屏 + 烧字幕，想改就调下面的参数。
+                        {filmDialog.videoIds.length === 1
+                            ? "为这条视频自动匹配或叠加背景音乐（说话自动压低音乐音量），生成带配乐的新视频节点。"
+                            : `${filmDialog.videoIds.length} 段视频，按画布从左到右拼接。音乐：${filmDialog.audioTitle}。`}
                     </p>
 
                     <div className="mb-3 text-xs text-stone-500">画幅</div>
@@ -5457,44 +5460,46 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <Radio.Button value="16:9">横屏 16:9</Radio.Button>
                     </Radio.Group>
 
-                    <div className="mt-4 mb-2 flex items-center gap-3 text-xs text-stone-500">
-                        <span className="flex items-center gap-2">
-                            转场
-                            <Switch size="small" checked={filmDialog.transition > 0} onChange={(checked) => setFilmDialog((prev) => ({ ...prev, transition: checked ? 0.3 : 0 }))} />
-                        </span>
-                        <Select
-                            size="small"
-                            value={filmDialog.transitionStyle}
-                            disabled={!filmDialog.transition}
-                            style={{ width: 104 }}
-                            onChange={(value) => setFilmDialog((prev) => ({ ...prev, transitionStyle: value }))}
-                            options={[
-                                { value: "fade", label: "淡化" },
-                                { value: "fadeblack", label: "黑场过渡" },
-                                { value: "fadewhite", label: "闪白" },
-                                { value: "slideleft", label: "左滑" },
-                                { value: "slideup", label: "上推" },
-                                { value: "circleopen", label: "圆形展开" },
-                                { value: "dissolve", label: "溶解" },
-                                { value: "wipeleft", label: "擦除" },
-                                { value: "pixelize", label: "像素化" },
-                                { value: "smoothleft", label: "平滑左移" },
-                            ]}
-                        />
-                        <Select
-                            size="small"
-                            value={filmDialog.transition ? String(filmDialog.transition) : "0"}
-                            disabled={!filmDialog.transition}
-                            style={{ width: 72 }}
-                            onChange={(value) => setFilmDialog((prev) => ({ ...prev, transition: Number(value) }))}
-                            options={[
-                                { value: "0", label: "无" },
-                                { value: "0.3", label: "0.3s" },
-                                { value: "0.5", label: "0.5s" },
-                                { value: "0.8", label: "0.8s" },
-                            ]}
-                        />
-                    </div>
+                    {filmDialog.videoIds.length > 1 ? (
+                        <div className="mt-4 mb-2 flex items-center gap-3 text-xs text-stone-500">
+                            <span className="flex items-center gap-2">
+                                转场
+                                <Switch size="small" checked={filmDialog.transition > 0} onChange={(checked) => setFilmDialog((prev) => ({ ...prev, transition: checked ? 0.3 : 0 }))} />
+                            </span>
+                            <Select
+                                size="small"
+                                value={filmDialog.transitionStyle}
+                                disabled={!filmDialog.transition}
+                                style={{ width: 104 }}
+                                onChange={(value) => setFilmDialog((prev) => ({ ...prev, transitionStyle: value }))}
+                                options={[
+                                    { value: "fade", label: "淡化" },
+                                    { value: "fadeblack", label: "黑场过渡" },
+                                    { value: "fadewhite", label: "闪白" },
+                                    { value: "slideleft", label: "左滑" },
+                                    { value: "slideup", label: "上推" },
+                                    { value: "circleopen", label: "圆形展开" },
+                                    { value: "dissolve", label: "溶解" },
+                                    { value: "wipeleft", label: "擦除" },
+                                    { value: "pixelize", label: "像素化" },
+                                    { value: "smoothleft", label: "平滑左移" },
+                                ]}
+                            />
+                            <Select
+                                size="small"
+                                value={filmDialog.transition ? String(filmDialog.transition) : "0"}
+                                disabled={!filmDialog.transition}
+                                style={{ width: 72 }}
+                                onChange={(value) => setFilmDialog((prev) => ({ ...prev, transition: Number(value) }))}
+                                options={[
+                                    { value: "0", label: "无" },
+                                    { value: "0.3", label: "0.3s" },
+                                    { value: "0.5", label: "0.5s" },
+                                    { value: "0.8", label: "0.8s" },
+                                ]}
+                            />
+                        </div>
+                    ) : null}
 
                     <div className="mb-1 flex items-center gap-3 text-xs text-stone-500">
                         <span className="flex items-center gap-2">
@@ -6217,7 +6222,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <Select
                             className="flex-1"
                             value={autoSegments}
-                            onChange={setAutoSegments}
+                            onChange={(next) => {
+                                setAutoSegments(next);
+                                if (autoDraftOpen) {
+                                    setAutoDraftShots(buildSegmentShots(autoPremise, next, autoGenre));
+                                }
+                            }}
                             options={[3, 4, 6, 8].map((n) => ({ value: n, label: `${n} 段（约 ${n * 10} 秒）` }))}
                         />
                     </div>
