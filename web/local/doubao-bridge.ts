@@ -123,6 +123,21 @@ async function writeJob(home: string, job: Job) {
 const queue: Array<{ id: string; kind: "image" | "video"; prompt: string; image?: string }> = [];
 let draining = false;
 
+async function runGenerate(home: string, jobId: string, kind: "image" | "video", prompt: string, image?: string) {
+    const pyArgs = [generateScript, "--job", jobId, "--kind", kind, "--prompt", prompt, "--timeout", kind === "video" ? "900" : "300"];
+    if (image) pyArgs.push("--image", image);
+    const child = spawn(pythonPath, pyArgs, {
+        cwd: path.dirname(generateScript),
+        env: { ...process.env, DOUBAO_HOME: home, DOUBAO_CDP: `http://127.0.0.1:${cdpPort}`, PYTHONIOENCODING: "utf-8" },
+        stdio: "ignore",
+        windowsHide: true,
+    });
+    await new Promise<void>((resolve) => {
+        child.once("close", () => resolve());
+        child.once("error", () => resolve());
+    });
+}
+
 async function drain() {
     if (draining) return;
     draining = true;
@@ -133,18 +148,28 @@ async function drain() {
             try {
                 await ensureBrowser(home);
                 await mkdir(path.join(home, "logs"), { recursive: true });
-                const pyArgs = [generateScript, "--job", task.id, "--kind", task.kind, "--prompt", task.prompt, "--timeout", task.kind === "video" ? "900" : "300"];
-                if (task.image) pyArgs.push("--image", task.image);
-                const child = spawn(pythonPath, pyArgs, {
-                    cwd: path.dirname(generateScript),
-                    env: { ...process.env, DOUBAO_HOME: home, DOUBAO_CDP: `http://127.0.0.1:${cdpPort}`, PYTHONIOENCODING: "utf-8" },
-                    stdio: "ignore",
-                    windowsHide: true,
-                });
-                await new Promise<void>((resolve) => {
-                    child.once("close", () => resolve());
-                    child.once("error", () => resolve());
-                });
+                let refImage = task.image;
+                // 豆包网页版视频生成要求先传参考图：纯文生视频时自动接力「文生首帧图 → 图生视频」
+                if (task.kind === "video" && !refImage) {
+                    const frameJobId = `${task.id}_f0`;
+                    await writeJob(home, { id: task.id, kind: "video", status: "running", message: "未连参考图，正在用豆包自动生成首帧图…", updatedAt: Date.now() });
+                    await writeJob(home, { id: frameJobId, kind: "image", status: "queued", message: "生成首帧图", createdAt: Date.now(), updatedAt: Date.now() });
+                    await runGenerate(home, frameJobId, "image", task.prompt);
+                    const frameJob = await readJob(home, frameJobId);
+                    if (!frameJob || frameJob.status !== "done" || !frameJob.file) {
+                        await writeJob(home, {
+                            id: task.id,
+                            kind: "video",
+                            status: "failed",
+                            message: frameJob?.message ? `自动生成首帧图失败：${frameJob.message}` : "自动生成首帧图失败，可先手动生成一张图再连到视频节点",
+                            updatedAt: Date.now(),
+                        });
+                        continue;
+                    }
+                    refImage = path.join(home, "media", path.basename(frameJob.file));
+                    await writeJob(home, { id: task.id, kind: "video", status: "running", message: "首帧图已就绪，正在用豆包生成视频…", updatedAt: Date.now() });
+                }
+                await runGenerate(home, task.id, task.kind, task.prompt, refImage);
             } catch (error) {
                 await writeJob(home, { id: task.id, kind: task.kind, status: "failed", message: error instanceof Error ? error.message : "豆包生成失败", updatedAt: Date.now() });
             }
@@ -289,9 +314,8 @@ export function doubaoBridge(): Plugin {
                             if (!prompt.trim()) return json(400, { error: { message: "提示词不能为空" } });
                             const session = await readSession(home);
                             if (!session.loggedIn) return json(401, { error: { message: "豆包还没有登录，请先在设置的「豆包」里登录。" } });
-                            // 豆包视频必须先上传参考图，画布没传图就早点说清楚，别让用户干等
+                            // 未传参考图时支持纯文生视频：drain() 会自动先用豆包画一张首帧图，再自动图生视频
                             const image = await extractReferenceImage(home, raw);
-                            if (!image) return json(400, { error: { message: "豆包视频需要一张参考图：请先生成或选择一张图片，把它连到视频节点，再点生成。" } });
                             const id = await enqueue(home, "video", `${prompt.trim()}${ratioHint(size)}`, image);
                             return json(200, { id, status: "queued", object: "video" });
                         }
