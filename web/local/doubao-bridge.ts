@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
@@ -71,11 +71,13 @@ async function cdpAlive() {
     }
 }
 
-/** 豆包浏览器保持常驻：人机验证只需要在窗口里过一次，后续生成可以直接复用。 */
+/** 豆包浏览器默认后台无头常驻（不弹窗、不抢焦点）；仅在登录或设置 DOUBAO_SHOW_BROWSER=1 时显示窗口。 */
 async function ensureBrowser(home: string) {
     if (await cdpAlive()) return;
     await mkdir(home, { recursive: true });
-    const child = spawn(chromePath, [
+    const showWindow = process.env.DOUBAO_SHOW_BROWSER === "1";
+    const args = [
+        ...(showWindow ? [] : ["--headless=new"]),
         `--user-data-dir=${path.join(home, "profile")}`,
         `--remote-debugging-port=${cdpPort}`,
         "--remote-allow-origins=*",
@@ -83,7 +85,8 @@ async function ensureBrowser(home: string) {
         "--no-default-browser-check",
         "--window-size=1280,900",
         chatUrl,
-    ], { detached: true, stdio: "ignore" });
+    ];
+    const child = spawn(chromePath, args, { detached: true, stdio: "ignore", windowsHide: !showWindow });
     child.unref();
     if (child.pid) await writeFile(path.join(home, "browser.pid"), String(child.pid), "utf8").catch(() => undefined);
     for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -113,6 +116,56 @@ async function readJob(home: string, id: string): Promise<Job | null> {
     } catch {
         return null;
     }
+}
+
+/**
+ * 扫 jobs 目录算出这台机器上的实际使用情况。
+ * 面板以前只显示「登录时间」，用户不知道自己到底跑过多少、失败多少、最近一次什么样。
+ * 目录里是一堆小 json，量级几十到几百，直接读没问题。
+ */
+async function readJobStats(home: string) {
+    const stats = {
+        total: 0,
+        image: 0,
+        video: 0,
+        done: 0,
+        failed: 0,
+        running: 0,
+        lastAt: 0 as number,
+        lastKind: "" as string,
+        lastStatus: "" as string,
+        lastMessage: "" as string,
+    };
+    let names: string[] = [];
+    try {
+        names = await readdir(path.join(home, "jobs"));
+    } catch {
+        return stats;
+    }
+    for (const name of names) {
+        if (!name.endsWith(".json")) continue;
+        let job: Job;
+        try {
+            job = JSON.parse(await readFile(path.join(home, "jobs", name), "utf8")) as Job;
+        } catch {
+            continue;
+        }
+        const status = jobStatus(job);
+        stats.total += 1;
+        if (job.kind === "video") stats.video += 1;
+        else stats.image += 1;
+        if (status === "completed") stats.done += 1;
+        else if (status === "failed") stats.failed += 1;
+        else stats.running += 1;
+        const at = Number(job.updatedAt || job.createdAt || 0);
+        if (at > stats.lastAt) {
+            stats.lastAt = at;
+            stats.lastKind = job.kind || "";
+            stats.lastStatus = status;
+            stats.lastMessage = String(job.message || "").slice(0, 120);
+        }
+    }
+    return stats;
 }
 
 async function writeJob(home: string, job: Job) {
@@ -275,7 +328,7 @@ export function doubaoBridge(): Plugin {
                     try {
                         const home = await doubaoHome();
                         if (url.pathname === "/doubao/status" && req.method === "GET") {
-                            const [session, login] = await Promise.all([readSession(home), readLoginState(home)]);
+                            const [session, login, jobs] = await Promise.all([readSession(home), readLoginState(home), readJobStats(home)]);
                             return json(200, {
                                 loggedIn: session.loggedIn,
                                 state: login.state,
@@ -283,11 +336,15 @@ export function doubaoBridge(): Plugin {
                                 loginAt: login.state === "done" ? Math.floor((login.at || 0) / 1000) : 0,
                                 home,
                                 browserOpen: await cdpAlive(),
+                                cookieCount: session.cookieCount,
+                                jobs,
                             });
                         }
                         if (url.pathname === "/doubao/login" && req.method === "POST") {
                             if (running) return json(409, { error: "登录窗口已经打开了，请先在窗口里完成登录。" });
                             running = true;
+                            // 先停掉可能存在的后台无头实例，避免占用 profile 导致可见登录窗口打不开
+                            await stopBrowser(home);
                             const child = spawn(pythonPath, [loginScript], {
                                 cwd: path.dirname(loginScript),
                                 env: { ...process.env, DOUBAO_HOME: home, DOUBAO_CDP: `http://127.0.0.1:${cdpPort}`, PYTHONIOENCODING: "utf-8" },

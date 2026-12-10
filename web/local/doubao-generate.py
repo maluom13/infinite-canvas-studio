@@ -49,7 +49,7 @@ async def open_chat(context):
             break
     if page is None:
         page = await context.new_page()
-    await page.bring_to_front()
+    # 默认静默后台执行，不抢前台窗口焦点
     # 每次回到空白对话页：技能入口（图像生成/视频生成）只在首页出现，历史会话里没有
     await page.goto(CHAT_URL, wait_until="domcontentloaded", timeout=60000)
     await page.wait_for_timeout(1500)
@@ -298,8 +298,7 @@ async def run(args) -> None:
             if CAPTCHA_HINT in text:
                 if not verify_noted:
                     verify_noted = True
-                    write_job(args.job, status="verify", message="豆包要求人机验证，请在豆包窗口里完成，完成后会自动继续。")
-                    await page.bring_to_front()
+                    write_job(args.job, status="verify", message="豆包触发了人机验证，请在右上角「设置 → 豆包」里重新打开登录窗口完成一次验证后重试。")
                 await asyncio.sleep(4)
                 continue
             # 视频会先给一份参数确认单，需要回复「确认」才真正开始
