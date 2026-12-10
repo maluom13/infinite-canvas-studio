@@ -124,18 +124,46 @@ const queue: Array<{ id: string; kind: "image" | "video"; prompt: string; image?
 let draining = false;
 
 async function runGenerate(home: string, jobId: string, kind: "image" | "video", prompt: string, image?: string) {
+    if (!existsSync(pythonPath)) {
+        await writeJob(home, {
+            id: jobId,
+            kind,
+            status: "failed",
+            message: "豆包通道未就绪：未找到 Python 虚拟环境（请重新运行 install.ps1 -InstallPython，或在模型里改选 Muse）。",
+            updatedAt: Date.now(),
+        });
+        return;
+    }
     const pyArgs = [generateScript, "--job", jobId, "--kind", kind, "--prompt", prompt, "--timeout", kind === "video" ? "900" : "300"];
     if (image) pyArgs.push("--image", image);
-    const child = spawn(pythonPath, pyArgs, {
-        cwd: path.dirname(generateScript),
-        env: { ...process.env, DOUBAO_HOME: home, DOUBAO_CDP: `http://127.0.0.1:${cdpPort}`, PYTHONIOENCODING: "utf-8" },
-        stdio: "ignore",
-        windowsHide: true,
+    let stderrText = "";
+    const exitCode = await new Promise<number>((resolve) => {
+        const child = spawn(pythonPath, pyArgs, {
+            cwd: path.dirname(generateScript),
+            env: { ...process.env, DOUBAO_HOME: home, DOUBAO_CDP: `http://127.0.0.1:${cdpPort}`, PYTHONIOENCODING: "utf-8" },
+            stdio: ["ignore", "ignore", "pipe"],
+            windowsHide: true,
+        });
+        child.stderr?.on("data", (chunk: Buffer) => {
+            stderrText = (stderrText + chunk.toString("utf8")).slice(-2000);
+        });
+        child.once("close", (code) => resolve(code ?? 1));
+        child.once("error", (err) => {
+            stderrText = err.message;
+            resolve(1);
+        });
     });
-    await new Promise<void>((resolve) => {
-        child.once("close", () => resolve());
-        child.once("error", () => resolve());
-    });
+    const current = await readJob(home, jobId);
+    if (!current || (current.status !== "done" && current.status !== "failed")) {
+        const tail = stderrText.trim().split(/\r?\n/).slice(-2).join(" | ");
+        await writeJob(home, {
+            id: jobId,
+            kind,
+            status: "failed",
+            message: tail ? `豆包执行异常：${tail}` : `豆包进程异常退出（code ${exitCode}）`,
+            updatedAt: Date.now(),
+        });
+    }
 }
 
 async function drain() {
