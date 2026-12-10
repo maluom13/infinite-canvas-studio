@@ -306,7 +306,7 @@ function compareSemver(a: string, b: string): number {
  * 并发询问 GitHub Tags API、raw.githubusercontent（带时间戳防缓存）及国内镜像，
  * 最多等待 4.5 秒即取已返回源里的最高版本，不被慢镜像拖死。
  */
-async function fetchRealtimeLatest(): Promise<{ version: string; changelog: string; source: string }> {
+async function fetchRealtimeLatest(withChangelog = false): Promise<{ version: string; changelog: string; source: string }> {
     const proxy = await resolveDownloadProxy();
     const bust = Date.now();
     const rawVersion = `https://raw.githubusercontent.com/${REPO}/main/VERSION?t=${bust}`;
@@ -361,19 +361,21 @@ async function fetchRealtimeLatest(): Promise<{ version: string; changelog: stri
     collected.sort((a, b) => compareSemver(b.version, a.version));
     const best = collected[0];
 
-    // 按精确 tag 拉 CHANGELOG（jsDelivr 对不可变 @vX.Y.Z tag 无陈旧缓存，国内秒开）
-    const changelogUrls = [
-        `https://cdn.jsdelivr.net/gh/${REPO}@${best.version}/CHANGELOG.md`,
-        `https://gh-proxy.com/https://raw.githubusercontent.com/${REPO}/${best.version}/CHANGELOG.md`,
-        `https://raw.githubusercontent.com/${REPO}/${best.version}/CHANGELOG.md`,
-    ];
     let changelog = "";
-    for (const url of changelogUrls) {
-        const text = await curlText(url, proxy, 5);
-        if (text.trim()) {
-            changelog = text;
-            break;
-        }
+    if (withChangelog) {
+        // 并发竞速拉取精确 tag 的 CHANGELOG，避免串行超时拖慢整体响应
+        const changelogUrls = [
+            `https://raw.githubusercontent.com/${REPO}/${best.version}/CHANGELOG.md`,
+            `https://cdn.jsdelivr.net/gh/${REPO}@${best.version}/CHANGELOG.md`,
+            `https://gh-proxy.com/https://raw.githubusercontent.com/${REPO}/${best.version}/CHANGELOG.md`,
+        ];
+        changelog = await Promise.any(
+            changelogUrls.map(async (url) => {
+                const text = await curlText(url, proxy, 5);
+                if (!text.trim()) throw new Error("empty");
+                return text;
+            }),
+        ).catch(() => "");
     }
     return { version: best.version, changelog, source: best.name };
 }
@@ -385,7 +387,9 @@ export function updateBridge(): Plugin {
             // 实时检测最新版本：走本机 curl（自动探测代理 + 国内镜像 + GitHub Tags API），绕过 jsDelivr @main 长缓存
             server.middlewares.use("/update/latest", (req, res) => {
                 if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
-                void fetchRealtimeLatest()
+                const url = new URL(req.url || "/", "http://127.0.0.1");
+                const withChangelog = url.searchParams.get("withChangelog") === "1";
+                void fetchRealtimeLatest(withChangelog)
                     .then((result) => {
                         if (!result.version) return reply(res, 502, { error: "无法获取最新版本" });
                         reply(res, 200, result);

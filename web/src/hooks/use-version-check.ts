@@ -58,10 +58,11 @@ function isValidVersion(text: string) {
  * 优先走本机 /update/latest（服务端 curl 自动走代理/国内镜像查 GitHub Tags，零缓存），
  * 同时并发请求浏览器侧直连与国内镜像源，取最高版本，彻底绕开 jsDelivr @main 长缓存。
  */
-async function fetchLatestMeta(): Promise<{ version: string; changelog?: string }> {
+async function fetchLatestMeta(withChangelog = false): Promise<{ version: string; changelog?: string }> {
     const localProbe = (async (): Promise<{ version: string; changelog?: string } | null> => {
         try {
-            const response = await fetch(`/update/latest?t=${Date.now()}`, { cache: "no-store", signal: AbortSignal.timeout(10000) });
+            const query = withChangelog ? `withChangelog=1&t=${Date.now()}` : `t=${Date.now()}`;
+            const response = await fetch(`/update/latest?${query}`, { cache: "no-store", signal: AbortSignal.timeout(12000) });
             if (!response.ok) return null;
             const data = (await response.json()) as { version?: string; changelog?: string };
             if (data.version && isValidVersion(data.version)) {
@@ -148,7 +149,7 @@ export function useVersionCheck() {
         async (showMessage = false) => {
             setChecking(true);
             try {
-                const meta = await fetchLatestMeta();
+                const meta = await fetchLatestMeta(true);
                 const version = meta.version;
                 const changelog = meta.changelog?.trim()
                     ? meta.changelog
