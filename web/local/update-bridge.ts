@@ -275,9 +275,9 @@ async function prefetchVersion(version: string) {
     }
 }
 
-function curlText(url: string, proxy: string, timeoutSec = 8): Promise<string> {
+function curlText(url: string, proxy: string, timeoutSec = 5): Promise<string> {
     return new Promise((resolve) => {
-        const args = ["-sL", "--fail", "--max-time", String(timeoutSec), "--connect-timeout", "5", "-H", "Cache-Control: no-cache"];
+        const args = ["-sL", "--fail", "--max-time", String(timeoutSec), "--connect-timeout", "3", "-H", "Cache-Control: no-cache"];
         if (proxy) args.push("--proxy", proxy);
         args.push(url);
         const child = spawn("curl", args, { windowsHide: true });
@@ -303,17 +303,19 @@ function compareSemver(a: string, b: string): number {
 
 /**
  * 实时查询最新版本号（不依赖 jsDelivr 的 @main 12~24 小时边缘缓存）。
- * 同时并发询问 GitHub Tags API、raw.githubusercontent（带时间戳防缓存）及国内镜像，取其中最高版本。
+ * 并发询问 GitHub Tags API、raw.githubusercontent（带时间戳防缓存）及国内镜像，
+ * 最多等待 4.5 秒即取已返回源里的最高版本，不被慢镜像拖死。
  */
 async function fetchRealtimeLatest(): Promise<{ version: string; changelog: string; source: string }> {
     const proxy = await resolveDownloadProxy();
     const bust = Date.now();
     const rawVersion = `https://raw.githubusercontent.com/${REPO}/main/VERSION?t=${bust}`;
+    const collected: Array<{ name: string; version: string }> = [];
     const sources: Array<{ name: string; run: () => Promise<string> }> = [
         {
             name: "github-tags",
             run: async () => {
-                const text = await curlText(`https://api.github.com/repos/${REPO}/tags?per_page=10`, proxy, 8);
+                const text = await curlText(`https://api.github.com/repos/${REPO}/tags?per_page=10`, proxy, 5);
                 if (!text) return "";
                 try {
                     const list = JSON.parse(text) as Array<{ name?: string }>;
@@ -327,33 +329,37 @@ async function fetchRealtimeLatest(): Promise<{ version: string; changelog: stri
         {
             name: "raw-github",
             run: async () => {
-                const text = (await curlText(rawVersion, proxy, 8)).trim();
+                const text = (await curlText(rawVersion, proxy, 5)).trim();
                 return VERSION_PATTERN.test(text) ? text : "";
             },
         },
         {
             name: "gh-proxy",
             run: async () => {
-                const text = (await curlText(`https://gh-proxy.com/${rawVersion}`, proxy, 8)).trim();
+                const text = (await curlText(`https://gh-proxy.com/${rawVersion}`, proxy, 5)).trim();
                 return VERSION_PATTERN.test(text) ? text : "";
             },
         },
         {
             name: "ghproxy-net",
             run: async () => {
-                const text = (await curlText(`https://ghproxy.net/${rawVersion}`, proxy, 8)).trim();
+                const text = (await curlText(`https://ghproxy.net/${rawVersion}`, proxy, 5)).trim();
                 return VERSION_PATTERN.test(text) ? text : "";
             },
         },
     ];
 
-    const settled = await Promise.all(
-        sources.map(async (item) => ({ name: item.name, version: await item.run().catch(() => "") })),
+    const allDone = Promise.all(
+        sources.map(async (item) => {
+            const version = await item.run().catch(() => "");
+            if (version) collected.push({ name: item.name, version });
+        }),
     );
-    const valid = settled.filter((item) => item.version);
-    if (!valid.length) return { version: "", changelog: "", source: "" };
-    valid.sort((a, b) => compareSemver(b.version, a.version));
-    const best = valid[0];
+    await Promise.race([allDone, new Promise((resolve) => setTimeout(resolve, 4500))]);
+
+    if (!collected.length) return { version: "", changelog: "", source: "" };
+    collected.sort((a, b) => compareSemver(b.version, a.version));
+    const best = collected[0];
 
     // 按精确 tag 拉 CHANGELOG（jsDelivr 对不可变 @vX.Y.Z tag 无陈旧缓存，国内秒开）
     const changelogUrls = [
@@ -363,7 +369,7 @@ async function fetchRealtimeLatest(): Promise<{ version: string; changelog: stri
     ];
     let changelog = "";
     for (const url of changelogUrls) {
-        const text = await curlText(url, proxy, 8);
+        const text = await curlText(url, proxy, 5);
         if (text.trim()) {
             changelog = text;
             break;
