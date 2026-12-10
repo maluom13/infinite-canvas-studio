@@ -718,11 +718,11 @@ async function fetchSessionCookie(port: number, password: string) {
     }
 }
 
-/** 带会话 cookie 调用 CodeBuddy 本地接口；cookie 已经是完整的 `name=value`。 */
+/** 带会话 cookie 调用 CodeBuddy 本地接口；新版 CLI 要求附带 x-codebuddy-request 防 CSRF 头。 */
 async function bridgeJson(bridge: ServeBridge, path: string, init: RequestInit = {}) {
     const response = await fetch(`http://127.0.0.1:${bridge.port}${path}`, {
         ...init,
-        headers: { "content-type": "application/json", cookie: bridge.cookie, ...(init.headers || {}) },
+        headers: { "content-type": "application/json", "x-codebuddy-request": "1", cookie: bridge.cookie, ...(init.headers || {}) },
     });
     return (await response.json().catch(() => ({}))) as unknown;
 }
@@ -731,7 +731,7 @@ async function bridgeJson(bridge: ServeBridge, path: string, init: RequestInit =
 async function bridgeJsonRaw(bridge: ServeBridge, path: string, init: RequestInit = {}) {
     const response = await fetch(`http://127.0.0.1:${bridge.port}${path}`, {
         ...init,
-        headers: { "content-type": "application/json", cookie: bridge.cookie, ...(init.headers || {}) },
+        headers: { "content-type": "application/json", "x-codebuddy-request": "1", cookie: bridge.cookie, ...(init.headers || {}) },
     });
     const text = await response.text().catch(() => "");
     let payload: Record<string, unknown> = {};

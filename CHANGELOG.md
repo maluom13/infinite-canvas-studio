@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## v0.22.86 - 2026-12-10
+
++ [修复] **新设备点「登录 WorkBuddy」跳出「Web UI 尚未构建」页无法扫码**：
++      新版 WorkBuddy（CodeBuddy CLI 2.181+）本地服务新增了 `x-codebuddy-request` 防 CSRF 头校验，
++      缺失时 `/api/v1/auth/account/login` 返回 403，触发兜底打开了不含 Web UI 的 `127.0.0.1:18620`。
++      补齐 `"x-codebuddy-request": "1"` 后，新设备可直接拿到官方 `https://www.workbuddy.cn/login` 扫码登录页。
+
 ## v0.22.85 - 2026-12-10
 
 + [优化] **一键更新提速（从数分钟压到几秒~十几秒）**：
