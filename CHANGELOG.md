@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## v0.22.84 - 2026-12-10
+
++ [修复] **画布检查更新不再被 jsDelivr 缓存拖延 12~24 小时**：
++      ① 新增本机 `/update/latest` 实时检测接口，通过 `curl`（自动探测代理与国内镜像）并发查询 GitHub Tags API、带时间戳的 `raw.githubusercontent`、`gh-proxy.com` 与 `ghproxy.net`，推完标签即刻可见；
++      ② 更新日志改为按具体版本号（`@vX.Y.Z`）拉取，彻底避开 `@main` 边缘缓存；
++      ③ 预下载与一键更新补充 `archive/refs/tags/vX.Y.Z.zip` 及国内镜像兜底，即使尚未手动建 GitHub Release 也能一键更新。
+
 ## v0.22.83 - 2026-12-10
 
 + [修复] **新设备无法登录 WorkBuddy**：

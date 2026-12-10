@@ -76,14 +76,8 @@ const VERSION_PATTERN = /^v\d+\.\d+\.\d+$/;
 async function resolveTargetVersion(requested: string, fallback: string) {
     if (VERSION_PATTERN.test(requested.trim())) return requested.trim();
     try {
-        const response = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-            headers: { Accept: "application/vnd.github+json" },
-            signal: AbortSignal.timeout(6000),
-        });
-        if (response.ok) {
-            const data = (await response.json()) as { tag_name?: string };
-            if (data.tag_name && VERSION_PATTERN.test(data.tag_name)) return data.tag_name;
-        }
+        const latest = await fetchRealtimeLatest();
+        if (latest.version && VERSION_PATTERN.test(latest.version)) return latest.version;
     } catch {
         // 网络不通就退回本地版本，脚本里还有镜像站兜底
     }
@@ -114,7 +108,15 @@ let prefetchTask: Promise<boolean> | null = null;
 
 function updateAssetUrls(version: string) {
     const asset = `https://github.com/${REPO}/releases/download/${version}/lingjing-canvas-update-${version}.zip`;
-    return [asset, `https://gh-proxy.com/${asset}`, `https://ghproxy.net/${asset}`];
+    const tagZip = `https://github.com/${REPO}/archive/refs/tags/${version}.zip`;
+    return [
+        asset,
+        `https://gh-proxy.com/${asset}`,
+        `https://ghproxy.net/${asset}`,
+        tagZip,
+        `https://gh-proxy.com/${tagZip}`,
+        `https://ghproxy.net/${tagZip}`,
+    ];
 }
 
 /**
@@ -273,10 +275,120 @@ async function prefetchVersion(version: string) {
     }
 }
 
+function curlText(url: string, proxy: string, timeoutSec = 8): Promise<string> {
+    return new Promise((resolve) => {
+        const args = ["-sL", "--fail", "--max-time", String(timeoutSec), "--connect-timeout", "5", "-H", "Cache-Control: no-cache"];
+        if (proxy) args.push("--proxy", proxy);
+        args.push(url);
+        const child = spawn("curl", args, { windowsHide: true });
+        let out = "";
+        child.stdout?.on("data", (chunk) => (out += String(chunk)));
+        child.on("error", () => resolve(""));
+        child.on("exit", (code) => resolve(code === 0 ? out : ""));
+    });
+}
+
+function compareSemver(a: string, b: string): number {
+    const parse = (v: string) => {
+        const m = v.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?/);
+        return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ? Number(m[4]) : 0] : [0, 0, 0, 0];
+    };
+    const pa = parse(a);
+    const pb = parse(b);
+    for (let i = 0; i < 4; i++) {
+        if (pa[i] !== pb[i]) return pa[i] - pb[i];
+    }
+    return 0;
+}
+
+/**
+ * 实时查询最新版本号（不依赖 jsDelivr 的 @main 12~24 小时边缘缓存）。
+ * 同时并发询问 GitHub Tags API、raw.githubusercontent（带时间戳防缓存）及国内镜像，取其中最高版本。
+ */
+async function fetchRealtimeLatest(): Promise<{ version: string; changelog: string; source: string }> {
+    const proxy = await resolveDownloadProxy();
+    const bust = Date.now();
+    const rawVersion = `https://raw.githubusercontent.com/${REPO}/main/VERSION?t=${bust}`;
+    const sources: Array<{ name: string; run: () => Promise<string> }> = [
+        {
+            name: "github-tags",
+            run: async () => {
+                const text = await curlText(`https://api.github.com/repos/${REPO}/tags?per_page=10`, proxy, 8);
+                if (!text) return "";
+                try {
+                    const list = JSON.parse(text) as Array<{ name?: string }>;
+                    const tags = list.map((item) => String(item.name || "").trim()).filter((name) => VERSION_PATTERN.test(name));
+                    return tags.sort((a, b) => compareSemver(b, a))[0] || "";
+                } catch {
+                    return "";
+                }
+            },
+        },
+        {
+            name: "raw-github",
+            run: async () => {
+                const text = (await curlText(rawVersion, proxy, 8)).trim();
+                return VERSION_PATTERN.test(text) ? text : "";
+            },
+        },
+        {
+            name: "gh-proxy",
+            run: async () => {
+                const text = (await curlText(`https://gh-proxy.com/${rawVersion}`, proxy, 8)).trim();
+                return VERSION_PATTERN.test(text) ? text : "";
+            },
+        },
+        {
+            name: "ghproxy-net",
+            run: async () => {
+                const text = (await curlText(`https://ghproxy.net/${rawVersion}`, proxy, 8)).trim();
+                return VERSION_PATTERN.test(text) ? text : "";
+            },
+        },
+    ];
+
+    const settled = await Promise.all(
+        sources.map(async (item) => ({ name: item.name, version: await item.run().catch(() => "") })),
+    );
+    const valid = settled.filter((item) => item.version);
+    if (!valid.length) return { version: "", changelog: "", source: "" };
+    valid.sort((a, b) => compareSemver(b.version, a.version));
+    const best = valid[0];
+
+    // 按精确 tag 拉 CHANGELOG（jsDelivr 对不可变 @vX.Y.Z tag 无陈旧缓存，国内秒开）
+    const changelogUrls = [
+        `https://cdn.jsdelivr.net/gh/${REPO}@${best.version}/CHANGELOG.md`,
+        `https://gh-proxy.com/https://raw.githubusercontent.com/${REPO}/${best.version}/CHANGELOG.md`,
+        `https://raw.githubusercontent.com/${REPO}/${best.version}/CHANGELOG.md`,
+    ];
+    let changelog = "";
+    for (const url of changelogUrls) {
+        const text = await curlText(url, proxy, 8);
+        if (text.trim()) {
+            changelog = text;
+            break;
+        }
+    }
+    return { version: best.version, changelog, source: best.name };
+}
+
 export function updateBridge(): Plugin {
     return {
         name: "lingjing-update-bridge",
         configureServer(server) {
+            // 实时检测最新版本：走本机 curl（自动探测代理 + 国内镜像 + GitHub Tags API），绕过 jsDelivr @main 长缓存
+            server.middlewares.use("/update/latest", (req, res) => {
+                if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
+                void fetchRealtimeLatest()
+                    .then((result) => {
+                        if (!result.version) return reply(res, 502, { error: "无法获取最新版本" });
+                        reply(res, 200, result);
+                    })
+                    .catch((error) => {
+                        reply(res, 502, { error: error instanceof Error ? error.message : String(error) });
+                    });
+            });
+
             server.middlewares.use("/update/status", (req, res) => {
                 if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
                 const script = resolve(projectRoot, "update.ps1");
