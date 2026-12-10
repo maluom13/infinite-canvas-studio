@@ -285,6 +285,7 @@ export default {
             tokenPlaceholder: "Paste the Authorization value, e.g. Bearer eyJhbGciOi… (the bare token works too)",
             privacyHint: "The token is stored only in this computer's data folder and is never uploaded anywhere; it is used solely to read your own track list and download audio. If it expires, clear it and paste a new one.",
             saveToken: "Save and verify", clearToken: "Clear token", refresh: "Refresh",
+            relogin: "Re-login", backToList: "Back to library", openSite: "Open flowmusic.app to sign in",
             tokenRequired: "Paste a token first", tokenSaved: "Token saved, your library loaded",
             selectRequired: "Select the songs to import first", importSelected: "Import {{count}} selected",
             imported: "Imported {{count}} songs as audio nodes", partialFailed: "{{count}} songs failed to download; the rest were imported",

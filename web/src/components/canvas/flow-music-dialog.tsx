@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { App, Button, Checkbox, Empty, Input, Modal, Spin, Tag } from "antd";
-import { Music2, RefreshCw, Trash2 } from "lucide-react";
+import { ExternalLink, LogIn, Music2, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 type FlowClip = { id: string; title: string; audioUrl: string; duration: number; imageUrl: string; createdAt: string };
@@ -37,6 +37,8 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const [saved, setSaved] = useState(false);
+    /** 已保存但用户主动点了「重新登录」：强制回到粘贴令牌的表单，不丢原有 token，填完覆盖即可。 */
+    const [relogin, setRelogin] = useState(false);
     const [token, setToken] = useState("");
     const [clips, setClips] = useState<FlowClip[]>([]);
     const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -74,6 +76,7 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
 
     useEffect(() => {
         if (!open) return;
+        setRelogin(false);
         void (async () => {
             const has = await loadStatus();
             if (has) await loadClips();
@@ -93,6 +96,7 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
             const data = (await response.json()) as { ok?: boolean; error?: string };
             if (!response.ok || !data.ok) throw new Error(data.error || t("canvas.flowMusic.failed"));
             setSaved(true);
+            setRelogin(false);
             setToken("");
             message.success(t("canvas.flowMusic.tokenSaved"));
             await loadClips();
@@ -110,6 +114,7 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
             /* 清不掉也不影响，下次粘贴会覆盖 */
         }
         setSaved(false);
+        setRelogin(false);
         setClips([]);
         setSelected(new Set());
         setError("");
@@ -149,6 +154,8 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
         }
     };
 
+    const showLogin = !saved || relogin;
+
     return (
         <Modal
             title={t("canvas.flowMusic.title")}
@@ -157,8 +164,19 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
             width={760}
             destroyOnHidden
             footer={
-                saved
+                showLogin
                     ? [
+                          <Button key="cancel" onClick={() => (relogin ? setRelogin(false) : onClose())}>
+                              {relogin ? t("canvas.flowMusic.backToList") : t("common.cancel")}
+                          </Button>,
+                          <Button key="save" type="primary" loading={loading} onClick={() => void saveToken()}>
+                              {t("canvas.flowMusic.saveToken")}
+                          </Button>,
+                      ]
+                    : [
+                          <Button key="relogin" icon={<LogIn className="size-4" />} onClick={() => setRelogin(true)}>
+                              {t("canvas.flowMusic.relogin")}
+                          </Button>,
                           <Button key="refresh" icon={<RefreshCw className="size-4" />} onClick={() => void loadClips()} loading={loading}>
                               {t("canvas.flowMusic.refresh")}
                           </Button>,
@@ -169,23 +187,19 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
                               {t("canvas.flowMusic.importSelected", { count: selected.size })}
                           </Button>,
                       ]
-                    : [
-                          <Button key="cancel" onClick={onClose}>
-                              {t("common.cancel")}
-                          </Button>,
-                          <Button key="save" type="primary" loading={loading} onClick={() => void saveToken()}>
-                              {t("canvas.flowMusic.saveToken")}
-                          </Button>,
-                      ]
             }
         >
-            {!saved ? (
+            {showLogin ? (
                 <div className="space-y-3">
+                    {relogin && error ? <p className="rounded-md bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">{error}</p> : null}
                     <ol className="list-decimal space-y-1 pl-5 text-xs leading-6 text-stone-600 dark:text-stone-400">
                         <li>{t("canvas.flowMusic.step1")}</li>
                         <li>{t("canvas.flowMusic.step2")}</li>
                         <li>{t("canvas.flowMusic.step3")}</li>
                     </ol>
+                    <Button type="link" size="small" className="!px-0" icon={<ExternalLink className="size-3.5" />} onClick={() => window.open("https://www.flowmusic.app/", "_blank", "noopener,noreferrer")}>
+                        {t("canvas.flowMusic.openSite")}
+                    </Button>
                     <Input.TextArea rows={5} value={token} onChange={(event) => setToken(event.target.value)} placeholder={t("canvas.flowMusic.tokenPlaceholder")} className="font-mono text-xs" />
                     <p className="text-[11px] leading-5 text-stone-500 dark:text-stone-500">{t("canvas.flowMusic.privacyHint")}</p>
                 </div>
@@ -210,11 +224,18 @@ export function FlowMusicDialog({ open, onClose, onImported }: Props) {
                             ))}
                         </div>
                     ) : (
-                        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error || t("canvas.flowMusic.empty")} className="py-10" />
+                        <div className="flex flex-col items-center gap-3 py-6">
+                            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error || t("canvas.flowMusic.empty")} className="!my-0" />
+                            {error ? (
+                                <Button type="primary" icon={<LogIn className="size-4" />} onClick={() => setRelogin(true)}>
+                                    {t("canvas.flowMusic.relogin")}
+                                </Button>
+                            ) : null}
+                        </div>
                     )}
                 </div>
             )}
-            {error && saved ? <p className="mt-2 text-xs text-red-500">{error}</p> : null}
+            {error && saved && !showLogin ? <p className="mt-2 text-xs text-red-500">{error}</p> : null}
         </Modal>
     );
 }

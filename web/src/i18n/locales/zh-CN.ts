@@ -285,6 +285,7 @@ export default {
             tokenPlaceholder: "粘贴 Authorization 的值，形如 Bearer eyJhbGciOi…（只粘令牌本身也行）",
             privacyHint: "令牌只保存在这台电脑的数据目录，不会上传到任何服务器；只用来读你自己账号的作品列表和下载音频。失效后删掉重填即可。",
             saveToken: "保存并验证", clearToken: "清除令牌", refresh: "刷新列表",
+            relogin: "重新登录", backToList: "返回曲库", openSite: "打开 flowmusic.app 登录",
             tokenRequired: "请先粘贴令牌", tokenSaved: "令牌已保存，曲库读取正常",
             selectRequired: "先勾选要导入的歌曲", importSelected: "导入选中的 {{count}} 首",
             imported: "已导入 {{count}} 首，已生成音频节点", partialFailed: "有 {{count}} 首下载失败，其余已导入",

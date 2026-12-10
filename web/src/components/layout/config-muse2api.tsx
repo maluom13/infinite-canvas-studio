@@ -1,6 +1,6 @@
-import { Alert, Button, Input, Tag } from "antd";
+import { Alert, Button, Input, Select, Tag } from "antd";
 import { Gauge, LogIn, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 
@@ -20,6 +20,7 @@ type Account = {
     label?: string;
     status?: string;
     ready?: boolean;
+    enabled?: boolean;
     expiresAt?: number | null;
     expiresEstimated?: boolean;
     useCount?: number;
@@ -92,6 +93,8 @@ export function ConfigMuse2api() {
     const [setup, setSetup] = useState<SetupState>({});
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [stats, setStats] = useState<Stats | null>(null);
+    // 账号卡片排序：默认按「剩余额度多的排前面」，也可以按剩余有效期、最近使用排
+    const [orderBy, setOrderBy] = useState<"quota" | "expiry" | "recent">("quota");
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState("");
     const [label, setLabel] = useState("");
@@ -326,6 +329,61 @@ export function ConfigMuse2api() {
         }
     };
 
+    // 总览：把每个账号的关键数字汇总成一行，省得逐个卡片心算。
+    // extraLeft 是「剩余 8.9 亿个词元」这种中文串，只能按单位粗略折算成词元数。
+    // 周限额已用满的账号不算进「剩余可用额度」——它有额外额度也轮不到它先上，
+    // 算进去会让总数虚高，用户以为还有一大坨。
+    const overview = useMemo(() => {
+        const readyList = accounts.filter((item) => item.ready);
+        let tokenTotal = 0;
+        let tokenKnown = 0;
+        let weeklySum = 0;
+        let weeklyKnown = 0;
+        let exhausted = 0;
+        let nearestExpiry: number | null = null;
+        for (const item of readyList) {
+            const weekly = item.quota?.weeklyUsedPct;
+            if (typeof weekly === "number") {
+                weeklySum += weekly;
+                weeklyKnown += 1;
+                if (weekly >= 100) exhausted += 1;
+            }
+            // 周限额满的账号不计入剩余额度合计
+            if (!(typeof weekly === "number" && weekly >= 100)) {
+                const tokens = parseTokenCount(item.quota?.extraLeft);
+                if (tokens != null) {
+                    tokenTotal += tokens;
+                    tokenKnown += 1;
+                }
+            }
+            if (item.expiresAt) {
+                const ms = item.expiresAt * 1000;
+                if (ms > Date.now() && (nearestExpiry == null || ms < nearestExpiry)) nearestExpiry = ms;
+            }
+        }
+        return {
+            ready: readyList.length,
+            tokenTotal: tokenKnown ? tokenTotal : null,
+            weeklyAvg: weeklyKnown ? weeklySum / weeklyKnown : null,
+            exhausted,
+            nearestExpiry,
+        };
+    }, [accounts]);
+
+    // 排序：可用账号优先，其次按选定的维度。没读过额度的排最后，不占前排视线。
+    const sortedAccounts = useMemo(() => {
+        const value = (item: Account) => {
+            if (orderBy === "expiry") return item.expiresAt || 0;
+            if (orderBy === "recent") return item.lastUsed || 0;
+            const tokens = parseTokenCount(item.quota?.extraLeft);
+            return tokens ?? -1;
+        };
+        return [...accounts].sort((a, b) => {
+            if (a.ready !== b.ready) return a.ready ? -1 : 1;
+            return value(b) - value(a);
+        });
+    }, [accounts, orderBy]);
+
     if (!probeDone) {
         return (
             <div className="rounded-lg border border-stone-200 p-4 text-sm opacity-60 dark:border-stone-800">
@@ -420,6 +478,7 @@ export function ConfigMuse2api() {
         );
     }
 
+
     return (
         <div className="space-y-3 rounded-lg border border-cyan-300/60 bg-cyan-50/50 p-4 dark:border-cyan-800 dark:bg-cyan-950/20">
             <div className="flex flex-wrap items-center gap-2">
@@ -431,7 +490,32 @@ export function ConfigMuse2api() {
                 {stats?.expiring ? <Tag color="warning">{stats.expiring} 个 7 天内到期</Tag> : null}
                 {stats?.error ? <Tag color="error">{stats.error} 个会话异常</Tag> : null}
                 {stats?.expired ? <Tag color="error">{stats.expired} 个已过期</Tag> : null}
+                {stats?.disabled ? <Tag>{stats.disabled} 个已停用</Tag> : null}
             </div>
+
+            {accounts.length ? (
+                <div className="grid gap-2 rounded-md border border-cyan-300/40 bg-white/50 px-3 py-2 text-xs dark:border-cyan-800/60 dark:bg-black/20 sm:grid-cols-3">
+                    <div>
+                        <div className="opacity-55">可用账号剩余额度合计</div>
+                        <div className="text-sm font-semibold">
+                            {overview.tokenTotal != null ? formatTokenCount(overview.tokenTotal) : "还没读到额度"}
+                            {overview.exhausted ? <span className="ml-1 text-xs font-normal opacity-60">（{overview.exhausted} 个周限额已满，未计入）</span> : null}
+                        </div>
+                    </div>
+                    <div>
+                        <div className="opacity-55">本周限额平均已用</div>
+                        <div className="text-sm font-semibold">
+                            {overview.weeklyAvg != null ? formatPct(overview.weeklyAvg) : "未知"}
+                        </div>
+                    </div>
+                    <div>
+                        <div className="opacity-55">最近一个到期</div>
+                        <div className="text-sm font-semibold">
+                            {overview.nearestExpiry ? `${shortTime(overview.nearestExpiry / 1000)}（剩 ${Math.max(0, Math.ceil((overview.nearestExpiry - Date.now()) / 86_400_000))} 天）` : "无"}
+                        </div>
+                    </div>
+                </div>
+            ) : null}
 
             <p className="text-sm opacity-65">登录一次即可，会话存在本机、48 小时自动续期。多账号会自动轮转。</p>
 
@@ -522,11 +606,30 @@ export function ConfigMuse2api() {
 
             {accounts.length ? (
                 <div className="space-y-2">
-                    {accounts.map((account) => (
+                    <div className="flex items-center gap-2 text-xs opacity-70">
+                        <span>排序</span>
+                        <Select
+                            size="small"
+                            value={orderBy}
+                            style={{ width: 128 }}
+                            onChange={(value) => setOrderBy(value)}
+                            options={[
+                                { value: "quota", label: "剩余额度" },
+                                { value: "expiry", label: "剩余有效期" },
+                                { value: "recent", label: "最近使用" },
+                            ]}
+                        />
+                        <span className="opacity-60">可用账号始终排前面</span>
+                    </div>
+                    {sortedAccounts.map((account) => (
                         <div key={account.id} className="space-y-2 rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
                                 <StatusTag status={account.status} />
+                                {account.enabled === false ? <Tag>已停用</Tag> : null}
+                                {account.quota?.weeklyUsedPct != null && account.quota.weeklyUsedPct >= 100 ? (
+                                    <Tag color="warning">周限额已满</Tag>
+                                ) : null}
                                 {account.quota?.plan ? <Tag>{account.quota.plan}</Tag> : null}
                                 {account.useCount ? <span className="text-xs opacity-55">已用 {account.useCount} 次</span> : null}
                                 <span className="ml-auto text-xs opacity-45">ID {account.id?.slice(0, 8)}</span>
@@ -544,6 +647,7 @@ export function ConfigMuse2api() {
                                     <span className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs">
                                         <span className="opacity-70">额外额度</span>
                                         <span className="font-medium">{account.quota.extraLeft.replace(/^剩余\s*/, "")}</span>
+                                        {account.quota.extraUsedPct != null ? <span className="opacity-60">· 已用 {formatPct(account.quota.extraUsedPct)}</span> : null}
                                         {account.quota.extraExpires ? <span className="opacity-45">· {account.quota.extraExpires}</span> : null}
                                     </span>
                                 ) : null}
@@ -560,6 +664,10 @@ export function ConfigMuse2api() {
                                     {account.essentialOk === false ? "（关键项缺失）" : account.essentialOk ? "（关键项齐全）" : ""}
                                 </span>
                                 <span>最近同步 {relativeTime(account.syncedAt ?? account.quota?.checkedAt)}</span>
+                                <span className="truncate" title={account.proxyServer || ""}>
+                                    {account.proxyServer ? `代理 ${account.proxyServer}` : "直连（未设代理）"}
+                                </span>
+                                <span>账号状态 {account.enabled === false ? "已停用" : "启用中"}</span>
                             </div>
 
                             {account.note ? (
@@ -661,6 +769,35 @@ function StatusTag({ status }: { status?: string }) {
 function formatPct(value: number) {
     const rounded = Math.round(value * 10) / 10;
     return `${rounded}%`;
+}
+
+/**
+ * 「剩余 8.9 亿个词元」这种中文串 → 词元数。
+ * 只做量级估算：8.9 亿 = 8.9e8。用于汇总和排序，不用于精确计算。
+ */
+function parseTokenCount(text?: string | null) {
+    if (!text) return null;
+    const match = /([\d.]+)\s*(亿|万|千|billion|million|thousand|b|m|k)?/i.exec(text);
+    if (!match) return null;
+    const base = Number(match[1]);
+    if (!Number.isFinite(base)) return null;
+    const unit = (match[2] || "").toLowerCase();
+    const scale: Record<string, number> = {
+        亿: 1e8,
+        万: 1e4,
+        千: 1e3,
+        billion: 1e9, b: 1e9,
+        million: 1e6, m: 1e6,
+        thousand: 1e3, k: 1e3,
+    };
+    return base * (scale[unit] ?? 1);
+}
+
+/** 词元数 → 「9.4 亿」这种最省地方的写法。 */
+function formatTokenCount(value: number) {
+    if (value >= 1e8) return `${(value / 1e8).toFixed(1)} 亿`;
+    if (value >= 1e4) return `${(value / 1e4).toFixed(1)} 万`;
+    return String(Math.round(value));
 }
 
 function shortTime(seconds?: number | null) {
