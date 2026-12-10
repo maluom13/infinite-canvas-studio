@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.22.84',
+    [string]$Version = 'v0.22.85',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart,
@@ -216,19 +216,17 @@ if (-not $skipInstall) {
 Write-Step '下载新版文件'
 
 $repo = 'maluom13/infinite-canvas-studio'
-# 更新包单独放在 Release 里，GitHub 会统计下载次数（和全新安装分开）。
-# 镜像站只用于网络不通时兜底，不计入统计。
 $asset = "lingjing-canvas-update-$Version.zip"
 $releaseUrl = "https://github.com/$repo/releases/download/$Version/$asset"
-# 顺序按实测可用性排：官方优先（计入 Release 统计），镜像兜底。
-# 超时压短：文件只有 5 MB，能通的线路几十秒足够；以前官方 150 秒 + 四个镜像，
-# 最坏要等 7 分钟才报失败，用户看到的就是「一直转圈」。
+$tagUrl = "https://github.com/$repo/archive/refs/tags/$Version.zip"
+# 标签归档在推完 tag 后立刻存在，优先下载并配合国内镜像 + 极短连接超时，避免在 404/慢线路上白等。
 $urls = @(
-    @{ Url = $releaseUrl; Timeout = 120 },
-    @{ Url = "https://gh-proxy.com/$releaseUrl"; Timeout = 60 },
-    @{ Url = "https://ghproxy.net/$releaseUrl"; Timeout = 60 },
-    @{ Url = "https://ghfast.top/$releaseUrl"; Timeout = 45 },
-    @{ Url = "https://github.com/$repo/archive/refs/tags/$Version.zip"; Timeout = 120 }
+    @{ Url = $tagUrl; Timeout = 35 },
+    @{ Url = "https://gh-proxy.com/$tagUrl"; Timeout = 30 },
+    @{ Url = "https://ghproxy.net/$tagUrl"; Timeout = 30 },
+    @{ Url = "https://ghfast.top/$tagUrl"; Timeout = 25 },
+    @{ Url = $releaseUrl; Timeout = 35 },
+    @{ Url = "https://gh-proxy.com/$releaseUrl"; Timeout = 25 }
 )
 
 $work = Join-Path $env:TEMP ("canvas-update-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -236,22 +234,34 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 $zip = Join-Path $work 'release.zip'
 $downloaded = $false
 
-# 国内直连 github.com 基本不通，Invoke-WebRequest 又不会自己走系统代理（Clash 默认只是系统代理，
-# 不是环境变量）。先找一个能通的本地代理，找不到再按直连试 —— 否则每次更新都卡在
-# 「尝试 1/5 github.com ...」直到超时，用户看到的就是一直转圈。
+# 优先读取 Windows 系统代理（兼容 Clash / v2rayN / iKuuu 等任意自定义端口），再试环境变量和常见端口。
 function Find-DownloadProxy {
     $candidates = @()
+    try {
+        $inet = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+        if ($inet -and $inet.ProxyEnable -eq 1 -and $inet.ProxyServer) {
+            $rawProxy = [string]$inet.ProxyServer
+            if ($rawProxy -match 'https=([^;]+)') { $rawProxy = $Matches[1] }
+            elseif ($rawProxy -match 'http=([^;]+)') { $rawProxy = $Matches[1] }
+            else { $rawProxy = ($rawProxy -split ';')[0] }
+            $rawProxy = $rawProxy.Trim()
+            if ($rawProxy) {
+                if ($rawProxy -notmatch '^https?://') { $rawProxy = "http://$rawProxy" }
+                $candidates += $rawProxy
+            }
+        }
+    } catch { }
     foreach ($name in @('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy')) {
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($value) { $candidates += $value }
     }
-    $candidates += @('http://127.0.0.1:7897', 'http://127.0.0.1:7890', 'http://127.0.0.1:10809', 'http://127.0.0.1:1080')
+    $candidates += @('http://127.0.0.1:7897', 'http://127.0.0.1:7890', 'http://127.0.0.1:10808', 'http://127.0.0.1:10809', 'http://127.0.0.1:1080')
     foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
         try {
             $request = [System.Net.HttpWebRequest]::Create('https://github.com/')
             $request.Proxy = New-Object System.Net.WebProxy($candidate)
             $request.Method = 'HEAD'
-            $request.Timeout = 6000
+            $request.Timeout = 2500
             $response = $request.GetResponse()
             $response.Close()
             return $candidate
@@ -289,6 +299,7 @@ if ($FromZip) {
     }
 }
 
+$curlExe = (Get-Command curl.exe -ErrorAction SilentlyContinue).Source
 $index = 0
 foreach ($item in $urls) {
     if ($downloaded) { break }
@@ -297,17 +308,29 @@ foreach ($item in $urls) {
     Write-Host ("  尝试 {0}/{1}  {2} ..." -f $index, $urls.Count, $hostName) -NoNewline -ForegroundColor Gray
     Add-PlainLog 'STEP' ("下载 {0}/{1}：{2}" -f $index, $urls.Count, $hostName)
     try {
-        $ProgressPreference = 'SilentlyContinue'
-        $params = @{ Uri = $item.Url; OutFile = $zip; TimeoutSec = $item.Timeout; UseBasicParsing = $true }
-        if ($downloadProxy) { $params.Proxy = $downloadProxy }
-        Invoke-WebRequest @params
-        if ((Test-Path -LiteralPath $zip) -and ((Get-Item -LiteralPath $zip).Length -gt 200000)) {
+        if ($curlExe) {
+            $curlArgs = @('-fSL', '--silent', '--connect-timeout', '6', '--max-time', "$($item.Timeout)", '-o', $zip)
+            # 访问国内镜像时不强走代理，访问 github.com 时走探测到的代理
+            if ($downloadProxy -and $hostName -eq 'github.com') { $curlArgs += @('--proxy', $downloadProxy) }
+            $curlArgs += $item.Url
+            & $curlExe @curlArgs 2>$null
+            $ok = ($LASTEXITCODE -eq 0)
+        } else {
+            $ProgressPreference = 'SilentlyContinue'
+            $params = @{ Uri = $item.Url; OutFile = $zip; TimeoutSec = $item.Timeout; UseBasicParsing = $true }
+            if ($downloadProxy -and $hostName -eq 'github.com') { $params.Proxy = $downloadProxy }
+            Invoke-WebRequest @params
+            $ok = $true
+        }
+        if ($ok -and (Test-Path -LiteralPath $zip) -and ((Get-Item -LiteralPath $zip).Length -gt 200000)) {
             Write-Host ' 成功' -ForegroundColor Green
             $downloaded = $true
         } else {
-            Write-Host ' 文件太小，换下一个' -ForegroundColor Yellow
+            Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+            Write-Host ' 不通，换下一个' -ForegroundColor DarkGray
         }
     } catch {
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
         Write-Host ' 不通' -ForegroundColor DarkGray
     }
 }

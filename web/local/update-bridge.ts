@@ -107,15 +107,15 @@ let prefetch: PrefetchState = { version: "", state: "idle", bytes: 0, total: 0, 
 let prefetchTask: Promise<boolean> | null = null;
 
 function updateAssetUrls(version: string) {
-    const asset = `https://github.com/${REPO}/releases/download/${version}/lingjing-canvas-update-${version}.zip`;
     const tagZip = `https://github.com/${REPO}/archive/refs/tags/${version}.zip`;
+    const asset = `https://github.com/${REPO}/releases/download/${version}/lingjing-canvas-update-${version}.zip`;
     return [
-        asset,
-        `https://gh-proxy.com/${asset}`,
-        `https://ghproxy.net/${asset}`,
         tagZip,
         `https://gh-proxy.com/${tagZip}`,
         `https://ghproxy.net/${tagZip}`,
+        asset,
+        `https://gh-proxy.com/${asset}`,
+        `https://ghproxy.net/${asset}`,
     ];
 }
 
@@ -126,7 +126,35 @@ function updateAssetUrls(version: string) {
  * github.com 会一直挂到超时 —— 用户看到的就是「检查到新版本、点了更新一直转圈」。
  * curl 可以用 `--proxy` 明确走本地代理，而且在 Windows 上自带。
  */
-const PROXY_CANDIDATES = ["http://127.0.0.1:7897", "http://127.0.0.1:7890", "http://127.0.0.1:10809", "http://127.0.0.1:1080"];
+const PROXY_CANDIDATES = ["http://127.0.0.1:7897", "http://127.0.0.1:7890", "http://127.0.0.1:10808", "http://127.0.0.1:10809", "http://127.0.0.1:1080"];
+
+function readWindowsSystemProxy(): Promise<string> {
+    if (process.platform !== "win32") return Promise.resolve("");
+    return new Promise((resolve) => {
+        const child = spawn(
+            "powershell.exe",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$i = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings' -ErrorAction SilentlyContinue; if ($i -and $i.ProxyEnable -eq 1 -and $i.ProxyServer) { $i.ProxyServer }",
+            ],
+            { windowsHide: true },
+        );
+        let out = "";
+        child.stdout?.on("data", (chunk) => (out += String(chunk)));
+        child.on("error", () => resolve(""));
+        child.on("exit", () => {
+            let raw = out.trim();
+            if (!raw) return resolve("");
+            const httpsMatch = /https=([^;]+)/i.exec(raw);
+            const httpMatch = /http=([^;]+)/i.exec(raw);
+            raw = (httpsMatch?.[1] || httpMatch?.[1] || raw.split(";")[0] || "").trim();
+            if (!raw) return resolve("");
+            resolve(/^https?:\/\//i.test(raw) ? raw : `http://${raw}`);
+        });
+    });
+}
 
 function curlProbe(url: string, proxy?: string) {
     return new Promise<boolean>((resolve) => {
@@ -145,6 +173,12 @@ function curlProbe(url: string, proxy?: string) {
 let cachedProxy: string | null = null;
 async function resolveDownloadProxy() {
     if (cachedProxy !== null) return cachedProxy;
+    const sysProxy = await readWindowsSystemProxy();
+    if (sysProxy && (await curlProbe("https://github.com/", sysProxy))) {
+        cachedProxy = sysProxy;
+        note(`预下载使用系统代理：${sysProxy}`);
+        return cachedProxy;
+    }
     if (await curlProbe("https://github.com/")) {
         cachedProxy = "";
         return cachedProxy;
@@ -165,8 +199,15 @@ async function resolveDownloadProxy() {
 
 function curlDownload(url: string, dest: string, proxy: string) {
     return new Promise<boolean>((resolve) => {
-        const args = ["-L", "--fail", "--silent", "--show-error", "-o", dest, "--max-time", "120", "--connect-timeout", "15"];
-        if (proxy) args.push("--proxy", proxy);
+        const host = (() => {
+            try {
+                return new URL(url).host;
+            } catch {
+                return "";
+            }
+        })();
+        const args = ["-L", "--fail", "--silent", "--show-error", "-o", dest, "--max-time", "40", "--connect-timeout", "6"];
+        if (proxy && host === "github.com") args.push("--proxy", proxy);
         args.push(url);
         const child = spawn("curl", args, { windowsHide: true });
         const timer = setInterval(() => {

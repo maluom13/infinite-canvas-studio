@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## v0.22.85 - 2026-12-10
+
++ [优化] **一键更新提速（从数分钟压到几秒~十几秒）**：
++      ① `update.ps1` 与预下载改为优先拉取 `archive/refs/tags/vX.Y.Z.zip` 及其国内镜像，避免在无 Release 附件的地址上反复等待超时；
++      ② `update.ps1` 改用 Windows 自带 `curl.exe` 下载（HTTP/2 + 6 秒连接超时 + 失败秒切），告别 PowerShell `Invoke-WebRequest` 慢速卡死；
++      ③ 自动读取 Windows 注册表当前生效的系统代理端口（兼容 Clash / v2rayN / iKuuu 等任意自定义端口），访问国内镜像时直连不绕代理。
+
 ## v0.22.84 - 2026-12-10
 
 + [修复] **画布检查更新不再被 jsDelivr 缓存拖延 12~24 小时**：
