@@ -176,7 +176,7 @@ export function CanvasNodeHoverToolbar({
         ...(hasVideo ? [{ id: "reverseVideoPrompt", title: "抽关键帧反推视频提示词", label: "反推提示词", icon: <Sparkles className="size-4" />, onClick: () => void onReverseVideoPrompt(node) }] : []),
         ...(hasVideo ? [{ id: "continueVideo", title: "截取尾帧并创建后续视频配置", label: "尾帧续接", icon: <Video className="size-4" />, onClick: () => onContinueVideo(node) }] : []),
         ...(hasVideo ? [{ id: "addSubtitle", title: "本地识别语音并烧录字幕（离线，不花额度）", label: "加字幕", icon: <Captions className="size-4" />, onClick: () => onAddSubtitle(node) }] : []),
-        ...(hasVideo && onAutoBgmVideo ? [{ id: "autoBgmVideo", title: "自动按风格从免费配乐库匹配电影配乐并混音（说话自动压低音乐）", label: "配乐", icon: <Music2 className="size-4" />, onClick: () => onAutoBgmVideo(node) }] : []),
+        ...(hasVideo && onAutoBgmVideo ? [{ id: "autoBgmVideo", title: "智能看片配乐：根据当前视频画面、氛围与时长自动选曲并混音（说话自动压低音乐）", label: "智能配乐", icon: <Music2 className="size-4" />, onClick: () => onAutoBgmVideo(node) }] : []),
         ...(onAudioToText && (hasVideo || hasAudio) ? [{ id: "audioToText", title: "本地离线识别语音，把说话内容转成文字节点（可做脚本/配音稿/复用）", label: "音频转文字", icon: <FileText className="size-4" />, onClick: () => onAudioToText(node) }] : []),
         ...(hasVideo ? [{ id: "depthVideo", title: "生成黑白深度视频", label: "深度解析", icon: <Layers className="size-4" />, onClick: () => onDepthVideo(node) }] : []),
         ...(hasVideo ? [{ id: "upscaleVideo", title: "视频 AI 超分", label: "视频超分", icon: <ImageIcon className="size-4" />, onClick: () => onUpscaleVideo(node) }] : []),

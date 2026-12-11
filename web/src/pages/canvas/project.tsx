@@ -708,7 +708,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         autoBgm: boolean;
         autoBgmStyle: string;
         running: boolean;
-    }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "9:16", transition: 0, transitionStyle: "fade", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "悬疑", running: false });
+    }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "9:16", transition: 0, transitionStyle: "fade", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
     /** 加字幕前的比例选择：默认保持原比例 */
     const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean }>({ open: false, node: null, ratio: "keep", style: "outline", running: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
@@ -2018,15 +2018,100 @@ const loadedProjectIdRef = useRef<string | null>(null);
             : null;
         setFilmDialog((prev) => ({ ...prev, open: false }));
         if (!music && filmDialog.autoBgm) {
-            const style = filmDialog.autoBgmStyle || "悬疑";
-            const hideBgm = message.loading(`正在自动匹配「${style}」配乐…`, 0);
+            const style = filmDialog.autoBgmStyle || "auto";
+            const isAutoVision = style === "auto";
+            const totalDurationSec = clips.reduce((sum, clip) => sum + Math.max(1, clip.end - clip.start), 0);
+            const videoHints = videos
+                .map((v) => String(v.metadata?.prompt || v.title || "").trim())
+                .filter(Boolean)
+                .join("；")
+                .slice(0, 600);
+            const hideBgm = message.loading(
+                isAutoVision ? "正在看片分析视频画面、节奏与氛围，智能选配电影配乐…" : `正在自动匹配「${style}」配乐…`,
+                0,
+            );
             try {
-                const searchRes = await fetch(`/local-bgm/search?q=${encodeURIComponent(style)}&category=music`);
-                const searchData = (await searchRes.json()) as {
-                    items?: Array<{ id: string; title: string; durationMs: number; proxyUrl: string }>;
-                };
-                const tracks = searchData.items || [];
-                const pickedTrack = tracks.find((item) => item.durationMs >= 25_000 && item.durationMs <= 240_000) || tracks[0];
+                let profile = isAutoVision
+                    ? buildVideoBgmProfile({
+                          premise: videoHints || "电影感短片",
+                          genre: detectFilmGenre(videoHints || "电影感短片"),
+                          totalDurationSec,
+                      })
+                    : {
+                          label: style,
+                          queries: [style],
+                          prefer: [style],
+                          avoid: ["sfx", "sound effect", "meme", "horn"],
+                          targetDurationSec: totalDurationSec,
+                      };
+
+                if (isAutoVision) {
+                    const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+                    if (isAiConfigReady(textConfig, textConfig.model)) {
+                        try {
+                            const sampleNode = videos[Math.floor(videos.length / 2)] || videos[0];
+                            let frameDataUrl = "";
+                            if (sampleNode) {
+                                const sampleBlob = await readStoredBlob(sampleNode.metadata?.storageKey, sampleNode.metadata?.content);
+                                if (sampleBlob) {
+                                    const tmpUrl = URL.createObjectURL(sampleBlob);
+                                    try {
+                                        const frameBlob = await captureVideoFrame(tmpUrl, "first", 0);
+                                        frameDataUrl = await blobToRenderDataUrl(frameBlob, 768);
+                                    } finally {
+                                        URL.revokeObjectURL(tmpUrl);
+                                    }
+                                }
+                            }
+                            const promptText = buildVideoBgmDirectorPrompt(videoHints || "电影感短片", [], totalDurationSec);
+                            let rawBgmPlan = "";
+                            await requestImageQuestion(
+                                textConfig,
+                                [
+                                    {
+                                        role: "user",
+                                        content: frameDataUrl
+                                            ? [
+                                                  { type: "text", text: promptText },
+                                                  { type: "image_url", image_url: { url: frameDataUrl } },
+                                              ]
+                                            : promptText,
+                                    },
+                                ],
+                                (delta) => {
+                                    rawBgmPlan += delta;
+                                },
+                            );
+                            const aiPlan = parseVideoBgmDirectorPlan(rawBgmPlan);
+                            if (aiPlan) {
+                                profile = {
+                                    label: aiPlan.label || profile.label,
+                                    queries: [aiPlan.query, ...profile.queries],
+                                    prefer: [...(aiPlan.prefer || []), ...profile.prefer],
+                                    avoid: [...(aiPlan.avoid || []), ...profile.avoid],
+                                    targetDurationSec: totalDurationSec,
+                                };
+                            }
+                        } catch (visionErr) {
+                            console.warn("智能配乐：AI 看片分析降级到规则画像", visionErr);
+                        }
+                    }
+                }
+
+                const seen = new Set<string>();
+                const candidates: BgmCandidate[] = [];
+                for (const q of profile.queries) {
+                    if (candidates.length >= 12) break;
+                    const searchRes = await fetch(`/local-bgm/search?q=${encodeURIComponent(q)}&category=music`).catch(() => null);
+                    if (!searchRes || !searchRes.ok) continue;
+                    const searchData = (await searchRes.json()) as { items?: BgmCandidate[] };
+                    for (const item of searchData.items || []) {
+                        if (!item.proxyUrl || seen.has(item.id)) continue;
+                        seen.add(item.id);
+                        candidates.push(item);
+                    }
+                }
+                const pickedTrack = pickBestBgmTrack(candidates, profile);
                 if (pickedTrack?.proxyUrl) {
                     const audioRes = await fetch(pickedTrack.proxyUrl);
                     if (audioRes.ok) {
@@ -2040,13 +2125,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         const bgmNode: CanvasNodeData = {
                             id: nanoid(),
                             type: CanvasNodeType.Audio,
-                            title: `配乐 · ${pickedTrack.title}`,
+                            title: `配乐 · ${profile.label} · ${pickedTrack.title}`,
                             position: { x: first.position.x, y: first.position.y - audioSpec.height - 48 },
                             width: Math.min(audioSpec.width, first.width || audioSpec.width),
                             height: audioSpec.height,
                             metadata: audioMetadata(uploadedBgm),
                         };
                         setNodes((prev) => [...prev, bgmNode]);
+                        message.success(`已根据视频画面智能配乐（${profile.label}）：${pickedTrack.title}`);
                         music = {
                             url: uploadedBgm.url,
                             storageKey: uploadedBgm.storageKey,
@@ -2060,8 +2146,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                 }
             } catch (error) {
-                console.warn("一键成片：自动匹配配乐失败", error);
-                message.warning("自动匹配配乐失败，本次按原片声音合成");
+                console.warn("一键成片：智能匹配配乐失败", error);
+                message.warning("智能匹配配乐失败，本次按原片声音合成");
             } finally {
                 hideBgm();
             }
@@ -6371,9 +6457,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         <Select
                                             size="small"
                                             value={filmDialog.autoBgmStyle}
-                                            style={{ width: 150 }}
+                                            style={{ width: 210 }}
                                             onChange={(value) => setFilmDialog((prev) => ({ ...prev, autoBgmStyle: value }))}
                                             options={[
+                                                { value: "auto", label: "智能看片选乐（按视频画面自动识别）" },
                                                 { value: "悬疑", label: "悬疑谍战" },
                                                 { value: "古风", label: "古风权谋" },
                                                 { value: "科幻", label: "科幻太空" },
@@ -7438,7 +7525,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <Button size="small" className="shrink-0" onClick={() => setFreeBgmOpen(true)}>找配乐</Button>
                     </div>
                     <div className="flex items-center justify-between">
-                        <span className="text-xs text-stone-500" title="未手动指定配乐时，按视频画面、剧情与时长自动匹配免费配乐库电影配乐，说话时自动闪避压低">自动匹配对应题材电影配乐（免费配乐库 · 说话自动闪避）</span>
+                        <span className="text-xs text-stone-500" title="未手动指定配乐时，生成完视频后自动抽帧分析视频画面、氛围与时长，从免费配乐库智能选曲并在说话时自动闪避压低">智能看片配乐（根据生成的视频画面与时长自动选曲 · 说话自动闪避）</span>
                         <Switch checked={autoMatchBgm} onChange={setAutoMatchBgm} disabled={Boolean(autoMusicNodeId)} />
                     </div>
                     {/* 独立配音模块（可与电影配乐三轨同混：原片环境声 + 清晰人声配音 + 自动闪避 BGM） */}
