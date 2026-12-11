@@ -65,7 +65,7 @@ import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
-import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle } from "@/lib/canvas/auto-short-film";
+import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle, type RandomFilmPreset } from "@/lib/canvas/auto-short-film";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
@@ -2630,8 +2630,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
     );
 
-    const autoShortFilm = useCallback(async () => {
-        const premise = autoPremise.trim();
+    const autoShortFilm = useCallback(async (randomOverride?: RandomFilmPreset) => {
+        const premise = (randomOverride?.premise ?? autoPremise).trim();
+        const runGenre: FilmGenreChoice = randomOverride?.genre ?? autoGenre;
+        const runVisualStyle: FilmVisualStyle = randomOverride?.visualStyle ?? autoVisualStyle;
+        const runRatio = randomOverride?.ratio ?? autoRatio;
+        const runChars = randomOverride
+            ? randomOverride.characters.map((c, i) => ({ id: `char-${i + 1}`, name: c.name, desc: c.desc, nodeId: "", localFile: undefined as File | undefined }))
+            : autoCharacters;
         const gen = generateNodeRef.current;
         if (!gen) {
             message.warning("生成器还没准备好，请稍后重试");
@@ -2645,7 +2651,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             /muse/i.test(videoModel) && (autoShotSeconds === 5 || autoShotSeconds === 8)
                 ? (autoShotSeconds === 5 ? 6 : 10)
                 : autoShotSeconds;
-        const activeChars = autoCharacters.length > 0 ? autoCharacters : [{ id: "char-1", name: "主角", desc: "", nodeId: "" }];
+        const activeChars = runChars.length > 0 ? runChars : [{ id: "char-1", name: "主角", desc: "", nodeId: "", localFile: undefined as File | undefined }];
         const needImageModel =
             autoSceneRefMode === "auto" ||
             activeChars.some((c) => !c.localFile && (!c.nodeId || (!c.nodeId.startsWith("charlib:") && !nodesRef.current.some((n) => n.id === c.nodeId && n.type === CanvasNodeType.Image))));
@@ -2659,9 +2665,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
         jobsStore.startJob(jobId, `智能成片 · ${segmentCount} 段×${autoShotSeconds}s`, "正在规划电影分镜与多角色设定…", 5);
         const hide = message.loading("智能成片：正在规划电影分镜与角色设定…", 0);
         try {
-            let directorPlan: DirectorPlan | null = autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
+            let directorPlan: DirectorPlan | null = !randomOverride && autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
             if (!directorPlan) {
-                const promptText = buildDirectorPlanPrompt(premise, segmentCount, autoGenre, effectiveShotSeconds, autoVisualStyle, activeChars);
+                const promptText = buildDirectorPlanPrompt(premise, segmentCount, runGenre, effectiveShotSeconds, runVisualStyle, activeChars);
                 try {
                     let raw = "";
                     try {
@@ -2753,11 +2759,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
                 // 4) 自动生成对应画风与外貌设定的三视图
                 const customDesc = charSpec.desc.trim();
-                const prompt = !customDesc && autoVisualStyle === "realistic" && idx === 0 && planPair
+                const prompt = !customDesc && runVisualStyle === "realistic" && idx === 0 && planPair
                     ? planPair[0]
-                    : !customDesc && autoVisualStyle === "realistic" && idx === 1 && planPair
+                    : !customDesc && runVisualStyle === "realistic" && idx === 1 && planPair
                         ? planPair[1]
-                        : buildCharacterTurnaroundPrompt(premise, roleName, idx, autoGenre, customDesc || (idx === 0 ? directorPlan?.hero : idx === 1 ? directorPlan?.rival : undefined), autoVisualStyle);
+                        : buildCharacterTurnaroundPrompt(premise, roleName, idx, runGenre, customDesc || (idx === 0 ? directorPlan?.hero : idx === 1 ? directorPlan?.rival : undefined), runVisualStyle);
                 const created = createCanvasNode(
                     CanvasNodeType.Image,
                     { x: startX, y: startY + newNodesToPlace.length * (imgSpec.height + 72) },
@@ -2827,14 +2833,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 useExternalVoice
                     ? text.replace(/，?台词：[^。\n]+[。]?/g, "，无对白，纯写实环境与动作声效。")
                     : text;
-            const userEditedShots = autoDraftOpen && autoDraftShots.length === segmentCount && autoDraftShots.every((item) => item.prompt.trim().length > 0);
+            const userEditedShots = !randomOverride && autoDraftOpen && autoDraftShots.length === segmentCount && autoDraftShots.every((item) => item.prompt.trim().length > 0);
             const rawShots = userEditedShots
                 ? autoDraftShots.map((shot, index) => ({ title: shot.title || `镜${index + 1}`, prompt: shot.prompt.trim() }))
                 : directorPlan
                   ? directorPlan.shots
-                  : buildSegmentShots(premise, segmentCount, autoGenre, effectiveShotSeconds, activeChars.map((c) => c.name));
+                  : buildSegmentShots(premise, segmentCount, runGenre, effectiveShotSeconds, activeChars.map((c) => c.name));
             const shots = rawShots.map((shot) => ({ ...shot, prompt: stripNativeDialogue(shot.prompt) }));
-            const genre = detectFilmGenre(premise, autoGenre);
+            const genre = detectFilmGenre(premise, runGenre);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
             const baseX = startX + imgSpec.width + 260;
@@ -2848,8 +2854,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     shotPrompt: shot.prompt,
                     scene: sceneText,
                     genre,
-                    ratio: autoRatio,
-                    visualStyle: autoVisualStyle,
+                    ratio: runRatio,
+                    visualStyle: runVisualStyle,
                     segmentIndex: index,
                     totalSegments: shots.length,
                     shotSeconds: effectiveShotSeconds,
@@ -2964,8 +2970,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                             shotPrompt: nextShot?.prompt || "",
                                             scene: sceneText,
                                             genre,
-                                            ratio: autoRatio,
-                                            visualStyle: autoVisualStyle,
+                                            ratio: runRatio,
+                                            visualStyle: runVisualStyle,
                                             segmentIndex: index + 1,
                                             totalSegments: shots.length,
                                             shotSeconds: autoShotSeconds,
@@ -3031,6 +3037,34 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
     }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
+
+    const triggerRandomSmartFilm = useCallback((startImmediately: boolean) => {
+        const pick = pickRandomFilmPreset(autoPremise);
+        setAutoPremise(pick.premise);
+        setAutoGenre(pick.genre);
+        setAutoVisualStyle(pick.visualStyle);
+        setAutoRatio(pick.ratio);
+        setAutoIntroTitle(pick.title);
+        setAutoSubtitleStyle(pick.subtitleStyle);
+        setAutoLetterbox(pick.letterbox);
+        setAutoOutroFade(true);
+        setAutoMatchBgm(true);
+        setAutoMusicNodeId("");
+        setAutoSceneRefMode("none");
+        setAutoSceneLocalFile(null);
+        setAutoCharacters(pick.characters.map((c, i) => ({ id: `char-${i + 1}`, name: c.name, desc: c.desc, nodeId: "" })));
+        setAutoDirectorPlan(null);
+        if (autoDraftOpen) {
+            setAutoDraftShots(buildSegmentShots(pick.premise, autoSegments, pick.genre, autoShotSeconds, pick.characters.map((c) => c.name)));
+            setAutoDraftNarration(buildFilmNarration(pick.premise, pick.genre));
+        }
+        if (startImmediately) {
+            message.success(`🎲 随机抽中《${pick.title}》，立即开拍！`);
+            void autoShortFilm(pick);
+        } else {
+            message.success(`🎲 已随机填入《${pick.title}》（画风 + 角色 + 剧情 + 电影包装），可直接开拍或微调`);
+        }
+    }, [autoPremise, autoDraftOpen, autoSegments, autoShotSeconds, autoShortFilm, message]);
 
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
         if (!node.metadata?.content) {
@@ -7144,10 +7178,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 open={autoFilmOpen}
                 title="智能成片（一键全流程）"
                 width={660}
-                okText="开始生成"
-                cancelText="取消"
-                onOk={() => void autoShortFilm()}
                 onCancel={() => setAutoFilmOpen(false)}
+                footer={
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Button onClick={() => triggerRandomSmartFilm(true)}>
+                            🎲 随机一键成片
+                        </Button>
+                        <div className="flex items-center gap-2">
+                            <Button onClick={() => setAutoFilmOpen(false)}>取消</Button>
+                            <Button type="primary" onClick={() => void autoShortFilm()}>开始生成</Button>
+                        </div>
+                    </div>
+                }
             >
                 {/* 隐藏文件选择器：本地上传角色图 / 场景图 / 剧本文件 */}
                 <input
@@ -7239,6 +7281,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         </div>
                         {!autoTemplateSaving ? (
                             <div className="flex shrink-0 items-center gap-1">
+                                <Button size="small" onClick={() => triggerRandomSmartFilm(false)}>🎲 随机全套</Button>
                                 <Button size="small" onClick={() => setAutoTemplateSaving(true)}>存为模板</Button>
                                 {autoSelectedTemplateId ? (
                                     <Button size="small" danger type="text" onClick={() => deleteAutoTemplate(autoSelectedTemplateId)}>删</Button>

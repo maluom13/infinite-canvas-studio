@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
-import { assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmProfile, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack } from "./auto-short-film";
+import { assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmProfile, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset } from "./auto-short-film";
 
 if (typeof globalThis.localStorage === "undefined") {
     const store = new Map<string, string>();
@@ -232,4 +232,13 @@ test("智能成片：自定义剧情（如宋朝父女买菜看戏）严禁硬�
     assert.ok(!shots[0].prompt.includes("6-10秒："));
     assert.ok(!shots[0].prompt.includes("咖啡"));
     assert.ok(!shots[0].prompt.includes("棋子"));
+});
+
+test("智能成片：随机灵感一键成片配置完整且避免连续重复", () => {
+    const first = pickRandomFilmPreset();
+    assert.ok(first.title.length >= 2);
+    assert.ok(first.premise.length >= 15);
+    assert.ok(first.characters.length >= 2);
+    const second = pickRandomFilmPreset(first.premise);
+    assert.notEqual(second.premise, first.premise);
 });

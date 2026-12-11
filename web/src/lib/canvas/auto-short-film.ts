@@ -964,3 +964,130 @@ export function buildFilmNarration(premise: string, genre: FilmGenre = detectFil
             ].join("\n");
     }
 }
+
+export type RandomFilmPreset = {
+    title: string;
+    premise: string;
+    genre: FilmGenre;
+    visualStyle: FilmVisualStyle;
+    ratio: "16:9" | "9:16";
+    subtitleStyle: string;
+    letterbox: boolean;
+    characters: Array<{ name: string; desc: string }>;
+};
+
+export const RANDOM_FILM_POOL: RandomFilmPreset[] = [
+    {
+        title: "汴京烟火",
+        premise: "宋朝清晨汴京热闹早市，青衫儒雅书生与古灵精怪的少年女儿提着竹篮挑拣鲜蔬，顺便驻足街角木戏台前看一场热闹的皮影大戏",
+        genre: "ancient",
+        visualStyle: "anime3d",
+        ratio: "16:9",
+        subtitleStyle: "yellow",
+        letterbox: true,
+        characters: [
+            { name: "书生父亲", desc: "三十余岁宋朝儒雅男子，头戴青布儒巾，穿洗白青衫系麻带，手提编织竹篮" },
+            { name: "少女女儿", desc: "十五六岁宋朝活泼少女，梳双螺髻系浅粉丝带，穿藕荷色褙子与素白百褶裙" },
+        ],
+    },
+    {
+        title: "霓虹暗巷",
+        premise: "赛博朋克雨夜九龙霓虹老街，白衣女侦探在积水倒影中追踪黑衣机械臂线人，在面摊蒸汽掩护下完成一枚加密芯片的交接",
+        genre: "suspense",
+        visualStyle: "cyberpunk",
+        ratio: "16:9",
+        subtitleStyle: "outline",
+        letterbox: true,
+        characters: [
+            { name: "女侦探", desc: "二十八岁干练女性，齐肩黑短发，穿米白色防水长风衣，领口微立，眼神沉静" },
+            { name: "黑衣线人", desc: "三十岁冷峻男性，穿深黑高领机能夹克，左腕露出一截哑光金属义肢护腕" },
+        ],
+    },
+    {
+        title: "松涛问剑",
+        premise: "水墨云雾缭绕的绝壁古松竹林，白袍青年剑客与玄衣蒙面刀客在飘落竹叶间以慢镜过招，剑气划开山岚定格胜负",
+        genre: "action",
+        visualStyle: "ink",
+        ratio: "16:9",
+        subtitleStyle: "minimal",
+        letterbox: true,
+        characters: [
+            { name: "白袍剑客", desc: "二十五岁清俊侠客，束高马尾，穿飘逸月白广袖剑袍，腰佩青铜古剑" },
+            { name: "玄衣刀客", desc: "三十岁冷冽武者，戴斗笠披墨黑残破披风，反手持一柄厚背雁翎刀" },
+        ],
+    },
+    {
+        title: "星门跃迁",
+        premise: "近地轨道空间站红色警报骤响，两名身穿白色宇航服的工程师在失重走廊争分夺秒重启跃迁核心，舷窗外蔚蓝星球缓缓旋转",
+        genre: "scifi",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        subtitleStyle: "outline",
+        letterbox: true,
+        characters: [
+            { name: "女指挥官", desc: "三十岁女性宇航员，束利落低发髻，穿带橙色肩章的白色轻型舱内宇航服" },
+            { name: "机械师", desc: "三十二岁男性工程师，短发略带汗湿，穿深蓝防静电工装服，腰挂发光检修仪" },
+        ],
+    },
+    {
+        title: "海风旧信",
+        premise: "冬日暖阳洒满海边木质咖啡馆，久别重逢的男女隔着冒热气的拿铁杯轻轻推过一封泛黄手写信，窗外海鸥掠过金色海面",
+        genre: "drama",
+        visualStyle: "anime2d",
+        ratio: "16:9",
+        subtitleStyle: "minimal",
+        letterbox: false,
+        characters: [
+            { name: "林夕", desc: "二十四岁温柔女生，栗色微卷长发，穿焦糖色针织开衫配米白围巾" },
+            { name: "陆沉", desc: "二十六岁清瘦男生，戴细框银边眼镜，穿深灰羊毛大衣内搭高领毛衣" },
+        ],
+    },
+    {
+        title: "长安夜灯",
+        premise: "上元节长安朱雀大街花灯如昼，红衣女乐师提着鱼龙灯穿过人群，在石桥上与身着飞鱼服的青年巡城官擦肩递出一枚密信玉佩",
+        genre: "ancient",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        subtitleStyle: "yellow",
+        letterbox: true,
+        characters: [
+            { name: "红衣乐师", desc: "二十四岁唐风女子，梳高髻插金步摇，穿石榴红绣金齐胸襦裙，手提鱼龙花灯" },
+            { name: "青年巡官", desc: "二十七岁英挺男子，束玉冠，穿玄青绣银暗纹圆领袍，腰佩雕花横刀" },
+        ],
+    },
+    {
+        title: "奇幻糖果工坊",
+        premise: "蒸汽齿轮运转的童话机械糖果工坊里，戴护目镜的少年学徒和圆滚滚的发条铜偶联手拯救即将失控的焦糖喷泉",
+        genre: "drama",
+        visualStyle: "pixar3d",
+        ratio: "16:9",
+        subtitleStyle: "punch",
+        letterbox: false,
+        characters: [
+            { name: "少年学徒", desc: "十六岁阳光少年，蓬松卷发额前架着黄铜护目镜，穿背带帆布工装裤与白衬衫" },
+            { name: "发条铜偶", desc: "一米高圆润复古黄铜机器人，大眼睛泛暖黄微光，背后有一把缓缓转动的金色发条" },
+        ],
+    },
+    {
+        title: "黑白旧影",
+        premise: "1940年代上海雨夜黄包车停在爵士乐声隐约传出的老码头，穿条纹西装的报社记者在煤气路灯下与撑油纸伞的神秘歌女秘密会面",
+        genre: "suspense",
+        visualStyle: "bwfilm",
+        ratio: "16:9",
+        subtitleStyle: "minimal",
+        letterbox: true,
+        characters: [
+            { name: "报社记者", desc: "三十岁男性，戴黑色礼帽，穿深灰细条纹羊毛西装外搭长风衣，手持旧式折叠相机" },
+            { name: "神秘歌女", desc: "二十七岁女性，复古波浪卷发，穿素雅提花旗袍外披深色毛呢披肩，撑素色油纸伞" },
+        ],
+    },
+];
+
+/** 随机抽取一套完整的电影成片灵感（避免连续抽到同一套）。 */
+export function pickRandomFilmPreset(excludePremise?: string): RandomFilmPreset {
+    const candidates = excludePremise
+        ? RANDOM_FILM_POOL.filter((item) => item.premise !== excludePremise)
+        : RANDOM_FILM_POOL;
+    const list = candidates.length ? candidates : RANDOM_FILM_POOL;
+    return list[Math.floor(Math.random() * list.length)];
+}
