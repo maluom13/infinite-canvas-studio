@@ -432,6 +432,120 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoVoiceAmbient, setAutoVoiceAmbient] = useState<number>(0.25);
     const [autoVoiceNodeId, setAutoVoiceNodeId] = useState<string>("");
     const [autoVoiceLocalFile, setAutoVoiceLocalFile] = useState<File | null>(null);
+    const [autoRoleVoices, setAutoRoleVoices] = useState<Record<string, string>>({});
+    const [autoSubtitleStyle, setAutoSubtitleStyle] = useState<string>("outline");
+    const [autoIntroTitle, setAutoIntroTitle] = useState<string>("");
+    const [autoOutroFade, setAutoOutroFade] = useState<boolean>(true);
+    const [autoLetterbox, setAutoLetterbox] = useState<boolean>(false);
+    type SmartFilmTemplate = {
+        id: string;
+        name: string;
+        visualStyle: FilmVisualStyle;
+        genre: FilmGenreChoice;
+        ratio: "9:16" | "1:1" | "16:9";
+        segments: number;
+        shotSeconds: 5 | 10;
+        takes: number;
+        transition: "auto" | "fade" | "dissolve" | "none";
+        sceneRefMode: string;
+        characters: Array<{ id: string; name: string; desc: string; nodeId: string }>;
+        voiceMode: "none" | "ai" | "custom";
+        voiceEngine: "auto" | "cosy" | "edge";
+        voiceId: string;
+        roleVoices: Record<string, string>;
+        voiceSpeed: number;
+        voiceAmbient: number;
+        subtitleStyle: string;
+        outroFade: boolean;
+        letterbox: boolean;
+    };
+    const [autoTemplates, setAutoTemplates] = useState<SmartFilmTemplate[]>(() => {
+        try {
+            const raw = localStorage.getItem("lingjing_smart_film_templates_v1");
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
+    });
+    const [autoSelectedTemplateId, setAutoSelectedTemplateId] = useState<string>("");
+    const [autoTemplateSaving, setAutoTemplateSaving] = useState(false);
+    const [autoTemplateName, setAutoTemplateName] = useState("");
+    const saveAutoTemplate = useCallback(() => {
+        const name = autoTemplateName.trim() || `系列模板 ${autoTemplates.length + 1}`;
+        const entry: SmartFilmTemplate = {
+            id: nanoid(),
+            name,
+            visualStyle: autoVisualStyle,
+            genre: autoGenre,
+            ratio: autoRatio,
+            segments: autoSegments,
+            shotSeconds: autoShotSeconds,
+            takes: autoTakes,
+            transition: autoTransition,
+            sceneRefMode: autoSceneRefMode === "local" ? "none" : autoSceneRefMode,
+            characters: autoCharacters.map((c) => ({ id: c.id, name: c.name, desc: c.desc, nodeId: c.nodeId })),
+            voiceMode: autoVoiceMode,
+            voiceEngine: autoVoiceEngine,
+            voiceId: autoVoiceId,
+            roleVoices: autoRoleVoices,
+            voiceSpeed: autoVoiceSpeed,
+            voiceAmbient: autoVoiceAmbient,
+            subtitleStyle: autoSubtitleStyle,
+            outroFade: autoOutroFade,
+            letterbox: autoLetterbox,
+        };
+        const next = [entry, ...autoTemplates.filter((t) => t.name !== name)].slice(0, 20);
+        setAutoTemplates(next);
+        setAutoSelectedTemplateId(entry.id);
+        setAutoTemplateSaving(false);
+        setAutoTemplateName("");
+        try {
+            localStorage.setItem("lingjing_smart_film_templates_v1", JSON.stringify(next));
+        } catch {
+            /* ignore */
+        }
+        message.success(`已保存系列剧模板「${name}」`);
+    }, [autoTemplateName, autoTemplates, autoVisualStyle, autoGenre, autoRatio, autoSegments, autoShotSeconds, autoTakes, autoTransition, autoSceneRefMode, autoCharacters, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoSubtitleStyle, autoOutroFade, autoLetterbox, message]);
+    const applyAutoTemplate = useCallback((tplId: string) => {
+        const tpl = autoTemplates.find((t) => t.id === tplId);
+        if (!tpl) return;
+        setAutoSelectedTemplateId(tpl.id);
+        setAutoVisualStyle(tpl.visualStyle);
+        setAutoGenre(tpl.genre);
+        setAutoRatio(tpl.ratio);
+        setAutoSegments(tpl.segments);
+        setAutoShotSeconds(tpl.shotSeconds);
+        setAutoTakes(tpl.takes);
+        setAutoTransition(tpl.transition);
+        setAutoSceneRefMode(tpl.sceneRefMode || "none");
+        setAutoSceneLocalFile(null);
+        if (tpl.characters?.length) {
+            setAutoCharacters(tpl.characters.map((c) => ({ ...c, localFile: undefined })));
+        }
+        setAutoVoiceMode(tpl.voiceMode);
+        setAutoVoiceEngine(tpl.voiceEngine);
+        setAutoVoiceId(tpl.voiceId || "");
+        setAutoRoleVoices(tpl.roleVoices || {});
+        setAutoVoiceSpeed(tpl.voiceSpeed || 1);
+        setAutoVoiceAmbient(typeof tpl.voiceAmbient === "number" ? tpl.voiceAmbient : 0.25);
+        setAutoSubtitleStyle(tpl.subtitleStyle || "outline");
+        setAutoOutroFade(tpl.outroFade ?? true);
+        setAutoLetterbox(Boolean(tpl.letterbox));
+        setAutoDirectorPlan(null);
+        message.success(`已套用系列剧模板「${tpl.name}」`);
+    }, [autoTemplates, message]);
+    const deleteAutoTemplate = useCallback((tplId: string) => {
+        const next = autoTemplates.filter((t) => t.id !== tplId);
+        setAutoTemplates(next);
+        if (autoSelectedTemplateId === tplId) setAutoSelectedTemplateId("");
+        try {
+            localStorage.setItem("lingjing_smart_film_templates_v1", JSON.stringify(next));
+        } catch {
+            /* ignore */
+        }
+        message.success("已删除模板");
+    }, [autoTemplates, autoSelectedTemplateId, message]);
     const [autoVoiceCatalog, setAutoVoiceCatalog] = useState<{ cosyReady: boolean; cosyVoices: string[]; edgeVoices: Array<{ id: string; label: string }> }>({
         cosyReady: false,
         cosyVoices: [],
@@ -1738,7 +1852,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     /** 时间线导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
     const exportTimeline = useCallback(
         async (clips: TimelineClip[], options: TimelineExportOptions) => {
-            const { ratio, transition, transitionStyle: style, voice, music, burnSubtitles, subtitleStyle } = options;
+            const { ratio, transition, transitionStyle: style, voice, music, burnSubtitles, subtitleStyle, subtitleCues, introTitle, outroFade, letterbox } = options;
             if (!clips.length) return;
             setTimeline((prev) => ({ ...prev, exporting: true }));
             const jobId = `stitch-${Date.now()}`;
@@ -1756,7 +1870,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 if (burnSubtitles) {
                     form.append("burnSubtitles", "1");
                     form.append("subtitleStyle", subtitleStyle);
+                    if (subtitleCues?.length) {
+                        form.append("subtitleCues", JSON.stringify(subtitleCues));
+                    }
                 }
+                if (introTitle?.trim()) form.append("introTitle", introTitle.trim());
+                if (outroFade) form.append("outroFade", "1");
+                if (letterbox) form.append("letterbox", "1");
                 if (voice) {
                     const voiceBlob = voice.file || (await readStoredBlob(voice.storageKey, voice.url));
                     if (voiceBlob) {
@@ -2291,6 +2411,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
             }
             let voice: TimelineVoice | null = null;
+            let exactSubtitleCues: Array<{ start: number; end: number; text: string }> | undefined;
             if (autoVoiceMode === "custom") {
                 if (autoVoiceLocalFile) {
                     voice = {
@@ -2324,7 +2445,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 .catch(() => null)) as { ready?: boolean } | null;
                             engine = health?.ready ? "cosy" : "edge";
                         }
-                        const voicePreset = autoVoiceId ? { 旁白: autoVoiceId } : undefined;
+                        const mergedVoices: Record<string, string> = {};
+                        if (autoVoiceId) mergedVoices["旁白"] = autoVoiceId;
+                        for (const [role, vid] of Object.entries(autoRoleVoices)) {
+                            if (role.trim() && vid.trim()) mergedVoices[role.trim()] = vid.trim();
+                        }
+                        const voicePreset = Object.keys(mergedVoices).length ? mergedVoices : undefined;
                         const voiceResult = (await fetch("/tts/script", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
@@ -2334,8 +2460,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 speed: autoVoiceSpeed,
                                 voices: voicePreset,
                             }),
-                        }).then((response) => response.json())) as { audio?: string; error?: { message?: string } };
+                        }).then((response) => response.json())) as { audio?: string; segments?: Array<{ start: number; end: number; text: string }>; error?: { message?: string } };
                         if (voiceResult.audio) {
+                            if (Array.isArray(voiceResult.segments) && voiceResult.segments.length) {
+                                exactSubtitleCues = voiceResult.segments.map((seg) => ({
+                                    start: seg.start,
+                                    end: seg.end,
+                                    text: seg.text,
+                                }));
+                            }
                             const voiceBlob = await (await fetch(voiceResult.audio)).blob();
                             const uploadedVoice = await uploadMediaFile(voiceBlob, "audio");
                             const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
@@ -2375,11 +2508,23 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     : { transition: autoTransition === "dissolve" ? 0.25 : 0.2, transitionStyle: autoTransition };
             const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
             jobsStore.updateJob(ctx.jobId, { detail: "正在拼接最终成片…", progress: 94 });
-            await exportTimeline(clips, { ratio: autoRatio, transition: resolvedTrans.transition, transitionStyle: resolvedTrans.transitionStyle, voice, music, burnSubtitles: autoBurnSubtitles, subtitleStyle: "outline" });
+            await exportTimeline(clips, {
+                ratio: autoRatio,
+                transition: resolvedTrans.transition,
+                transitionStyle: resolvedTrans.transitionStyle,
+                voice,
+                music,
+                burnSubtitles: autoBurnSubtitles,
+                subtitleStyle: autoSubtitleStyle,
+                subtitleCues: exactSubtitleCues,
+                introTitle: autoIntroTitle.trim() || undefined,
+                outroFade: autoOutroFade,
+                letterbox: autoLetterbox,
+            });
             const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
             jobsStore.finishJob(ctx.jobId, `已完成 ${ordered.length} 段电影成片`, finalVideo?.id);
         },
-        [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, effectiveConfig, exportTimeline, message],
+        [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
     );
 
     const autoShortFilm = useCallback(async () => {
@@ -2908,10 +3053,20 @@ const loadedProjectIdRef = useRef<string | null>(null);
     }, [createProject, navigate, t]);
 
     const deleteCurrentProject = useCallback(() => {
-        deleteProjects([projectId]);
-        cleanupAssetImages();
-        navigate("/canvas");
-    }, [cleanupAssetImages, deleteProjects, navigate, projectId]);
+        const title = currentProject?.title || "当前画布";
+        modal.confirm({
+            title: `删除「${title}」？`,
+            content: "删除后将无法恢复当前画布中的所有节点、图片与视频链接。",
+            okText: "确认删除",
+            cancelText: "取消",
+            okButtonProps: { danger: true },
+            onOk: () => {
+                deleteProjects([projectId]);
+                cleanupAssetImages();
+                navigate("/canvas");
+            },
+        });
+    }, [cleanupAssetImages, currentProject?.title, deleteProjects, modal, navigate, projectId]);
 
     const exportCurrentProject = useCallback(async () => {
         const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
@@ -6896,10 +7051,52 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         event.target.value = "";
                     }}
                 />
-                <div className="space-y-2.5 text-sm">
-                    <p className="text-xs leading-5 text-stone-500">
-                        支持自由段数、5秒小段多候选挑片、多角色锁脸、视觉画风与主场景锁定，出片后按视频画面自动配乐拼接。
-                    </p>
+                <div className="max-h-[68vh] space-y-2.5 overflow-y-auto pr-1 text-sm">
+                    {/* 系列剧模板栏：一键保存/套用全套画风、多角色、场景与配音设置 */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200/70 px-2.5 py-1.5 dark:border-white/10">
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                            <span className="shrink-0 text-xs text-stone-500">系列模板</span>
+                            {autoTemplateSaving ? (
+                                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                    <Input
+                                        size="small"
+                                        className="min-w-0 flex-1"
+                                        placeholder="输入模板名，如：古风权谋系列"
+                                        value={autoTemplateName}
+                                        onChange={(e) => setAutoTemplateName(e.target.value)}
+                                        onPressEnter={saveAutoTemplate}
+                                        autoFocus
+                                    />
+                                    <Button size="small" type="primary" onClick={saveAutoTemplate}>保存</Button>
+                                    <Button size="small" onClick={() => setAutoTemplateSaving(false)}>取消</Button>
+                                </div>
+                            ) : (
+                                <Select
+                                    size="small"
+                                    className="min-w-0 flex-1"
+                                    allowClear
+                                    placeholder={autoTemplates.length ? "选择已保存的系列剧模板一键套用" : "尚无模板，点右侧可保存当前全套配置"}
+                                    value={autoSelectedTemplateId || undefined}
+                                    onChange={(val) => {
+                                        if (val) applyAutoTemplate(val);
+                                        else setAutoSelectedTemplateId("");
+                                    }}
+                                    options={autoTemplates.map((tpl) => ({
+                                        value: tpl.id,
+                                        label: `${tpl.name}（${tpl.segments}段×${tpl.shotSeconds}s · ${tpl.characters.length}角）`,
+                                    }))}
+                                />
+                            )}
+                        </div>
+                        {!autoTemplateSaving ? (
+                            <div className="flex shrink-0 items-center gap-1">
+                                <Button size="small" onClick={() => setAutoTemplateSaving(true)}>存为模板</Button>
+                                {autoSelectedTemplateId ? (
+                                    <Button size="small" danger type="text" onClick={() => deleteAutoTemplate(autoSelectedTemplateId)}>删</Button>
+                                ) : null}
+                            </div>
+                        ) : null}
+                    </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="flex items-center gap-2">
                             <span className="w-14 shrink-0 text-xs text-stone-500">图片模型</span>
@@ -6911,7 +7108,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         </div>
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                             <span className="w-10 shrink-0 text-xs text-stone-500">段数</span>
                             <InputNumber
                                 min={1}
@@ -6925,9 +7122,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         setAutoDraftShots(buildSegmentShots(autoPremise, next, autoGenre, autoShotSeconds));
                                     }
                                 }}
-                                addonAfter="段"
-                                className="flex-1"
+                                className="!w-full min-w-0 flex-1"
                             />
+                            <span className="shrink-0 text-xs text-stone-500">段</span>
                         </div>
                         <div className="flex items-center gap-2">
                             <span className="w-14 shrink-0 text-xs text-stone-500">单段时长</span>
@@ -7312,6 +7509,41 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         />
                                     </div>
                                 </div>
+                                {autoCharacters.length > 0 ? (
+                                    <div className="space-y-1">
+                                        <div className="text-[11px] text-stone-400">分角色独立音色（留空自动轮换，与台词里的角色名对应）</div>
+                                        <div className="grid grid-cols-2 gap-1.5">
+                                            {autoCharacters.map((char, idx) => {
+                                                const roleKey = char.name.trim() || (idx === 0 ? "主角" : idx === 1 ? "对手" : `角色${idx + 1}`);
+                                                const voiceOpts =
+                                                    autoVoiceEngine === "cosy" || (autoVoiceEngine === "auto" && autoVoiceCatalog.cosyReady)
+                                                        ? autoVoiceCatalog.cosyVoices.map((name) => ({ value: name, label: `真人 · ${name}` }))
+                                                        : autoVoiceCatalog.edgeVoices.map((item) => ({ value: item.id, label: item.label }));
+                                                return (
+                                                    <div key={char.id} className="flex items-center gap-1.5">
+                                                        <span className="w-12 shrink-0 truncate text-[11px] text-stone-500" title={roleKey}>{roleKey}</span>
+                                                        <Select
+                                                            size="small"
+                                                            className="min-w-0 flex-1"
+                                                            allowClear
+                                                            placeholder="自动分配"
+                                                            value={autoRoleVoices[roleKey] || undefined}
+                                                            onChange={(val) =>
+                                                                setAutoRoleVoices((prev) => {
+                                                                    const next = { ...prev };
+                                                                    if (val) next[roleKey] = val;
+                                                                    else delete next[roleKey];
+                                                                    return next;
+                                                                })
+                                                            }
+                                                            options={voiceOpts}
+                                                        />
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                ) : null}
                                 <div className="space-y-1">
                                     <div className="flex items-center justify-between text-[11px] text-stone-400">
                                         <span>配音台词 / 旁白（支持「角色（低声）：台词」自动分音色，留空则按剧情自动生成）</span>
@@ -7378,9 +7610,50 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             </div>
                         ) : null}
                     </div>
-                    <div className="flex items-center justify-between">
-                        <span className="text-xs text-stone-500">成片自动烧字幕</span>
-                        <Switch checked={autoBurnSubtitles} onChange={setAutoBurnSubtitles} />
+                    {/* 电影成片包装与精准字幕 */}
+                    <div className="space-y-2 rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                                <span className="text-xs text-stone-500">成片烧字幕</span>
+                                <Switch size="small" checked={autoBurnSubtitles} onChange={setAutoBurnSubtitles} />
+                                {autoBurnSubtitles ? (
+                                    <Select
+                                        size="small"
+                                        className="w-32"
+                                        value={autoSubtitleStyle}
+                                        onChange={setAutoSubtitleStyle}
+                                        options={[
+                                            { value: "outline", label: "经典白字描边" },
+                                            { value: "bar", label: "半透黑底条" },
+                                            { value: "punch", label: "爆款大字" },
+                                            { value: "yellow", label: "港片黄字" },
+                                            { value: "minimal", label: "院线细白字" },
+                                        ]}
+                                    />
+                                ) : null}
+                            </div>
+                            <div className="flex items-center gap-3">
+                                <div className="flex items-center gap-1.5">
+                                    <span className="text-xs text-stone-500">片尾渐隐</span>
+                                    <Switch size="small" checked={autoOutroFade} onChange={setAutoOutroFade} />
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <span className="text-xs text-stone-500">2.39:1 黑边</span>
+                                    <Switch size="small" checked={autoLetterbox} onChange={setAutoLetterbox} />
+                                </div>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">片头片名</span>
+                            <Input
+                                size="small"
+                                className="min-w-0 flex-1"
+                                allowClear
+                                value={autoIntroTitle}
+                                onChange={(e) => setAutoIntroTitle(e.target.value)}
+                                placeholder="留空不加；填写片名自动生成 1.8 秒黑幕渐显电影片头（如：雨夜密旨）"
+                            />
+                        </div>
                     </div>
                     <div className="space-y-1.5 pt-1">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -7439,7 +7712,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         setAutoGenre(preset.genre);
                                         setAutoDirectorPlan(null);
                                         if (autoDraftOpen) {
-                                            setAutoDraftShots(buildSegmentShots(preset.premise, autoSegments, preset.genre));
+                                            setAutoDraftShots(buildSegmentShots(preset.premise, autoSegments, preset.genre, autoShotSeconds));
+                                        }
+                                        if (autoDraftOpen || autoVoiceMode === "ai") {
                                             setAutoDraftNarration(buildFilmNarration(preset.premise, preset.genre));
                                         }
                                     }}
@@ -7467,7 +7742,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     size="small"
                                     type="text"
                                     onClick={() => {
-                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre));
+                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, autoShotSeconds));
                                         setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
                                     }}
                                 >

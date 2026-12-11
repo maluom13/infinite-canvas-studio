@@ -18,7 +18,7 @@ import type { Plugin } from "vite";
 import { runFfmpeg } from "./ffmpeg-run";
 import { computeDuckGains, detectBeats, encodeWav, mixWithDuck, parseWav } from "./mix-audio";
 import { parseMultipart } from "./multipart-video";
-import { burnSubtitles } from "./subtitle-render";
+import { burnSubtitles, renderIntroTitleCard } from "./subtitle-render";
 
 const run = promisify(execFile);
 const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
@@ -164,14 +164,30 @@ export function stitchBridge(): Plugin {
                             trims = [];
                         }
                         const loudness = field("loudness") === "1";
+                        const introTitle = field("introTitle").trim();
+                        const outroFade = field("outroFade") === "1";
+                        const letterbox = field("letterbox") === "1";
                         const normalized: string[] = [];
+                        let firstClipSize: { width: number; height: number } | null = null;
                         for (let index = 0; index < clips.length; index += 1) {
                             const source = path.join(dir, `in-${index}${path.extname(clips[index].filename) || ".mp4"}`);
                             await writeFile(source, clips[index].data);
-                            if (index === 0 && ratioField) targetCanvas = targetSize(await probeSize(source), ratioField);
+                            if (index === 0) {
+                                firstClipSize = await probeSize(source);
+                                if (ratioField) targetCanvas = targetSize(firstClipSize, ratioField);
+                            }
                             const segPath = path.join(dir, `seg-${String(index).padStart(3, "0")}.mp4`);
                             await normalize(source, segPath, targetCanvas, trims[index] || {});
                             normalized.push(segPath);
+                        }
+                        let introOffsetSec = 0;
+                        if (introTitle) {
+                            const cardSize = targetCanvas || firstClipSize || { width: 1280, height: 720 };
+                            const evenW = Math.max(2, Math.round(cardSize.width / 2) * 2);
+                            const evenH = Math.max(2, Math.round(cardSize.height / 2) * 2);
+                            const introCard = await renderIntroTitleCard(dir, introTitle, evenW, evenH, 1.8);
+                            normalized.unshift(introCard);
+                            introOffsetSec = 1.8;
                         }
 
                         const listFile = path.join(dir, "list.txt");
@@ -225,9 +241,11 @@ export function stitchBridge(): Plugin {
                             await writeFile(voiceFile, voiceTrack.data);
                             const voiceVolume = Number.isFinite(Number(field("voiceVolume"))) && field("voiceVolume") !== "" ? Number(field("voiceVolume")) : 1;
                             const voiceOriginalVolume = Number.isFinite(Number(field("voiceOriginalVolume"))) && field("voiceOriginalVolume") !== "" ? Number(field("voiceOriginalVolume")) : 0.25;
+                            const delayMs = Math.round(introOffsetSec * 1000);
+                            const delayFilter = delayMs > 0 ? `adelay=${delayMs}|${delayMs},` : "";
                             const filter = voiceOriginalVolume <= 0.001
-                                ? `[1:a]apad,volume=${voiceVolume}[aout]`
-                                : `[0:a]volume=${voiceOriginalVolume}[a0];[1:a]apad,volume=${voiceVolume}[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[aout]`;
+                                ? `[1:a]${delayFilter}apad,volume=${voiceVolume}[aout]`
+                                : `[0:a]volume=${voiceOriginalVolume}[a0];[1:a]${delayFilter}apad,volume=${voiceVolume}[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[aout]`;
                             await runFfmpeg(
                                 FFMPEG,
                                 ["-y", "-loglevel", "error", "-i", output, "-i", voiceFile, "-filter_complex", filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", voiced],
@@ -298,10 +316,53 @@ export function stitchBridge(): Plugin {
                             output = mixed;
                         }
 
-                        // 导出时同时烧字幕：省掉"出成片再点一次加字幕"的第二遍编码
+                        // 电影包装：2.39:1 上下宽银幕黑边 + 片尾黑场渐隐（视频与声音同步淡出）
+                        if (letterbox || outroFade) {
+                            const packaged = path.join(dir, "packaged.mp4");
+                            const totalDur = await probeDuration(output);
+                            const vfParts: string[] = [];
+                            const afParts: string[] = [];
+                            if (letterbox) {
+                                vfParts.push("drawbox=x=0:y=0:w=iw:h=ih*0.11:color=black:t=fill");
+                                vfParts.push("drawbox=x=0:y=ih*0.89:w=iw:h=ih*0.11:color=black:t=fill");
+                            }
+                            if (outroFade && totalDur > 1.2) {
+                                const fadeDur = Math.min(1.0, totalDur * 0.2);
+                                const fadeStart = Math.max(0, totalDur - fadeDur).toFixed(2);
+                                vfParts.push(`fade=t=out:st=${fadeStart}:d=${fadeDur.toFixed(2)}`);
+                                afParts.push(`afade=t=out:st=${fadeStart}:d=${fadeDur.toFixed(2)}`);
+                            }
+                            if (vfParts.length || afParts.length) {
+                                const args = ["-y", "-loglevel", "error", "-i", output];
+                                if (vfParts.length) args.push("-vf", vfParts.join(","), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p");
+                                else args.push("-c:v", "copy");
+                                if (afParts.length) args.push("-af", afParts.join(","), "-c:a", "aac", "-b:a", "192k");
+                                else args.push("-c:a", "copy");
+                                args.push("-movflags", "+faststart", packaged);
+                                await runFfmpeg(FFMPEG, args, { maxBuffer: 1024 * 1024 * 16 });
+                                output = packaged;
+                            }
+                        }
+
+                        // 导出时同时烧字幕：省掉"出成片再点一次加字幕"的第二遍编码；若有 AI 配音精准时间轴则零错字直烧
                         if (field("burnSubtitles") === "1") {
+                            let exactCues: Array<{ start: number; end: number; text: string }> | undefined;
+                            const rawCues = field("subtitleCues");
+                            if (rawCues) {
+                                try {
+                                    const parsed = JSON.parse(rawCues);
+                                    if (Array.isArray(parsed) && parsed.length) exactCues = parsed;
+                                } catch {
+                                    exactCues = undefined;
+                                }
+                            }
                             const burned = path.join(dir, "burned.mp4");
-                            const lines = await burnSubtitles(dir, output, burned, { maxChars: 14, style: field("subtitleStyle") || "outline" });
+                            const lines = await burnSubtitles(dir, output, burned, {
+                                maxChars: 14,
+                                style: field("subtitleStyle") || "outline",
+                                cues: exactCues,
+                                timeOffset: introOffsetSec,
+                            });
                             if (lines) {
                                 output = burned;
                                 res.setHeader("X-Subtitle-Lines", String(lines));

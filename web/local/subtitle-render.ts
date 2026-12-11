@@ -89,23 +89,92 @@ async function probeSize(video: string) {
     }
 }
 
-export type BurnOptions = { maxChars?: number; style?: string };
+export type BurnOptions = { maxChars?: number; style?: string; cues?: Cue[]; timeOffset?: number };
+
+/** 生成电影感黑幕渐显片头片名卡（带静音立体声音轨，方便与正片无缝拼接）。 */
+export async function renderIntroTitleCard(dir: string, rawTitle: string, width: number, height: number, durationSec = 1.8): Promise<string> {
+    const title = String(rawTitle || "").replace(/[\r\n]+/g, " ").trim().slice(0, 28);
+    if (!title) throw new Error("片头片名不能为空");
+    const fontPath = FONT_BOLD.find((item) => existsSync(item)) || FONT_REGULAR.find((item) => existsSync(item));
+    if (!fontPath) throw new Error("系统里找不到中文字体（msyh / simhei / simsun）");
+    await mkdir(path.join(dir, "fonts"), { recursive: true });
+    await copyFile(fontPath, path.join(dir, "fonts", "cjk.ttc"));
+    const titleFile = "intro-title.txt";
+    await writeFile(path.join(dir, titleFile), title, "utf8");
+    const fontSize = Math.max(26, Math.min(72, Math.round(Math.min(height * 0.068, (width * 0.78) / Math.max(title.length * 1.08, 1)))));
+    const fadeDur = Math.min(0.45, durationSec * 0.3);
+    const fadeOutAt = Math.max(0, durationSec - fadeDur).toFixed(2);
+    const vf = `drawtext=fontfile=fonts/cjk.ttc:textfile=${titleFile}:expansion=none:x=(w-text_w)/2:y=(h-text_h)/2:fontsize=${fontSize}:fontcolor=white,fade=t=in:st=0:d=${fadeDur.toFixed(2)},fade=t=out:st=${fadeOutAt}:d=${fadeDur.toFixed(2)}`;
+    const outName = "intro-card.mp4";
+    await runFfmpeg(
+        SUBTITLE_FFMPEG,
+        [
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            `color=c=black:s=${width}x${height}:d=${durationSec.toFixed(2)}:r=24`,
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=stereo:sample_rate=48000",
+            "-t",
+            durationSec.toFixed(2),
+            "-vf",
+            vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-shortest",
+            outName,
+        ],
+        { cwd: dir },
+    );
+    return path.join(dir, outName);
+}
 
 /**
- * 识别 + 烧录。input/output 都在 dir 里或绝对路径，工作文件也写进 dir。
+ * 识别 + 烧录（若 options.cues 已提供精准时间轴，则跳过 ASR 直接零错字烧录）。
+ * input/output 都在 dir 里或绝对路径，工作文件也写进 dir。
  * 返回识别出的分段数（0 表示没识别到人声）。
  */
 export async function burnSubtitles(dir: string, input: string, output: string, options: BurnOptions = {}): Promise<number> {
     const maxChars = options.maxChars ?? 14;
     const styleKey = SUBTITLE_STYLES[options.style || ""] ? (options.style as string) : "outline";
     const style = SUBTITLE_STYLES[styleKey];
+    const offset = Number.isFinite(Number(options.timeOffset)) ? Math.max(0, Number(options.timeOffset)) : 0;
 
-    const wav = path.join(dir, `sub-audio-${Date.now()}.wav`);
-    await runFfmpeg(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
-
-    const srt = await transcribe(wav, maxChars);
-    if (!srt.trim()) return 0;
-    const cues = parseSrt(srt);
+    let cues: Cue[] = [];
+    if (Array.isArray(options.cues) && options.cues.length > 0) {
+        cues = options.cues
+            .filter((item) => item && typeof item.text === "string" && item.text.trim() && Number.isFinite(item.start) && Number.isFinite(item.end) && item.end > item.start)
+            .map((item) => ({
+                start: item.start + offset,
+                end: item.end + offset,
+                text: item.text.trim(),
+            }));
+    } else {
+        const wav = path.join(dir, `sub-audio-${Date.now()}.wav`);
+        await runFfmpeg(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
+        const srt = await transcribe(wav, maxChars);
+        if (!srt.trim()) return 0;
+        cues = parseSrt(srt);
+    }
     if (!cues.length) return 0;
 
     const fontPath = (style.font === "bold" ? FONT_BOLD : FONT_REGULAR).find((item) => existsSync(item)) || FONT_BOLD.find((item) => existsSync(item));

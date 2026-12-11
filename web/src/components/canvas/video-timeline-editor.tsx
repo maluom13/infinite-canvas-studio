@@ -38,6 +38,14 @@ export type TimelineExportOptions = {
     /** 导出时一并烧字幕，省掉第二遍编码 */
     burnSubtitles: boolean;
     subtitleStyle: string;
+    /** 若由 AI 配音等提供了精准时间轴，则跳过 ASR 零错字直烧 */
+    subtitleCues?: Array<{ start: number; end: number; text: string }>;
+    /** 电影片头黑幕渐显片名（留空不加） */
+    introTitle?: string;
+    /** 片尾 1 秒黑场渐隐（视频与音频同步淡出） */
+    outroFade?: boolean;
+    /** 2.39:1 电影宽银幕上下黑边 */
+    letterbox?: boolean;
 };
 
 /** 背景音乐：可以来自画布上的音频节点，也可以临时选一个本地文件 */
