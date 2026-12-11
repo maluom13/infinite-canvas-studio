@@ -76,7 +76,7 @@ export function detectFilmGenre(premise: string, choice: FilmGenreChoice = "auto
     const text = String(premise || "");
     if (/反转|打脸|退婚|总裁|豪门|赘婿|摊牌|身份曝光|签字|离婚|遗产|竞标/.test(text)) return "twist";
     if (/太空|飞船|空间站|宇航|火星|月球|星际|机甲|赛博|黑客|AI|全息|未来|舱门/.test(text)) return "scifi";
-    if (/古风|宫廷|权谋|皇帝|王爷|大臣|朝堂|密旨|竹亭|长袍|锦衣卫|书房|棋局|长安|江南/.test(text)) return "ancient";
+    if (/古风|宫廷|权谋|皇帝|王爷|大臣|朝堂|密旨|竹亭|长袍|锦衣卫|书房|棋局|长安|江南|宋朝|唐朝|明朝|清朝|汉朝|汴京|古代|市集|戏台|看戏/.test(text)) return "ancient";
     if (/打斗|对决|武侠|刺客|格斗|战斗|追杀|决战|刀|剑|枪战|搏击|功夫|复仇/.test(text)) return "action";
     if (/侦探|线人|接头|悬疑|密室|秘密|潜伏|调查|警匪|谍战|阴谋|追踪|失踪|证物|暗巷/.test(text)) return "suspense";
     return "drama";
@@ -168,11 +168,15 @@ export function buildDirectorPlanPrompt(
     genreChoice: FilmGenreChoice = "auto",
     shotSeconds = 10,
     visualStyle: FilmVisualStyle = "realistic",
+    characters?: Array<{ name: string; desc?: string }>,
 ): string {
     const topic = premise.trim() || "雨夜霓虹老街的秘密接头";
     const genre = detectFilmGenre(topic, genreChoice);
     const genreLabel = FILM_GENRE_OPTIONS.find((item) => item.value === genre)?.label || genre;
     const styleMeta = visualStyleMeta(visualStyle);
+    const charLine = characters?.length
+        ? `出场角色设定（必须严格沿用这些角色名与外貌服装，不要擅自改名或替换角色）：\n${characters.map((c, i) => `- ${c.name || `角色${i + 1}`}${c.desc?.trim() ? `：${c.desc.trim()}` : ""}`).join("\n")}`
+        : "";
     const isShort = shotSeconds <= 6;
     const beatSpec = shotSeconds <= 5
         ? "0-2秒：...\\n2-5秒：..."
@@ -187,6 +191,7 @@ export function buildDirectorPlanPrompt(
     return [
         `你是一位院线电影导演兼摄影指导。请根据以下主题或剧本（题材：${genreLabel}；视觉画风：${styleMeta.badge}）创作共 ${segments} 段连续电影镜头（每段 ${shotSeconds} 秒）。`,
         `主题/剧本：\n${topic.slice(0, 2500)}`,
+        ...(charLine ? [charLine] : []),
         "只输出合法 JSON，不要输出任何解释，格式如下：",
         `{"title":"片名","style":"≤35字摄影美学（贴合${styleMeta.badge}，含色温/光比/焦段/实景光源）","hero":"主角具体年龄、性别、发型、服装面料与主色","rival":"第二角色具体年龄、性别、发型、服装面料与对比色","narration":"2~4句克制电影旁白或对白，每行「旁白（低沉）：...」或「主角（压低声音）：...」","shots":[{"title":"镜1·简名","prompt":"【站位声明】...\\n【时间轴分镜】\\n${beatSpec}\\n【声音设计】..."}]}`,
         "硬性电影导演铁律：",
@@ -549,18 +554,100 @@ function adaptShotToDuration(prompt: string, shotSeconds: number): string {
     return out.join("\n");
 }
 
-/** 分镜提示词列表（字符串数组版）。 */
-export function buildSegmentPrompts(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto", shotSeconds = 10): string[] {
-    return buildSegmentShots(premise, segments, genreChoice, shotSeconds).map((shot) => shot.prompt);
+const PRESET_SIGNATURE = /霓虹老街|秘密接头|紫禁城|棋局|密旨|空间站|跃迁钥匙|退婚|打脸|竹林.*剑客|咖啡馆.*重逢/;
+
+function splitStoryBeats(premise: string, count: number): string[] {
+    const clean = premise.replace(/\s+/g, " ").trim();
+    // 尝试按标点、连接词（「顺便」「然后」「接着」「随后」「最后」）把一句主题拆成有推进感的剧情节拍
+    const rawParts = clean
+        .split(/[，,。；;！？\n]+|(?=顺便|然后|接着|随后|最后|突然|结果)/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+    if (rawParts.length >= count) {
+        return Array.from({ length: count }, (_, i) => {
+            if (i === count - 1) return rawParts.slice(i).join("，");
+            return rawParts[i];
+        });
+    }
+    if (rawParts.length === 0) return Array.from({ length: count }, () => clean);
+    return Array.from({ length: count }, (_, i) => rawParts[Math.min(i, rawParts.length - 1)]);
 }
 
-/** 返回带镜名的电影分镜列表，支持任意段数与 5s / 10s 节拍适配。 */
-export function buildSegmentShots(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto", shotSeconds = 10): DirectorShot[] {
+function buildCustomStoryShots(
+    scene: string,
+    count: number,
+    shotSeconds: number,
+    characterNames?: string[],
+): DirectorShot[] {
+    const names = (characterNames || []).map((n) => n.trim()).filter(Boolean);
+    const lead = names[0] || "主角";
+    const second = names[1] || (scene.includes("女儿") ? "女儿" : scene.includes("儿子") ? "儿子" : "同伴");
+    const extraRoles = names.slice(2);
+    const beats = splitStoryBeats(scene, count);
+
+    const stagePlans = [
+        {
+            suffix: "入场建立",
+            cam1: "[远景→中景·35mm自然光跟拍]",
+            cam2: "[切侧45°中近景·50mm稳定推进]",
+            cam3: "[缓摇带出环境纵深·35mm]",
+        },
+        {
+            suffix: "互动推进",
+            cam1: "[过肩中近景·50mm平缓侧移]",
+            cam2: "[切侧45°近景反打·85mm浅景深]",
+            cam3: "[手部与神态特写·85mm]",
+        },
+        {
+            suffix: "高光定格",
+            cam1: "[中景微俯·35mm跟拍转身]",
+            cam2: "[切侧45°特写·85mm浅景深]",
+            cam3: "[远景缓缓后拉·35mm稳帧定格]",
+        },
+    ];
+
+    return Array.from({ length: count }, (_, index) => {
+        const beat = beats[index] || scene;
+        const plan = index === 0 ? stagePlans[0] : index === count - 1 ? stagePlans[2] : stagePlans[1];
+        const extraDecl = extraRoles.length ? `、${extraRoles.join("与")}（画面后景自然配合）` : "";
+        const rawPrompt = [
+            `【站位声明】：${lead}（画面左侧·朝右前自然移动或站立）、${second}（画面右侧·侧身朝向${lead}呼应）${extraDecl}；轴线锁定左${lead}右${second}，禁越轴。`,
+            "【时间轴分镜】：",
+            `0-3秒：${plan.cam1} 紧扣「${scene}」当前阶段「${beat}」，环境细节真实饱满、自然实景光影落面，${lead}与${second}自然入画展开动作。`,
+            `3-6秒：${plan.cam2} ${lead}微侧头看向${second}并做出贴合「${beat}」的具体肢体与神态细节，${second}眼神亮起自然呼应互动，情绪通过微动作外化。`,
+            `6-10秒：${plan.cam3} 镜头顺势带出周围市井/场景氛围与动作结果，末0.5秒稳帧定格承接下一镜。`,
+            `【声音设计】：贴合「${beat}」的真实实景环境音、脚步与器物触碰声、自然克制的现场人声氛围。`,
+        ].join("\n");
+        return {
+            title: `镜${index + 1}·${beat.slice(0, 8) || plan.suffix}`,
+            prompt: adaptShotToDuration(rawPrompt, shotSeconds),
+        };
+    });
+}
+
+/** 分镜提示词列表（字符串数组版）。 */
+export function buildSegmentPrompts(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto", shotSeconds = 10, characterNames?: string[]): string[] {
+    return buildSegmentShots(premise, segments, genreChoice, shotSeconds, characterNames).map((shot) => shot.prompt);
+}
+
+/** 返回带镜名的电影分镜列表，支持任意段数、5s/6s/8s/10s 节拍适配与自定义主题动态分镜。 */
+export function buildSegmentShots(
+    premise: string,
+    segments = 6,
+    genreChoice: FilmGenreChoice = "auto",
+    shotSeconds = 10,
+    characterNames?: string[],
+): DirectorShot[] {
     const scene = premise.trim() || "雨夜霓虹老街的秘密接头";
     const genre = detectFilmGenre(scene, genreChoice);
-    const pool = GENRE_POOL[genre];
     const count = Math.max(1, Math.round(segments || 1));
 
+    // 若用户写的是自定义主题（非内置 6 个预设示例），按用户真实剧情与角色名动态生成分镜，严禁硬套咖啡馆/深宫下棋
+    if (!PRESET_SIGNATURE.test(scene)) {
+        return buildCustomStoryShots(scene, count, shotSeconds, characterNames);
+    }
+
+    const pool = GENRE_POOL[genre];
     const picked: DirectorShot[] = [];
     for (let index = 0; index < count; index += 1) {
         const template = pool[index % pool.length];

@@ -17,6 +17,56 @@ const STORY_CACHE_MS = 10 * 60 * 1000;
 export function videoStoryBridge(): Plugin {
     return { name: "local-video-story", configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
+            if (req.url === "/local-director-plan") {
+                const host = req.headers.host || "";
+                if (req.method !== "POST" || !/^(127\.0\.0\.1|localhost):\d+$/.test(host) || req.headers.origin !== `http://${host}` || req.headers["x-canvas-local"] !== "1" || req.headers["sec-fetch-site"] === "cross-site") {
+                    res.writeHead(403);
+                    res.end();
+                    return;
+                }
+                let dir = "";
+                let child: ReturnType<typeof spawn> | undefined;
+                let timedOut = false;
+                const cancel = () => { if (!res.writableEnded && child?.pid) spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }); };
+                res.on("close", cancel);
+                const timer = setTimeout(() => { timedOut = true; cancel(); }, 90_000);
+                try {
+                    const chunks: Buffer[] = [];
+                    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+                    const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { prompt?: string };
+                    const prompt = String(input.prompt || "").trim();
+                    if (!prompt) throw new Error("缺少分镜提示词");
+                    dir = await mkdtemp(tempPath("director-"));
+                    const output = path.join(dir, "plan.txt");
+                    const executable = process.env.CANVAS_CODEX_EXECUTABLE || "C:/Program Files/nodejs/node.exe";
+                    const cli = process.env.CANVAS_CODEX_EXECUTABLE ? [] : [projectPath("canvas-agent", "node_modules", "@openai", "codex", "bin", "codex.js")];
+                    const args = [...cli, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'model_reasoning_effort="low"', "--output-last-message", output, "-"];
+                    child = spawn(executable, args, { windowsHide: true, cwd: dir, env: { ...process.env, CODEX_HOME, TEMP: dir, TMP: dir }, stdio: ["pipe", "ignore", "pipe"] });
+                    let stderr = "";
+                    child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
+                    child.stdin?.end(`${prompt}\n\n注意：不要运行任何命令或读写文件，直接输出 JSON。`);
+                    await new Promise<void>((resolve, reject) => {
+                        child!.once("error", reject);
+                        child!.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(timedOut ? "导演规划超时（90 秒）" : stderr.trim() || "Codex 导演规划失败"))));
+                    });
+                    if (timedOut) throw new Error("导演规划超时（90 秒）");
+                    const text = (await readFile(output, "utf8")).trim();
+                    if (!res.destroyed) {
+                        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                        res.end(JSON.stringify({ text }));
+                    }
+                } catch (error) {
+                    if (!res.destroyed) {
+                        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+                        res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+                    }
+                } finally {
+                    clearTimeout(timer);
+                    res.off("close", cancel);
+                    if (dir) void rm(dir, { recursive: true, force: true }).catch(() => undefined);
+                }
+                return;
+            }
             if (req.url !== "/local-video-story") return next();
             const host = req.headers.host || "";
             // 端口不写死：客户可能把画布跑在 3010 以外的端口

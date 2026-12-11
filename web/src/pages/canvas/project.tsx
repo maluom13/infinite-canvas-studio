@@ -2324,42 +2324,52 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("先输入一句电影主题，或点上方灵感标签一键填入");
             return;
         }
+        const charNames = autoCharacters.map((c) => c.name.trim()).filter(Boolean);
+        const promptText = buildDirectorPlanPrompt(premise, autoSegments, autoGenre, autoShotSeconds, autoVisualStyle, autoCharacters);
         const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
-        if (!isAiConfigReady(textConfig, textConfig.model)) {
-            setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds));
-            setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
-            setAutoDraftOpen(true);
-            message.info("未配置文本模型，已按内置电影模板生成分镜，可直接微调");
-            return;
-        }
         setAutoPlanning(true);
         try {
             let raw = "";
-            await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre, autoShotSeconds, autoVisualStyle) }], (delta) => {
-                raw += delta;
-            });
+            let sourceLabel = "AI 导演";
+            if (isAiConfigReady(textConfig, textConfig.model)) {
+                await requestImageQuestion(textConfig, [{ role: "user", content: promptText }], (delta) => {
+                    raw += delta;
+                });
+            } else {
+                // 未单独配文本 API Key 时，自动复用本机已连接的 Codex 智能体写专属分镜
+                sourceLabel = "Codex 导演";
+                const res = await fetch("/local-director-plan", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
+                    body: JSON.stringify({ prompt: promptText }),
+                });
+                if (res.ok) {
+                    const data = (await res.json()) as { text?: string };
+                    raw = String(data.text || "");
+                }
+            }
             const plan = parseDirectorPlan(raw, autoSegments);
             if (plan && plan.shots.length === autoSegments) {
                 setAutoDirectorPlan(plan);
                 setAutoDraftShots(plan.shots);
                 setAutoDraftNarration(plan.narration || buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
                 setAutoDraftOpen(true);
-                message.success(`AI 导演已规划 ${plan.shots.length} 段（每段 ${autoShotSeconds}s）专属分镜，可微调后开始生成`);
+                message.success(`${sourceLabel}已按主题规划 ${plan.shots.length} 段（每段 ${autoShotSeconds}s）专属分镜，可微调后开始生成`);
             } else {
-                setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds));
+                setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds, charNames));
                 setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
                 setAutoDraftOpen(true);
-                message.info("导演返回格式不完整，已回退到内置电影分镜模板");
+                message.info("已按当前主题与角色拆解生成专属分镜，可直接微调");
             }
         } catch {
-            setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds));
+            setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds, charNames));
             setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
             setAutoDraftOpen(true);
-            message.info("文本模型调用失败，已切换内置电影分镜模板");
+            message.info("已按当前主题与角色拆解生成专属分镜，可直接微调");
         } finally {
             setAutoPlanning(false);
         }
-    }, [autoPremise, autoSegments, autoShotSeconds, autoGenre, effectiveConfig, message]);
+    }, [autoPremise, autoSegments, autoShotSeconds, autoGenre, autoVisualStyle, autoCharacters, effectiveConfig, message]);
 
     const finalizeSmartFilm = useCallback(
         async (
@@ -2644,17 +2654,28 @@ const loadedProjectIdRef = useRef<string | null>(null);
         try {
             let directorPlan: DirectorPlan | null = autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
             if (!directorPlan) {
+                const promptText = buildDirectorPlanPrompt(premise, segmentCount, autoGenre, effectiveShotSeconds, autoVisualStyle, activeChars);
                 const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
-                if (isAiConfigReady(textConfig, textConfig.model)) {
-                    try {
-                        let raw = "";
-                        await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, segmentCount, autoGenre, autoShotSeconds, autoVisualStyle) }], (delta) => {
+                try {
+                    let raw = "";
+                    if (isAiConfigReady(textConfig, textConfig.model)) {
+                        await requestImageQuestion(textConfig, [{ role: "user", content: promptText }], (delta) => {
                             raw += delta;
                         });
-                        directorPlan = parseDirectorPlan(raw, segmentCount);
-                    } catch (error) {
-                        console.warn("智能成片：导演分镜规划降级到内置模板", error);
+                    } else {
+                        const res = await fetch("/local-director-plan", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
+                            body: JSON.stringify({ prompt: promptText }),
+                        });
+                        if (res.ok) {
+                            const data = (await res.json()) as { text?: string };
+                            raw = String(data.text || "");
+                        }
                     }
+                    directorPlan = parseDirectorPlan(raw, segmentCount);
+                } catch (error) {
+                    console.warn("智能成片：导演分镜规划降级到主题动态分镜", error);
                 }
             }
 
@@ -2799,7 +2820,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ? autoDraftShots.map((shot, index) => ({ title: shot.title || `镜${index + 1}`, prompt: shot.prompt.trim() }))
                 : directorPlan
                   ? directorPlan.shots
-                  : buildSegmentShots(premise, segmentCount, autoGenre, autoShotSeconds);
+                  : buildSegmentShots(premise, segmentCount, autoGenre, effectiveShotSeconds, activeChars.map((c) => c.name));
             const shots = rawShots.map((shot) => ({ ...shot, prompt: stripNativeDialogue(shot.prompt) }));
             const genre = detectFilmGenre(premise, autoGenre);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
@@ -7841,7 +7862,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     className="!px-1"
                                     onClick={() => {
                                         if (!autoDraftOpen) {
-                                            setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, autoShotSeconds));
+                                            setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, autoShotSeconds, autoCharacters.map((c) => c.name)));
                                             setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
                                         }
                                         setAutoDraftOpen((value) => !value);
@@ -7891,7 +7912,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     size="small"
                                     type="text"
                                     onClick={() => {
-                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, autoShotSeconds));
+                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, autoShotSeconds, autoCharacters.map((c) => c.name)));
                                         setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
                                     }}
                                 >

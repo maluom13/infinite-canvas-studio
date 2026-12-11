@@ -218,3 +218,18 @@ test("智能成片：画风锁、角色外貌定制与主场景参考图锁定",
     assert.match(assembled, /国漫3D电影/);
     assert.ok(assembled.includes("@[node:scene-1]"));
 });
+
+test("智能成片：自定义剧情（如宋朝父女买菜看戏）严禁硬套咖啡馆/深宫下棋，按真实剧情与角色名拆镜", () => {
+    assert.equal(detectFilmGenre("宋朝时期男主和女儿出去买菜顺便看戏"), "ancient");
+    const shots = buildSegmentShots("宋朝时期男主和女儿出去买菜顺便看戏", 2, "auto", 6, ["男主", "女儿"]);
+    assert.equal(shots.length, 2);
+    assert.match(shots[0].prompt, /男主/);
+    assert.match(shots[0].prompt, /女儿/);
+    assert.match(shots[0].prompt, /买菜/);
+    assert.match(shots[1].prompt, /看戏/);
+    assert.match(shots[0].prompt, /0-3秒：/);
+    assert.match(shots[0].prompt, /3-6秒：/);
+    assert.ok(!shots[0].prompt.includes("6-10秒："));
+    assert.ok(!shots[0].prompt.includes("咖啡"));
+    assert.ok(!shots[0].prompt.includes("棋子"));
+});
