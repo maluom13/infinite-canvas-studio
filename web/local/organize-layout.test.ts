@@ -232,3 +232,47 @@ test("两条横向很长的复刻流程上下对齐", () => {
     expect(result[0].position.x).toBe(result[2].position.x);
     expect(result[2].position.y).toBeGreaterThan(result[0].position.y + result[0].height);
 });
+
+test("智能成片多角色共享参考图 + 尾帧 + 多条候选视频自动整理后列对齐且零重叠", () => {
+    const nodes = [
+        node("char1", CanvasNodeType.Image, 0, 0, 260, 200),
+        node("char2", CanvasNodeType.Image, 0, 260, 260, 200),
+        node("cfg1", CanvasNodeType.Config, 500, 0, 340, 180),
+        node("cfg2", CanvasNodeType.Config, 500, 320, 340, 180),
+        node("cfg3", CanvasNodeType.Config, 500, 640, 340, 180),
+        node("tail1", CanvasNodeType.Image, 280, 360, 160, 100),
+        node("v1a", CanvasNodeType.Video, 950, 0, 320, 200),
+        node("v1b", CanvasNodeType.Video, 1300, 0, 320, 200),
+        node("v2a", CanvasNodeType.Video, 950, 320, 320, 200),
+        node("v3a", CanvasNodeType.Video, 950, 640, 320, 200),
+    ];
+    const links = [
+        link("char1", "cfg1"), link("char2", "cfg1"),
+        link("char1", "cfg2"), link("char2", "cfg2"), link("tail1", "cfg2"),
+        link("char1", "cfg3"), link("char2", "cfg3"),
+        link("cfg1", "v1a"), link("cfg1", "v1b"),
+        link("cfg2", "v2a"),
+        link("cfg3", "v3a"),
+    ];
+    const result = organizeLayout(nodes, links, new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!;
+    // 两位主角三视图纵向排在最左列
+    expect(Math.round(at("char1").position.x)).toBe(Math.round(at("char2").position.x));
+    expect(at("char2").position.y).toBeGreaterThan(at("char1").position.y + at("char1").height);
+    // 三个分镜配置严格左对齐、从上到下
+    expect(Math.round(at("cfg1").position.x)).toBe(Math.round(at("cfg2").position.x));
+    expect(Math.round(at("cfg2").position.x)).toBe(Math.round(at("cfg3").position.x));
+    expect(at("cfg1").position.y).toBeLessThan(at("cfg2").position.y);
+    expect(at("cfg2").position.y).toBeLessThan(at("cfg3").position.y);
+    // 同一段的 2 条候选视频横向并排在同一行
+    expect(Math.round(at("v1a").position.y)).toBe(Math.round(at("v1b").position.y));
+    expect(at("v1b").position.x).toBeGreaterThan(at("v1a").position.x + at("v1a").width);
+    // 全局任意两节点零重叠
+    for (let i = 0; i < result.length; i += 1) {
+        for (let j = i + 1; j < result.length; j += 1) {
+            const a = result[i], b = result[j];
+            const overlap = a.position.x < b.position.x + b.width && a.position.x + a.width > b.position.x && a.position.y < b.position.y + b.height && a.position.y + a.height > b.position.y;
+            expect(overlap).toBe(false);
+        }
+    }
+});

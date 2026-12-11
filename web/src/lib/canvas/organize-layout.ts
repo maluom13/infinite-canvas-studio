@@ -49,6 +49,116 @@ export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConne
 }
 
 /**
+ * 多参考图共享扇出布局（如智能成片：2~6 位主角/场景图共同连到多个分镜配置，每个配置出 1~4 条候选视频）：
+ * - 最左列：共享参考图（出度 >= 2 的根图片/音频节点）纵向整齐排列并相对右侧居中；
+ * - 中间列：若有单段专属参考图（如「第 N 段·尾帧」），统一留出左侧插槽，确保所有配置列严格左对齐；
+ * - 右侧列：每段一行，同一配置节点下的多条候选视频/图片横向并排展开，不再把一段炸成 4 行或把各段错位。
+ */
+function sharedFanoutLayout(
+    members: CanvasNodeData[],
+    byId: Map<string, CanvasNodeData>,
+    parents: Map<string, string[]>,
+    children: Map<string, string[]>,
+    rank: Map<string, number>,
+): Map<string, { x: number; y: number }> | null {
+    const memberIds = new Set(members.map((node) => node.id));
+    const inside = (ids: string[] | undefined) => (ids || []).filter((id) => memberIds.has(id));
+    const roots = members
+        .filter((node) => inside(parents.get(node.id)).length === 0)
+        .sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
+    const sharedRoots = roots.filter(
+        (node) =>
+            (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) &&
+            inside(children.get(node.id)).length >= 2,
+    );
+    if (sharedRoots.length < 2) return null;
+
+    const sharedIds = new Set(sharedRoots.map((n) => n.id));
+    const configs = members
+        .filter((node) => node.type === CanvasNodeType.Config && inside(parents.get(node.id)).some((p) => sharedIds.has(p)))
+        .sort((a, b) => a.position.y - b.position.y || (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
+    if (configs.length < 2) return null;
+
+    const placed = new Set<string>(sharedIds);
+    const cfgSet = new Set(configs.map((c) => c.id));
+    const refColWidth = Math.max(...sharedRoots.map((n) => n.width));
+
+    // 找出挂在某个具体配置上的专属前置素材（如尾帧图）
+    const extraRefsByCfg = new Map<string, CanvasNodeData[]>();
+    let maxExtraRefWidth = 0;
+    for (const cfg of configs) {
+        const extras = inside(parents.get(cfg.id))
+            .filter((pid) => !sharedIds.has(pid) && !cfgSet.has(pid) && !placed.has(pid))
+            .map((pid) => byId.get(pid)!)
+            .filter(Boolean);
+        if (extras.length) {
+            extraRefsByCfg.set(cfg.id, extras);
+            const rowW = extras.reduce((sum, n, idx) => sum + n.width + (idx > 0 ? COLUMN_GAP : 0), 0);
+            maxExtraRefWidth = Math.max(maxExtraRefWidth, rowW);
+            for (const n of extras) placed.add(n.id);
+        }
+    }
+
+    const cfgX = refColWidth + COLUMN_GAP + (maxExtraRefWidth > 0 ? maxExtraRefWidth + COLUMN_GAP : 0);
+    const maxCfgWidth = Math.max(...configs.map((c) => c.width));
+    const outX = cfgX + maxCfgWidth + COLUMN_GAP;
+
+    const positions = new Map<string, { x: number; y: number }>();
+    let y = 0;
+    for (const cfg of configs) {
+        placed.add(cfg.id);
+        const extras = extraRefsByCfg.get(cfg.id) || [];
+        const outputs = inside(children.get(cfg.id))
+            .filter((cid) => !placed.has(cid) && !cfgSet.has(cid))
+            .map((cid) => byId.get(cid)!)
+            .filter(Boolean)
+            .sort((a, b) => a.position.x - b.position.x || (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
+        for (const out of outputs) placed.add(out.id);
+
+        const rowHeight = Math.max(
+            cfg.height,
+            ...extras.map((n) => n.height),
+            ...outputs.map((n) => n.height),
+        );
+
+        let ex = refColWidth + COLUMN_GAP;
+        for (const extra of extras) {
+            positions.set(extra.id, { x: ex, y: y + (rowHeight - extra.height) / 2 });
+            ex += extra.width + COLUMN_GAP;
+        }
+        positions.set(cfg.id, { x: cfgX, y: y + (rowHeight - cfg.height) / 2 });
+        let ox = outX;
+        for (const out of outputs) {
+            positions.set(out.id, { x: ox, y: y + (rowHeight - out.height) / 2 });
+            ox += out.width + COLUMN_GAP;
+        }
+        y += rowHeight + ROW_GAP;
+    }
+
+    // 其余未归类的连通成员（如最终成片/独立配乐）追加在底部一行，确保零重叠
+    const leftovers = members.filter((node) => !placed.has(node.id));
+    if (leftovers.length) {
+        let lx = cfgX;
+        const lh = Math.max(...leftovers.map((n) => n.height));
+        for (const node of leftovers) {
+            positions.set(node.id, { x: lx, y: y + (lh - node.height) / 2 });
+            lx += node.width + COLUMN_GAP;
+        }
+        y += lh + ROW_GAP;
+    }
+
+    const totalRightHeight = Math.max(0, y - ROW_GAP);
+    const totalLeftHeight = sharedRoots.reduce((sum, n, idx) => sum + n.height + (idx > 0 ? ROW_GAP : 0), 0);
+    let ry = Math.max(0, (totalRightHeight - totalLeftHeight) / 2);
+    for (const root of sharedRoots) {
+        positions.set(root.id, { x: 0, y: ry });
+        ry += root.height + ROW_GAP;
+    }
+
+    return positions;
+}
+
+/**
  * 按连线排成"一行一条链"，分叉换行：
  * - 一条链从左往右排在同一行；
  * - 一个节点有多个下游（分叉，比如一条源视频喂两条链）时，第一个下游接着本行，其余各起一行，
@@ -289,6 +399,19 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
     }
     const rank = new Map(chosen.map((node, index) => [node.id, index]));
     for (const members of chains) {
+        const sharedCells = sharedFanoutLayout(members, byId, parents, children, rank);
+        if (sharedCells) {
+            nextPanel();
+            for (const [id, point] of sharedCells) {
+                panel.push(id);
+                positions.set(id, { x: panelX + point.x, y: point.y });
+                const node = byId.get(id)!;
+                panelWidth = Math.max(panelWidth, point.x + node.width);
+            }
+            rowCount = MAX_ROWS;
+            nextPanel();
+            continue;
+        }
         const cells = chainLayout(members, byId, parents, children, rank);
         const rows = new Map<number, { id: string; x: number }[]>();
         for (const [id, cell] of cells) {
