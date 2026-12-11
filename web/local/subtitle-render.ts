@@ -89,7 +89,7 @@ async function probeSize(video: string) {
     }
 }
 
-export type BurnOptions = { maxChars?: number; style?: string; cues?: Cue[]; timeOffset?: number };
+export type BurnOptions = { maxChars?: number; style?: string; cues?: Cue[]; timeOffset?: number; audioSource?: string };
 
 /** 生成电影感黑幕渐显片头片名卡（带静音立体声音轨，方便与正片无缝拼接）。 */
 export async function renderIntroTitleCard(dir: string, rawTitle: string, width: number, height: number, durationSec = 1.8): Promise<string> {
@@ -115,7 +115,7 @@ export async function renderIntroTitleCard(dir: string, rawTitle: string, width:
             "-f",
             "lavfi",
             "-i",
-            `color=c=black:s=${width}x${height}:d=${durationSec.toFixed(2)}:r=24`,
+            `color=c=black:s=${width}x${height}:d=${durationSec.toFixed(2)}:r=30`,
             "-f",
             "lavfi",
             "-i",
@@ -124,18 +124,20 @@ export async function renderIntroTitleCard(dir: string, rawTitle: string, width:
             durationSec.toFixed(2),
             "-vf",
             vf,
+            "-video_track_timescale",
+            "30000",
             "-c:v",
             "libx264",
             "-preset",
             "veryfast",
             "-crf",
-            "20",
+            "19",
             "-pix_fmt",
             "yuv420p",
             "-c:a",
             "aac",
             "-b:a",
-            "128k",
+            "160k",
             "-ar",
             "48000",
             "-ac",
@@ -154,10 +156,18 @@ export async function renderIntroTitleCard(dir: string, rawTitle: string, width:
  * 返回识别出的分段数（0 表示没识别到人声）。
  */
 export async function burnSubtitles(dir: string, input: string, output: string, options: BurnOptions = {}): Promise<number> {
-    const maxChars = options.maxChars ?? 14;
+    const { width, height } = await probeSize(input);
+    const isLandscape = width > height;
+    const maxChars = options.maxChars ?? (isLandscape ? 18 : 13);
     const styleKey = SUBTITLE_STYLES[options.style || ""] ? (options.style as string) : "outline";
     const style = SUBTITLE_STYLES[styleKey];
     const offset = Number.isFinite(Number(options.timeOffset)) ? Math.max(0, Number(options.timeOffset)) : 0;
+
+    const cleanAsrLine = (text: string) =>
+        text
+            .replace(/(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, "")
+            .replace(/\s{2,}/g, " ")
+            .trim();
 
     let cues: Cue[] = [];
     if (Array.isArray(options.cues) && options.cues.length > 0) {
@@ -166,14 +176,19 @@ export async function burnSubtitles(dir: string, input: string, output: string, 
             .map((item) => ({
                 start: item.start + offset,
                 end: item.end + offset,
-                text: item.text.trim(),
-            }));
+                text: cleanAsrLine(item.text),
+            }))
+            .filter((item) => item.text.length > 0);
     } else {
+        // 优先对混入 BGM 之前的纯净人声轨（options.audioSource）做语音识别，避免背景音乐造成乱码
+        const asrInput = options.audioSource && existsSync(options.audioSource) ? options.audioSource : input;
         const wav = path.join(dir, `sub-audio-${Date.now()}.wav`);
-        await runFfmpeg(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
+        await runFfmpeg(SUBTITLE_FFMPEG, ["-y", "-loglevel", "error", "-i", asrInput, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
         const srt = await transcribe(wav, maxChars);
         if (!srt.trim()) return 0;
-        cues = parseSrt(srt);
+        cues = parseSrt(srt)
+            .map((item) => ({ ...item, text: cleanAsrLine(item.text) }))
+            .filter((item) => item.text.length > 0 && !/^[嗯啊呃哦唉呀]$/.test(item.text));
     }
     if (!cues.length) return 0;
 
@@ -182,14 +197,14 @@ export async function burnSubtitles(dir: string, input: string, output: string, 
     await mkdir(path.join(dir, "fonts"), { recursive: true });
     await copyFile(fontPath, path.join(dir, "fonts", "cjk.ttc"));
 
-    const { width, height } = await probeSize(input);
     const segments: Cue[] = cues.flatMap((cue) => splitCue(cue, maxChars));
     const wrapped = segments.map((cue) => wrapText(cue.text, maxChars));
     const longest = Math.max(...wrapped.map((lines) => Math.max(...lines.map((line) => line.length))), 1);
-    const fontSize = Math.max(20, Math.min(84, Math.round(Math.min(height * style.size, (width * 0.84) / (longest * 1.12)))));
-    const border = style.box ? 0 : Math.max(1, Math.round(fontSize * style.border));
-    const margin = Math.round(height * style.margin);
-    const lineHeight = Math.round(fontSize * 1.28);
+    const sizeScale = isLandscape ? style.size * 1.42 : style.size;
+    const fontSize = Math.max(18, Math.min(84, Math.round(Math.min(height * sizeScale, (width * 0.86) / (longest * 1.08)))));
+    const border = style.box ? 0 : Math.max(2, Math.round(fontSize * style.border));
+    const margin = Math.round(height * (isLandscape ? Math.max(style.margin, 0.075) : style.margin));
+    const lineHeight = Math.round(fontSize * 1.32);
 
     const filters: string[] = [];
     for (let index = 0; index < segments.length; index += 1) {
@@ -197,16 +212,17 @@ export async function burnSubtitles(dir: string, input: string, output: string, 
         const from = segments[index].start.toFixed(3);
         const to = segments[index].end.toFixed(3);
         if (style.box) {
-            const barHeight = lines.length * lineHeight + Math.round(fontSize * 0.7);
-            const barY = Math.max(0, height - margin - lines.length * lineHeight - Math.round(fontSize * 0.35));
-            filters.push(`drawbox=x=0:y=${barY}:w=iw:h=${barHeight}:color=black@0.45:t=fill:enable='between(t,${from},${to})'`);
+            const barHeight = lines.length * lineHeight + Math.round(fontSize * 0.65);
+            const barY = Math.max(0, height - margin - lines.length * lineHeight - Math.round(fontSize * 0.32));
+            filters.push(`drawbox=x=0:y=${barY}:w=iw:h=${barHeight}:color=black@0.58:t=fill:enable='between(t,${from},${to})'`);
         }
         for (let line = 0; line < lines.length; line += 1) {
             const name = `cue-${index}-${line}.txt`;
             await writeFile(path.join(dir, name), lines[line], "utf8");
             const y = `h-text_h-${margin + (lines.length - line - 1) * lineHeight}`;
+            const shadow = style.box ? "" : ":shadowx=2:shadowy=2:shadowcolor=black@0.75";
             filters.push(
-                `drawtext=fontfile=fonts/cjk.ttc:textfile=${name}:expansion=none:x=(w-text_w)/2:y=${y}:fontsize=${fontSize}:fontcolor=${style.color}${border ? `:borderw=${border}:bordercolor=black@0.9` : ""}:enable='between(t,${from},${to})'`,
+                `drawtext=fontfile=fonts/cjk.ttc:textfile=${name}:expansion=none:x=(w-text_w)/2:y=${y}:fontsize=${fontSize}:fontcolor=${style.color}${border ? `:borderw=${border}:bordercolor=black@0.92` : ""}${shadow}:enable='between(t,${from},${to})'`,
             );
         }
     }

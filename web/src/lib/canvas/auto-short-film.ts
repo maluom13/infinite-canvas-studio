@@ -49,12 +49,12 @@ export const FILM_PREMISE_PRESETS: Array<{ label: string; genre: FilmGenre; prem
 /** 按题材推荐最合适的院线剪辑转场（动作/反转用干脆硬切，悬疑/古风/科幻/治愈用短淡化）。 */
 export function defaultTransitionForGenre(genre: FilmGenre): { transition: number; transitionStyle: "fade" | "dissolve" } {
     if (genre === "action" || genre === "twist") {
-        return { transition: 0, transitionStyle: "fade" };
+        return { transition: 0.2, transitionStyle: "fade" };
     }
     if (genre === "drama" || genre === "ancient") {
-        return { transition: 0.25, transitionStyle: "dissolve" };
+        return { transition: 0.45, transitionStyle: "dissolve" };
     }
-    return { transition: 0.2, transitionStyle: "fade" };
+    return { transition: 0.35, transitionStyle: "fade" };
 }
 
 export type DirectorShot = { title: string; prompt: string };

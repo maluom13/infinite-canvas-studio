@@ -18,11 +18,12 @@ import type { Plugin } from "vite";
 import { runFfmpeg } from "./ffmpeg-run";
 import { computeDuckGains, detectBeats, encodeWav, mixWithDuck, parseWav } from "./mix-audio";
 import { parseMultipart } from "./multipart-video";
+import { FFMPEG as RESOLVED_FFMPEG, FFPROBE as RESOLVED_FFPROBE } from "./runtime-paths";
 import { burnSubtitles, renderIntroTitleCard } from "./subtitle-render";
 
 const run = promisify(execFile);
-const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
-const FFPROBE = process.env.FFPROBE_PATH || "ffprobe";
+const FFMPEG = process.env.FFMPEG_PATH || RESOLVED_FFMPEG;
+const FFPROBE = process.env.FFPROBE_PATH || RESOLVED_FFPROBE;
 const MAX_INPUTS = 60;
 
 async function readBody(req: import("node:http").IncomingMessage): Promise<Buffer> {
@@ -91,11 +92,20 @@ async function normalize(input: string, output: string, target: { width: number;
     if (duration) cut.push("-t", String(duration));
     const withAudio = await hasAudio(input);
     const vf = target
-        ? `scale=${target.width}:${target.height}:force_original_aspect_ratio=increase,crop=${target.width}:${target.height},setsar=1,fps=24`
-        : "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps=24";
+        ? `scale=${target.width}:${target.height}:force_original_aspect_ratio=increase,crop=${target.width}:${target.height},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS`
+        : "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS";
     const args = ["-y", "-loglevel", "error", ...cut, "-i", input];
     if (!withAudio) args.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000");
-    args.push("-map", "0:v:0", "-map", withAudio ? "0:a:0" : "1:a:0", "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-shortest", output);
+    args.push(
+        "-map", "0:v:0",
+        "-map", withAudio ? "0:a:0" : "1:a:0",
+        "-vf", vf,
+        "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS",
+        "-video_track_timescale", "30000",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+        "-shortest", output,
+    );
     await runFfmpeg(FFMPEG, args, { maxBuffer: 1024 * 1024 * 8 });
 }
 
@@ -202,7 +212,7 @@ export function stitchBridge(): Plugin {
                         const canFade = fadeSeconds > 0 && normalized.length > 1 && durations.every((item) => item > fadeSeconds * 2);
 
                         if (canFade) {
-                            // 转场：xfade 逐段接，音轨 acrossfade；offset 按累计时长减掉已重叠的部分
+                            // 转场：统一 30fps + 30000 时基的 xfade 逐段接，音轨用等功率正弦 acrossfade（丝滑无咔哒声/黑闪）
                             const inputs = normalized.flatMap((file) => ["-i", file]);
                             const parts: string[] = [];
                             let offset = durations[0] - fadeSeconds;
@@ -211,15 +221,24 @@ export function stitchBridge(): Plugin {
                             for (let index = 1; index < normalized.length; index += 1) {
                                 const nextVideo = `v${index}`;
                                 const nextAudio = `a${index}`;
-                                parts.push(`[${videoLabel}][${index}:v]xfade=transition=${transitionStyle}:duration=${fadeSeconds.toFixed(2)}:offset=${offset.toFixed(3)}[${nextVideo}]`);
-                                parts.push(`[${audioLabel}][${index}:a]acrossfade=d=${fadeSeconds.toFixed(2)}:c1=tri:c2=tri[${nextAudio}]`);
+                                parts.push(`[${videoLabel}][${index}:v]xfade=transition=${transitionStyle}:duration=${fadeSeconds.toFixed(3)}:offset=${Math.max(0, offset).toFixed(3)}[${nextVideo}]`);
+                                parts.push(`[${audioLabel}][${index}:a]acrossfade=d=${fadeSeconds.toFixed(3)}:c1=qsin:c2=qsin[${nextAudio}]`);
                                 videoLabel = nextVideo;
                                 audioLabel = nextAudio;
                                 offset += durations[index] - fadeSeconds;
                             }
                             await runFfmpeg(
                                 FFMPEG,
-                                ["-y", "-loglevel", "error", ...inputs, "-filter_complex", parts.join(";"), "-map", `[${videoLabel}]`, "-map", `[${audioLabel}]`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", joined],
+                                ["-y", "-loglevel", "error", ...inputs, "-filter_complex", parts.join(";"), "-map", `[${videoLabel}]`, "-map", `[${audioLabel}]`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", joined],
+                                { maxBuffer: 1024 * 1024 * 16 },
+                            );
+                        } else if (normalized.length > 1) {
+                            // 无转场时也走 concat 滤镜重新封包音频，彻底避免 -c copy 硬切带来的 AAC 爆音与画面顿挫
+                            const inputs = normalized.flatMap((file) => ["-i", file]);
+                            const pairs = normalized.map((_, idx) => `[${idx}:v][${idx}:a]`).join("");
+                            await runFfmpeg(
+                                FFMPEG,
+                                ["-y", "-loglevel", "error", ...inputs, "-filter_complex", `${pairs}concat=n=${normalized.length}:v=1:a=1[vout][aout]`, "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", joined],
                                 { maxBuffer: 1024 * 1024 * 16 },
                             );
                         } else {
@@ -253,6 +272,9 @@ export function stitchBridge(): Plugin {
                             );
                             output = voiced;
                         }
+
+                        // 记下混入 BGM 之前的纯净人声/原声版本：稍后自动烧字幕时只对它做 ASR，避免 BGM 音乐把语音识别带偏成乱码
+                        const preBgmOutput = output;
 
                         // 背景音乐：循环铺满整条 + 双轨音量 + 自动闪避（说话时把音乐压下去）
                         const music = parts.find((part) => part.name === "music" && part.filename && /\.(mp3|wav|m4a|aac|flac|ogg|opus)$/i.test(part.filename));
@@ -344,7 +366,9 @@ export function stitchBridge(): Plugin {
                             }
                         }
 
-                        // 导出时同时烧字幕：省掉"出成片再点一次加字幕"的第二遍编码；若有 AI 配音精准时间轴则零错字直烧
+                        // 导出时同时烧字幕：省掉"出成片再点一次加字幕"的第二遍编码；
+                        // 若有 AI 配音精准时间轴则零错字直烧，否则只对混入 BGM 之前的纯净人声轨做识别；
+                        // 若用户机器未装本地 ASR 模型，优雅跳过字幕并正常交付成片，绝不让整条合成失败。
                         if (field("burnSubtitles") === "1") {
                             let exactCues: Array<{ start: number; end: number; text: string }> | undefined;
                             const rawCues = field("subtitleCues");
@@ -356,17 +380,22 @@ export function stitchBridge(): Plugin {
                                     exactCues = undefined;
                                 }
                             }
-                            const burned = path.join(dir, "burned.mp4");
-                            const lines = await burnSubtitles(dir, output, burned, {
-                                maxChars: 14,
-                                style: field("subtitleStyle") || "outline",
-                                cues: exactCues,
-                                timeOffset: introOffsetSec,
-                            });
-                            if (lines) {
-                                output = burned;
-                                res.setHeader("X-Subtitle-Lines", String(lines));
-                            } else {
+                            try {
+                                const burned = path.join(dir, "burned.mp4");
+                                const lines = await burnSubtitles(dir, output, burned, {
+                                    style: field("subtitleStyle") || "outline",
+                                    cues: exactCues,
+                                    timeOffset: introOffsetSec,
+                                    audioSource: preBgmOutput,
+                                });
+                                if (lines) {
+                                    output = burned;
+                                    res.setHeader("X-Subtitle-Lines", String(lines));
+                                } else {
+                                    res.setHeader("X-Subtitle-Lines", "0");
+                                }
+                            } catch (subErr) {
+                                console.warn("[local-stitch] 烧字幕已跳过（不影响成片交付）:", subErr instanceof Error ? subErr.message : String(subErr));
                                 res.setHeader("X-Subtitle-Lines", "0");
                             }
                         }

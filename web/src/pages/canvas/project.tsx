@@ -708,7 +708,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         autoBgm: boolean;
         autoBgmStyle: string;
         running: boolean;
-    }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "9:16", transition: 0, transitionStyle: "fade", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
+    }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "9:16", transition: 0.35, transitionStyle: "dissolve", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
     /** 加字幕前的比例选择：默认保持原比例 */
     const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean }>({ open: false, node: null, ratio: "keep", style: "outline", running: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
