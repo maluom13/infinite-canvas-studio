@@ -391,7 +391,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
     const [autoVideoModel, setAutoVideoModel] = useState(effectiveConfig.videoModel || "");
     const [autoSegments, setAutoSegments] = useState(6);
-    const [autoShotSeconds, setAutoShotSeconds] = useState<5 | 10>(5);
+    const [autoShotSeconds, setAutoShotSeconds] = useState<5 | 6 | 8 | 10>(6);
     const [autoTakes, setAutoTakes] = useState(3);
     const [autoPickBeforeStitch, setAutoPickBeforeStitch] = useState(true);
     const [autoRatio, setAutoRatio] = useState<"9:16" | "16:9" | "1:1">("16:9");
@@ -444,7 +444,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         genre: FilmGenreChoice;
         ratio: "9:16" | "1:1" | "16:9";
         segments: number;
-        shotSeconds: 5 | 10;
+        shotSeconds: 5 | 6 | 8 | 10;
         takes: number;
         transition: "auto" | "fade" | "dissolve" | "none";
         sceneRefMode: string;
@@ -2537,6 +2537,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const segmentCount = Math.max(1, Math.min(50, Math.round(autoSegments || 6)));
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
+        // Muse 原生仅支持 6s / 10s，若当前选中 Muse 但时长为 5s/8s，自动对齐到 6s/10s
+        const effectiveShotSeconds: 5 | 6 | 8 | 10 =
+            /muse/i.test(videoModel) && (autoShotSeconds === 5 || autoShotSeconds === 8)
+                ? (autoShotSeconds === 5 ? 6 : 10)
+                : autoShotSeconds;
         const activeChars = autoCharacters.length > 0 ? autoCharacters : [{ id: "char-1", name: "主角", desc: "", nodeId: "" }];
         const needImageModel =
             autoSceneRefMode === "auto" ||
@@ -2728,7 +2733,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     visualStyle: autoVisualStyle,
                     segmentIndex: index,
                     totalSegments: shots.length,
-                    shotSeconds: autoShotSeconds,
+                    shotSeconds: effectiveShotSeconds,
                     styleOverride: directorPlan?.style,
                     characterRefs,
                     sceneRefNodeId,
@@ -2740,7 +2745,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         generationMode: "video",
                         videoMode: "reference",
                         size: targetVideoSize,
-                        seconds: String(autoShotSeconds),
+                        seconds: String(effectiveShotSeconds),
                         prompt: fullSeg,
                         composerContent: fullSeg,
                         model: videoModel,
@@ -7104,7 +7109,25 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         </div>
                         <div className="flex items-center gap-2">
                             <span className="w-14 shrink-0 text-xs text-stone-500">视频模型</span>
-                            <ModelPicker className="min-w-0 flex-1" config={effectiveConfig} value={autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model} onChange={setAutoVideoModel} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                            <ModelPicker
+                                className="min-w-0 flex-1"
+                                config={effectiveConfig}
+                                value={autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model}
+                                onChange={(nextModel) => {
+                                    setAutoVideoModel(nextModel);
+                                    if (/muse/i.test(nextModel) && (autoShotSeconds === 5 || autoShotSeconds === 8)) {
+                                        const snapped = autoShotSeconds === 5 ? 6 : 10;
+                                        setAutoShotSeconds(snapped);
+                                        if (autoDraftOpen) {
+                                            setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, snapped));
+                                        }
+                                        message.info(`Muse 视频原生支持 6 秒 / 10 秒，已自动切换为 ${snapped} 秒`);
+                                    }
+                                }}
+                                capability="video"
+                                onMissingConfig={() => openConfigDialog(true)}
+                                fullWidth
+                            />
                         </div>
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -7128,22 +7151,37 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         </div>
                         <div className="flex items-center gap-2">
                             <span className="w-14 shrink-0 text-xs text-stone-500">单段时长</span>
-                            <Select
-                                className="min-w-0 flex-1"
-                                value={autoShotSeconds}
-                                onChange={(next) => {
-                                    const sec = next as 5 | 10;
-                                    setAutoShotSeconds(sec);
-                                    setAutoDirectorPlan(null);
-                                    if (autoDraftOpen) {
-                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, sec));
-                                    }
-                                }}
-                                options={[
-                                    { value: 5, label: "5 秒" },
-                                    { value: 10, label: "10 秒" },
-                                ]}
-                            />
+                            {(() => {
+                                const curVideoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model || "";
+                                const isMuse = /muse/i.test(curVideoModel);
+                                const durationOptions = isMuse
+                                    ? [
+                                          { value: 6, label: "6 秒" },
+                                          { value: 10, label: "10 秒" },
+                                          { value: 5, label: "5 秒（Muse 不支持）", disabled: true },
+                                      ]
+                                    : [
+                                          { value: 5, label: "5 秒" },
+                                          { value: 6, label: "6 秒" },
+                                          { value: 8, label: "8 秒" },
+                                          { value: 10, label: "10 秒" },
+                                      ];
+                                return (
+                                    <Select
+                                        className="min-w-0 flex-1"
+                                        value={isMuse && (autoShotSeconds === 5 || autoShotSeconds === 8) ? (autoShotSeconds === 5 ? 6 : 10) : autoShotSeconds}
+                                        onChange={(next) => {
+                                            const sec = next as 5 | 6 | 8 | 10;
+                                            setAutoShotSeconds(sec);
+                                            setAutoDirectorPlan(null);
+                                            if (autoDraftOpen) {
+                                                setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, sec));
+                                            }
+                                        }}
+                                        options={durationOptions}
+                                    />
+                                );
+                            })()}
                         </div>
                         <div className="flex items-center gap-2">
                             <span className="w-14 shrink-0 text-xs text-stone-500">每段候选</span>

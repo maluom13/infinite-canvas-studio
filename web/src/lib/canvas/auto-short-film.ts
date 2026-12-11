@@ -173,11 +173,17 @@ export function buildDirectorPlanPrompt(
     const genre = detectFilmGenre(topic, genreChoice);
     const genreLabel = FILM_GENRE_OPTIONS.find((item) => item.value === genre)?.label || genre;
     const styleMeta = visualStyleMeta(visualStyle);
-    const isShort = shotSeconds <= 5;
-    const beatSpec = isShort ? "0-2秒：...\\n2-5秒：..." : "0-3秒：...\\n3-6秒：...\\n6-10秒：...";
+    const isShort = shotSeconds <= 6;
+    const beatSpec = shotSeconds <= 5
+        ? "0-2秒：...\\n2-5秒：..."
+        : shotSeconds === 6
+            ? "0-3秒：...\\n3-6秒：..."
+            : shotSeconds === 8
+                ? "0-2秒：...\\n2-5秒：...\\n5-8秒：..."
+                : "0-3秒：...\\n3-6秒：...\\n6-10秒：...";
     const beatRule = isShort
-        ? `1. shots 数量严格等于 ${segments}，每段时长 5 秒，内部拆成 2 个紧凑节拍（0-2秒 / 2-5秒），单镜只做一件明确动作，干净利落不臃肿。`
-        : `1. shots 数量严格等于 ${segments}，每段内部必须拆成 3 个秒级节拍（0-3秒 / 3-6秒 / 6-10秒），做到「一镜有起势、有动作/微表情外化、有收束定格」，严禁原地站桩。`;
+        ? `1. shots 数量严格等于 ${segments}，每段时长 ${shotSeconds} 秒，内部拆成 2 个紧凑节拍（${shotSeconds <= 5 ? "0-2秒 / 2-5秒" : "0-3秒 / 3-6秒"}），单镜只做一件明确动作，干净利落不臃肿。`
+        : `1. shots 数量严格等于 ${segments}，每段时长 ${shotSeconds} 秒，内部拆成 3 个秒级节拍（${shotSeconds === 8 ? "0-2秒 / 2-5秒 / 5-8秒" : "0-3秒 / 3-6秒 / 6-10秒"}），做到「一镜有起势、有动作/微表情外化、有收束定格」，严禁原地站桩。`;
     return [
         `你是一位院线电影导演兼摄影指导。请根据以下主题或剧本（题材：${genreLabel}；视觉画风：${styleMeta.badge}）创作共 ${segments} 段连续电影镜头（每段 ${shotSeconds} 秒）。`,
         `主题/剧本：\n${topic.slice(0, 2500)}`,
@@ -519,16 +525,23 @@ export function assembleCinemaPrompt(options: {
 }
 
 function adaptShotToDuration(prompt: string, shotSeconds: number): string {
-    if (shotSeconds > 5) return prompt;
+    if (shotSeconds >= 10) return prompt;
     const lines = prompt.split("\n");
     const out: string[] = [];
     for (const line of lines) {
-        if (/^0-3秒：/.test(line)) {
-            out.push(line.replace(/^0-3秒：/, "0-2秒："));
-        } else if (/^3-6秒：/.test(line)) {
-            out.push(line.replace(/^3-6秒：/, "2-5秒："));
-        } else if (/^6-10秒：/.test(line)) {
-            continue;
+        if (shotSeconds <= 5) {
+            if (/^0-3秒：/.test(line)) out.push(line.replace(/^0-3秒：/, "0-2秒："));
+            else if (/^3-6秒：/.test(line)) out.push(line.replace(/^3-6秒：/, "2-5秒："));
+            else if (/^6-10秒：/.test(line)) continue;
+            else out.push(line);
+        } else if (shotSeconds === 6) {
+            if (/^6-10秒：/.test(line)) continue;
+            else out.push(line);
+        } else if (shotSeconds === 8) {
+            if (/^0-3秒：/.test(line)) out.push(line.replace(/^0-3秒：/, "0-2秒："));
+            else if (/^3-6秒：/.test(line)) out.push(line.replace(/^3-6秒：/, "2-5秒："));
+            else if (/^6-10秒：/.test(line)) out.push(line.replace(/^6-10秒：/, "5-8秒："));
+            else out.push(line);
         } else {
             out.push(line);
         }
