@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
-import { assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmProfile, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack } from "./auto-short-film";
+import { assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmProfile, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack } from "./auto-short-film";
 
 if (typeof globalThis.localStorage === "undefined") {
     const store = new Map<string, string>();
@@ -184,4 +184,37 @@ test("智能成片：支持任意段数（如 12 段）、5s 紧凑双拍与 3 �
     assert.ok(assembled.includes("@[node:c1]"));
     assert.ok(assembled.includes("@[node:c2]"));
     assert.ok(assembled.includes("@[node:c3]"));
+});
+
+test("智能成片：画风锁、角色外貌定制与主场景参考图锁定", () => {
+    const charPrompt = buildCharacterTurnaroundPrompt(
+        "雨夜古城追凶",
+        "苏晚",
+        0,
+        "suspense",
+        "银发红瞳，穿暗紫短羽织，腰佩折扇",
+        "anime2d",
+    );
+    assert.match(charPrompt, /日漫2D电影/);
+    assert.match(charPrompt, /银发红瞳/);
+
+    const scenePrompt = buildSceneConceptPrompt("水墨竹林古刹", "ancient", "ink", "16:9");
+    assert.match(scenePrompt, /水墨/);
+    assert.match(scenePrompt, /空镜/);
+    assert.match(scenePrompt, /16:9/);
+
+    const assembled = assembleCinemaPrompt({
+        shotPrompt: "【中景缓推】两人隔案对视。",
+        scene: "水墨竹林古刹",
+        genre: "ancient",
+        visualStyle: "anime3d",
+        ratio: "16:9",
+        segmentIndex: 0,
+        totalSegments: 4,
+        shotSeconds: 5,
+        characterRefs: [{ name: "苏晚", nodeId: "c1" }],
+        sceneRefNodeId: "scene-1",
+    });
+    assert.match(assembled, /国漫3D电影/);
+    assert.ok(assembled.includes("@[node:scene-1]"));
 });

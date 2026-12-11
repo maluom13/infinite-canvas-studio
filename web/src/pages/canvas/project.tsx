@@ -65,7 +65,7 @@ import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
-import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice } from "@/lib/canvas/auto-short-film";
+import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle } from "@/lib/canvas/auto-short-film";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
@@ -396,10 +396,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoPickBeforeStitch, setAutoPickBeforeStitch] = useState(true);
     const [autoRatio, setAutoRatio] = useState<"9:16" | "16:9" | "1:1">("16:9");
     const [autoGenre, setAutoGenre] = useState<FilmGenreChoice>("auto");
+    const [autoVisualStyle, setAutoVisualStyle] = useState<FilmVisualStyle>("realistic");
     const [autoTransition, setAutoTransition] = useState<"auto" | "none" | "fade" | "dissolve">("auto");
-    const [autoCharacters, setAutoCharacters] = useState<Array<{ id: string; name: string; nodeId: string }>>([
-        { id: "char-1", name: "主角", nodeId: "" },
-        { id: "char-2", name: "对手", nodeId: "" },
+    const [autoSceneRefMode, setAutoSceneRefMode] = useState<string>("none"); // "none" | "auto" | canvasNodeId
+    const [autoSceneLocalFile, setAutoSceneLocalFile] = useState<File | null>(null);
+    const autoSceneFileRef = useRef<HTMLInputElement | null>(null);
+    const autoScriptFileRef = useRef<HTMLInputElement | null>(null);
+    const autoCharFileRef = useRef<HTMLInputElement | null>(null);
+    const autoCharUploadTargetRef = useRef<string>("");
+    const [autoCharacters, setAutoCharacters] = useState<Array<{ id: string; name: string; desc: string; nodeId: string; localFile?: File }>>([
+        { id: "char-1", name: "主角", desc: "", nodeId: "" },
+        { id: "char-2", name: "对手", desc: "", nodeId: "" },
     ]);
     const [filmSelectOpen, setFilmSelectOpen] = useState(false);
     const [filmSelectSegments, setFilmSelectSegments] = useState<FilmSegmentCandidates[]>([]);
@@ -2026,7 +2033,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoPlanning(true);
         try {
             let raw = "";
-            await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre, autoShotSeconds) }], (delta) => {
+            await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre, autoShotSeconds, autoVisualStyle) }], (delta) => {
                 raw += delta;
             });
             const plan = parseDirectorPlan(raw, autoSegments);
@@ -2260,8 +2267,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const segmentCount = Math.max(1, Math.min(50, Math.round(autoSegments || 6)));
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
-        const activeChars = autoCharacters.length > 0 ? autoCharacters : [{ id: "char-1", name: "主角", nodeId: "" }];
-        const needImageModel = activeChars.some((c) => !c.nodeId || !nodesRef.current.some((n) => n.id === c.nodeId && n.type === CanvasNodeType.Image));
+        const activeChars = autoCharacters.length > 0 ? autoCharacters : [{ id: "char-1", name: "主角", desc: "", nodeId: "" }];
+        const needImageModel =
+            autoSceneRefMode === "auto" ||
+            activeChars.some((c) => !c.localFile && (!c.nodeId || (!c.nodeId.startsWith("charlib:") && !nodesRef.current.some((n) => n.id === c.nodeId && n.type === CanvasNodeType.Image))));
         if ((needImageModel && !imageModel) || !videoModel) {
             message.warning("请先选择可用的图片模型和视频模型");
             return;
@@ -2278,7 +2287,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 if (isAiConfigReady(textConfig, textConfig.model)) {
                     try {
                         let raw = "";
-                        await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, segmentCount, autoGenre, autoShotSeconds) }], (delta) => {
+                        await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, segmentCount, autoGenre, autoShotSeconds, autoVisualStyle) }], (delta) => {
                             raw += delta;
                         });
                         directorPlan = parseDirectorPlan(raw, segmentCount);
@@ -2294,38 +2303,114 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const startY = nodesRef.current.length ? Math.min(...nodesRef.current.map((item) => item.position.y)) : 0;
 
             const resolvedChars: Array<{ name: string; node: CanvasNodeData }> = [];
-            const newCharNodes: CanvasNodeData[] = [];
-            activeChars.forEach((charSpec, idx) => {
+            const newNodesToPlace: CanvasNodeData[] = [];
+            const nodesToGenerate: CanvasNodeData[] = [];
+
+            for (const [idx, charSpec] of activeChars.entries()) {
+                const roleName = charSpec.name.trim() || (idx === 0 ? "主角" : idx === 1 ? "对手" : `角色${idx + 1}`);
+                // 1) 本地上传的角色图片
+                if (charSpec.localFile) {
+                    const uploaded = await uploadImage(charSpec.localFile);
+                    const localNode: CanvasNodeData = {
+                        id: nanoid(),
+                        type: CanvasNodeType.Image,
+                        title: `${roleName}·参考图`,
+                        position: { x: startX, y: startY + newNodesToPlace.length * (imgSpec.height + 72) },
+                        ...fitNodeSize(uploaded.width, uploaded.height, imgSpec.width, imgSpec.height),
+                        metadata: imageMetadata(uploaded),
+                    };
+                    newNodesToPlace.push(localNode);
+                    resolvedChars.push({ name: roleName, node: localNode });
+                    continue;
+                }
+                // 2) 角色库资产（charlib:<assetId>）
+                if (charSpec.nodeId.startsWith("charlib:")) {
+                    const assetId = charSpec.nodeId.slice("charlib:".length);
+                    const asset = characterAssets.find((item) => item.id === assetId);
+                    if (asset && asset.kind === "image") {
+                        const fallbackUrl = asset.data.dataUrl || asset.coverUrl || "";
+                        const resolvedUrl = (await resolveImageUrl(asset.data.storageKey, fallbackUrl)) || fallbackUrl;
+                        const libNode: CanvasNodeData = {
+                            id: nanoid(),
+                            type: CanvasNodeType.Image,
+                            title: `${roleName}·角色库`,
+                            position: { x: startX, y: startY + newNodesToPlace.length * (imgSpec.height + 72) },
+                            ...fitNodeSize(asset.data.width || imgSpec.width, asset.data.height || imgSpec.height, imgSpec.width, imgSpec.height),
+                            metadata: {
+                                content: resolvedUrl,
+                                storageKey: asset.data.storageKey,
+                                naturalWidth: asset.data.width,
+                                naturalHeight: asset.data.height,
+                                status: NODE_STATUS_SUCCESS,
+                            },
+                        };
+                        newNodesToPlace.push(libNode);
+                        resolvedChars.push({ name: roleName, node: libNode });
+                        continue;
+                    }
+                }
+                // 3) 复用当前画布已有图片节点
                 const existing = charSpec.nodeId
                     ? nodesRef.current.find((item) => item.id === charSpec.nodeId && item.type === CanvasNodeType.Image)
                     : undefined;
                 if (existing) {
-                    resolvedChars.push({ name: charSpec.name.trim() || `角色${idx + 1}`, node: existing });
-                    return;
+                    resolvedChars.push({ name: roleName, node: existing });
+                    continue;
                 }
-                const roleName = charSpec.name.trim() || (idx === 0 ? "主角" : idx === 1 ? "对手" : `角色${idx + 1}`);
-                const prompt = idx === 0 && planPair
+                // 4) 自动生成对应画风与外貌设定的三视图
+                const customDesc = charSpec.desc.trim();
+                const prompt = !customDesc && autoVisualStyle === "realistic" && idx === 0 && planPair
                     ? planPair[0]
-                    : idx === 1 && planPair
+                    : !customDesc && autoVisualStyle === "realistic" && idx === 1 && planPair
                         ? planPair[1]
-                        : buildCharacterTurnaroundPrompt(premise, roleName, idx, autoGenre);
+                        : buildCharacterTurnaroundPrompt(premise, roleName, idx, autoGenre, customDesc || (idx === 0 ? directorPlan?.hero : idx === 1 ? directorPlan?.rival : undefined), autoVisualStyle);
                 const created = createCanvasNode(
                     CanvasNodeType.Image,
-                    { x: startX, y: startY + newCharNodes.length * (imgSpec.height + 72) },
+                    { x: startX, y: startY + newNodesToPlace.length * (imgSpec.height + 72) },
                     { prompt, model: imageModel },
                 );
                 created.title = `${roleName}·三视图`;
-                newCharNodes.push(created);
+                newNodesToPlace.push(created);
+                nodesToGenerate.push(created);
                 resolvedChars.push({ name: roleName, node: created });
-            });
+            }
 
-            if (newCharNodes.length > 0) {
-                jobsStore.updateJob(jobId, { detail: `正在生成 ${newCharNodes.length} 位角色三视图…`, progress: 15 });
-                setNodes((prev) => [...prev, ...newCharNodes]);
-                setSelectedNodeIds(new Set(newCharNodes.map((n) => n.id)));
+            // 可选：主场景参考图（本地上传 / 复用画布图 / 自动生成空镜场景图）
+            let sceneRefNode: CanvasNodeData | undefined;
+            if (autoSceneLocalFile) {
+                const uploadedScene = await uploadImage(autoSceneLocalFile);
+                sceneRefNode = {
+                    id: nanoid(),
+                    type: CanvasNodeType.Image,
+                    title: "主场景·参考图",
+                    position: { x: startX, y: startY + newNodesToPlace.length * (imgSpec.height + 72) },
+                    ...fitNodeSize(uploadedScene.width, uploadedScene.height, imgSpec.width, imgSpec.height),
+                    metadata: imageMetadata(uploadedScene),
+                };
+                newNodesToPlace.push(sceneRefNode);
+            } else if (autoSceneRefMode === "auto") {
+                const scenePrompt = buildSceneConceptPrompt(premise, autoGenre, autoVisualStyle, autoRatio);
+                sceneRefNode = createCanvasNode(
+                    CanvasNodeType.Image,
+                    { x: startX, y: startY + newNodesToPlace.length * (imgSpec.height + 72) },
+                    { prompt: scenePrompt, model: imageModel },
+                );
+                sceneRefNode.title = "主场景·概念图";
+                newNodesToPlace.push(sceneRefNode);
+                nodesToGenerate.push(sceneRefNode);
+            } else if (autoSceneRefMode && autoSceneRefMode !== "none") {
+                sceneRefNode = nodesRef.current.find((item) => item.id === autoSceneRefMode && item.type === CanvasNodeType.Image);
+            }
+
+            if (newNodesToPlace.length > 0) {
+                setNodes((prev) => [...prev, ...newNodesToPlace]);
+                setSelectedNodeIds(new Set(newNodesToPlace.map((n) => n.id)));
+            }
+            if (nodesToGenerate.length > 0) {
+                jobsStore.updateJob(jobId, { detail: `正在生成 ${nodesToGenerate.length} 张设定图（角色/场景）…`, progress: 15 });
                 await new Promise((resolve) => setTimeout(resolve, 200));
-                for (const charNode of newCharNodes) {
-                    await gen(charNode.id, "image", charNode.metadata?.prompt || "");
+                for (const genNode of nodesToGenerate) {
+                    await gen(genNode.id, "image", genNode.metadata?.prompt || "");
                 }
                 await new Promise((resolve) => setTimeout(resolve, 400));
             }
@@ -2361,17 +2446,22 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const baseX = startX + imgSpec.width + 260;
             const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", autoRatio) || "720x1280";
             const rowGap = autoTakes > 1 ? Math.max(cfgSpec.height + 200, 520) : cfgSpec.height + 180;
+            const sceneRefNodeId = sceneRefNode && (nodesRef.current.find((n) => n.id === sceneRefNode!.id)?.metadata?.content || nodesRef.current.find((n) => n.id === sceneRefNode!.id)?.metadata?.storageKey)
+                ? sceneRefNode.id
+                : undefined;
             const configs = shots.map((shot, index) => {
                 const fullSeg = assembleCinemaPrompt({
                     shotPrompt: shot.prompt,
                     scene: sceneText,
                     genre,
                     ratio: autoRatio,
+                    visualStyle: autoVisualStyle,
                     segmentIndex: index,
                     totalSegments: shots.length,
                     shotSeconds: autoShotSeconds,
                     styleOverride: directorPlan?.style,
                     characterRefs,
+                    sceneRefNodeId,
                 });
                 const created = createCanvasNode(
                     CanvasNodeType.Config,
@@ -2393,9 +2483,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setNodes((prev) => [...prev, ...configs]);
             setConnections((prev) => [
                 ...prev,
-                ...configs.flatMap((cfg) =>
-                    resolvedChars.map(({ node }) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: cfg.id })),
-                ),
+                ...configs.flatMap((cfg) => [
+                    ...resolvedChars.map(({ node }) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: cfg.id })),
+                    ...(sceneRefNodeId ? [{ id: nanoid(), fromNodeId: sceneRefNodeId, toNodeId: cfg.id }] : []),
+                ]),
             ]);
             hide();
             await new Promise((resolve) => setTimeout(resolve, 400));
@@ -2463,11 +2554,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                             scene: sceneText,
                                             genre,
                                             ratio: autoRatio,
+                                            visualStyle: autoVisualStyle,
                                             segmentIndex: index + 1,
                                             totalSegments: shots.length,
                                             shotSeconds: autoShotSeconds,
                                             styleOverride: directorPlan?.style,
                                             characterRefs,
+                                            sceneRefNodeId,
                                             tailFrameNodeId: tailNode.id,
                                         });
                                         setNodes((prev) => [
@@ -2525,7 +2618,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoCharacters, autoMusicNodeId, autoAutoVoice, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoAutoVoice, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
@@ -6621,17 +6714,68 @@ const loadedProjectIdRef = useRef<string | null>(null);
             <Modal
                 open={autoFilmOpen}
                 title="智能成片（一键全流程）"
-                width={580}
+                width={660}
                 okText="开始生成"
                 cancelText="取消"
                 onOk={() => void autoShortFilm()}
                 onCancel={() => setAutoFilmOpen(false)}
             >
+                {/* 隐藏文件选择器：本地上传角色图 / 场景图 / 剧本文件 */}
+                <input
+                    ref={autoCharFileRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        const targetId = autoCharUploadTargetRef.current;
+                        if (file && targetId) {
+                            setAutoCharacters((prev) =>
+                                prev.map((item) => (item.id === targetId ? { ...item, localFile: file, nodeId: "" } : item)),
+                            );
+                        }
+                        event.target.value = "";
+                    }}
+                />
+                <input
+                    ref={autoSceneFileRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (file) {
+                            setAutoSceneLocalFile(file);
+                            setAutoSceneRefMode("local");
+                        }
+                        event.target.value = "";
+                    }}
+                />
+                <input
+                    ref={autoScriptFileRef}
+                    type="file"
+                    accept=".txt,.md,text/plain,text/markdown"
+                    className="hidden"
+                    onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        if (file) {
+                            void file.text().then((text) => {
+                                const trimmed = text.trim();
+                                if (trimmed) {
+                                    setAutoPremise(trimmed);
+                                    setAutoDirectorPlan(null);
+                                    message.success(`已导入剧本「${file.name}」（${trimmed.length} 字）`);
+                                }
+                            });
+                        }
+                        event.target.value = "";
+                    }}
+                />
                 <div className="space-y-2.5 text-sm">
                     <p className="text-xs leading-5 text-stone-500">
-                        输入一句主题或点下方灵感一键填入，自动完成角色锁脸、电影分镜、尾帧光影衔接、自动配乐与成片拼接（单段失败自动重试）。
+                        支持自由段数、5秒小段多候选挑片、多角色锁脸、视觉画风与主场景锁定，出片后按视频画面自动配乐拼接。
                     </p>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="flex items-center gap-2">
                             <span className="w-14 shrink-0 text-xs text-stone-500">图片模型</span>
                             <ModelPicker className="min-w-0 flex-1" config={effectiveConfig} value={autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model} onChange={setAutoImageModel} capability="image" onMissingConfig={() => openConfigDialog(true)} fullWidth />
@@ -6641,9 +6785,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             <ModelPicker className="min-w-0 flex-1" config={effectiveConfig} value={autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model} onChange={setAutoVideoModel} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth />
                         </div>
                     </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <div className="flex items-center gap-2">
-                            <span className="w-12 shrink-0 text-xs text-stone-500">段数</span>
+                            <span className="w-10 shrink-0 text-xs text-stone-500">段数</span>
                             <InputNumber
                                 min={1}
                                 max={50}
@@ -6674,7 +6818,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     }
                                 }}
                                 options={[
-                                    { value: 5, label: "5 秒（推荐）" },
+                                    { value: 5, label: "5 秒" },
                                     { value: 10, label: "10 秒" },
                                 ]}
                             />
@@ -6747,27 +6891,74 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             />
                         </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                        <span className="w-14 shrink-0 text-xs text-stone-500">题材风格</span>
-                        <Select
-                            className="flex-1"
-                            value={autoGenre}
-                            onChange={(v) => {
-                                const next = v as FilmGenreChoice;
-                                setAutoGenre(next);
-                                setAutoDirectorPlan(null);
-                                if (autoDraftOpen) {
-                                    setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, next, autoShotSeconds));
-                                    setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, next)));
-                                }
-                            }}
-                            options={FILM_GENRE_OPTIONS}
-                        />
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">题材风格</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                value={autoGenre}
+                                onChange={(v) => {
+                                    const next = v as FilmGenreChoice;
+                                    setAutoGenre(next);
+                                    setAutoDirectorPlan(null);
+                                    if (autoDraftOpen) {
+                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, next, autoShotSeconds));
+                                        setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, next)));
+                                    }
+                                }}
+                                options={FILM_GENRE_OPTIONS}
+                            />
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">视觉画风</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                value={autoVisualStyle}
+                                onChange={(v) => {
+                                    setAutoVisualStyle(v as FilmVisualStyle);
+                                    setAutoDirectorPlan(null);
+                                }}
+                                options={FILM_VISUAL_STYLE_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
+                            />
+                        </div>
                     </div>
-                    {/* 多角色列表（支持 1~6 位角色，可自由增删或选画布已有图锁脸） */}
-                    <div className="space-y-1.5 rounded-lg border border-stone-200/70 p-2 dark:border-white/10">
+                    {/* 主场景参考图（锁场景建筑与主光） */}
+                    <div className="flex items-center gap-2">
+                        <span className="w-14 shrink-0 text-xs text-stone-500">场景锁图</span>
+                        {autoSceneLocalFile ? (
+                            <div className="flex min-w-0 flex-1 items-center justify-between rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-xs text-blue-400">
+                                <span className="truncate">本地场景图：{autoSceneLocalFile.name}</span>
+                                <button
+                                    type="button"
+                                    className="ml-2 cursor-pointer text-stone-400 hover:text-red-400"
+                                    onClick={() => {
+                                        setAutoSceneLocalFile(null);
+                                        setAutoSceneRefMode("none");
+                                    }}
+                                >
+                                    清除
+                                </button>
+                            </div>
+                        ) : (
+                            <Select
+                                className="min-w-0 flex-1"
+                                value={autoSceneRefMode}
+                                onChange={(val) => setAutoSceneRefMode(val || "none")}
+                                options={[
+                                    { value: "none", label: "不额外锁主场景" },
+                                    { value: "auto", label: "自动生成主场景概念图（推荐锁空间）" },
+                                    ...autoImageNodes.map((node) => ({ value: node.id, label: `画布图 · ${node.title || "图片"}` })),
+                                ]}
+                            />
+                        )}
+                        <Button size="small" className="shrink-0" onClick={() => autoSceneFileRef.current?.click()}>
+                            本地传图
+                        </Button>
+                    </div>
+                    {/* 多角色列表（支持 1~6 位角色，可写外观描述、选画布/角色库或本地传图） */}
+                    <div className="space-y-2 rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
                         <div className="flex items-center justify-between text-xs text-stone-500">
-                            <span>出场角色（1~6 位，留空自动生成三视图）</span>
+                            <span>出场角色（1~6 位，留空自动生成三视图；可写外观或本地传图）</span>
                             {autoCharacters.length < 6 ? (
                                 <Button
                                     size="small"
@@ -6776,7 +6967,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     onClick={() =>
                                         setAutoCharacters((prev) => [
                                             ...prev,
-                                            { id: `char-${Date.now()}`, name: `角色${prev.length + 1}`, nodeId: "" },
+                                            { id: `char-${Date.now()}`, name: `角色${prev.length + 1}`, desc: "", nodeId: "" },
                                         ])
                                     }
                                 >
@@ -6784,43 +6975,88 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 </Button>
                             ) : null}
                         </div>
-                        <div className="space-y-1.5">
+                        <div className="space-y-2">
                             {autoCharacters.map((char, idx) => (
-                                <div key={char.id} className="flex items-center gap-1.5">
-                                    <Input
-                                        size="small"
-                                        className="!w-24 shrink-0"
-                                        value={char.name}
-                                        placeholder={`角色${idx + 1}`}
-                                        onChange={(event) =>
-                                            setAutoCharacters((prev) =>
-                                                prev.map((item) => (item.id === char.id ? { ...item, name: event.target.value } : item)),
-                                            )
-                                        }
-                                    />
-                                    <Select
-                                        size="small"
-                                        className="min-w-0 flex-1"
-                                        allowClear
-                                        placeholder="自动生成三视图"
-                                        value={char.nodeId || undefined}
-                                        onChange={(val) =>
-                                            setAutoCharacters((prev) =>
-                                                prev.map((item) => (item.id === char.id ? { ...item, nodeId: val || "" } : item)),
-                                            )
-                                        }
-                                        options={autoImageNodes.map((node) => ({ value: node.id, label: node.title || "画布图片" }))}
-                                    />
-                                    {autoCharacters.length > 1 ? (
+                                <div key={char.id} className="space-y-1.5 rounded-md border border-stone-200/50 p-1.5 dark:border-white/5">
+                                    <div className="flex items-center gap-1.5">
+                                        <Input
+                                            size="small"
+                                            className="!w-24 shrink-0"
+                                            value={char.name}
+                                            placeholder={`角色${idx + 1}`}
+                                            onChange={(event) =>
+                                                setAutoCharacters((prev) =>
+                                                    prev.map((item) => (item.id === char.id ? { ...item, name: event.target.value } : item)),
+                                                )
+                                            }
+                                        />
+                                        <Input
+                                            size="small"
+                                            className="min-w-0 flex-1"
+                                            value={char.desc}
+                                            placeholder="外貌/服装设定（选填，如：25岁白衣短发女侦探）"
+                                            onChange={(event) =>
+                                                setAutoCharacters((prev) =>
+                                                    prev.map((item) => (item.id === char.id ? { ...item, desc: event.target.value } : item)),
+                                                )
+                                            }
+                                        />
+                                        {autoCharacters.length > 1 ? (
+                                            <Button
+                                                size="small"
+                                                type="text"
+                                                danger
+                                                onClick={() => setAutoCharacters((prev) => prev.filter((item) => item.id !== char.id))}
+                                            >
+                                                删
+                                            </Button>
+                                        ) : null}
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        {char.localFile ? (
+                                            <div className="flex min-w-0 flex-1 items-center justify-between rounded border border-blue-500/40 bg-blue-500/10 px-2 py-0.5 text-[11px] text-blue-400">
+                                                <span className="truncate">本地图：{char.localFile.name}</span>
+                                                <button
+                                                    type="button"
+                                                    className="ml-2 cursor-pointer text-stone-400 hover:text-red-400"
+                                                    onClick={() =>
+                                                        setAutoCharacters((prev) =>
+                                                            prev.map((item) => (item.id === char.id ? { ...item, localFile: undefined } : item)),
+                                                        )
+                                                    }
+                                                >
+                                                    清除
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <Select
+                                                size="small"
+                                                className="min-w-0 flex-1"
+                                                allowClear
+                                                placeholder="自动生成三视图（或选画布图 / 角色库）"
+                                                value={char.nodeId || undefined}
+                                                onChange={(val) =>
+                                                    setAutoCharacters((prev) =>
+                                                        prev.map((item) => (item.id === char.id ? { ...item, nodeId: val || "" } : item)),
+                                                    )
+                                                }
+                                                options={[
+                                                    ...characterAssets.map((asset) => ({ value: `charlib:${asset.id}`, label: `角色库 · ${asset.title || "未命名角色"}` })),
+                                                    ...autoImageNodes.map((node) => ({ value: node.id, label: `画布图 · ${node.title || "画布图片"}` })),
+                                                ]}
+                                            />
+                                        )}
                                         <Button
                                             size="small"
-                                            type="text"
-                                            danger
-                                            onClick={() => setAutoCharacters((prev) => prev.filter((item) => item.id !== char.id))}
+                                            className="shrink-0"
+                                            onClick={() => {
+                                                autoCharUploadTargetRef.current = char.id;
+                                                autoCharFileRef.current?.click();
+                                            }}
                                         >
-                                            删
+                                            传本地图
                                         </Button>
-                                    ) : null}
+                                    </div>
                                 </div>
                             ))}
                         </div>
@@ -6855,23 +7091,48 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     </div>
                     <div className="space-y-1.5 pt-1">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-xs text-stone-500">电影主题 / 剧情一句话</span>
-                            <div className="flex items-center gap-1">
-                                <Button size="small" type="link" loading={autoPlanning} onClick={() => void planAutoDirectorShots()}>
+                            <span className="text-xs text-stone-500">电影主题 / 完整剧本</span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                {canvasTextNodes.length > 0 ? (
+                                    <Select
+                                        size="small"
+                                        placeholder="导入画布文字"
+                                        className="w-32"
+                                        value={undefined}
+                                        onChange={(nodeId: string) => {
+                                            const hit = canvasTextNodes.find((n) => n.id === nodeId);
+                                            const text = (hit?.metadata?.content || "").trim();
+                                            if (text) {
+                                                setAutoPremise(text);
+                                                setAutoDirectorPlan(null);
+                                                message.success("已从画布文字节点导入剧本");
+                                            }
+                                        }}
+                                        options={canvasTextNodes.map((n) => ({
+                                            value: n.id,
+                                            label: (n.title && n.title !== "文字" ? n.title : (n.metadata?.content || "").slice(0, 14)),
+                                        }))}
+                                    />
+                                ) : null}
+                                <Button size="small" onClick={() => autoScriptFileRef.current?.click()}>
+                                    导入剧本(.txt)
+                                </Button>
+                                <Button size="small" type="link" className="!px-1" loading={autoPlanning} onClick={() => void planAutoDirectorShots()}>
                                     AI 导演写分镜
                                 </Button>
                                 <Button
                                     size="small"
                                     type="link"
+                                    className="!px-1"
                                     onClick={() => {
                                         if (!autoDraftOpen) {
-                                            setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre));
+                                            setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, autoShotSeconds));
                                             setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
                                         }
                                         setAutoDraftOpen((value) => !value);
                                     }}
                                 >
-                                    {autoDraftOpen ? "收起分镜表" : "预览 / 微调分镜"}
+                                    {autoDraftOpen ? "收起分镜表" : "预览/微调"}
                                 </Button>
                             </div>
                         </div>
@@ -6897,13 +7158,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         </div>
                     </div>
                     <Input.TextArea
-                        rows={2}
+                        rows={3}
                         value={autoPremise}
                         onChange={(event) => {
                             setAutoPremise(event.target.value);
                             setAutoDirectorPlan(null);
                         }}
-                        placeholder="例如：雨夜霓虹老街，白衣侦探与黑衣线人秘密接头（支持悬疑/古风/科幻/反转/治愈/动作）"
+                        placeholder="输入一句话主题或直接粘贴完整剧本（也可用上方按钮从画布文字节点 / 本地 .txt 剧本导入）"
                     />
                     {autoDraftOpen ? (
                         <div className="max-h-60 space-y-2 overflow-y-auto rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">

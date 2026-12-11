@@ -11,6 +11,21 @@
 
 export type FilmGenre = "suspense" | "action" | "drama" | "ancient" | "scifi" | "twist";
 export type FilmGenreChoice = "auto" | FilmGenre;
+export type FilmVisualStyle = "realistic" | "anime3d" | "anime2d" | "ink" | "pixar3d" | "cyberpunk" | "bwfilm";
+
+export const FILM_VISUAL_STYLE_OPTIONS: Array<{ value: FilmVisualStyle; label: string; badge: string; prompt: string }> = [
+    { value: "realistic", label: "真人院线实拍（默认）", badge: "真人院线实拍", prompt: "院线电影真人实拍质感，真实皮肤肌理、自然物理光影与35mm胶片层次" },
+    { value: "anime3d", label: "国漫 3D 电影（精细渲染）", badge: "国漫3D电影", prompt: "高端国漫3D动画电影质感，电影级次表面散射、精细织物毛发与体积光效" },
+    { value: "anime2d", label: "日漫二次元电影（细腻光影）", badge: "日漫2D电影", prompt: "剧场版日漫二次元手绘动画质感，通透丁达尔光影、精致赛璐璐线条与电影构图" },
+    { value: "ink", label: "水墨国风动画（宣纸意境）", badge: "水墨国风动画", prompt: "东方新水墨国风动画电影质感，宣纸纤维肌理、浓淡晕染墨韵与工笔留白" },
+    { value: "pixar3d", label: "皮克斯 3D 动画（柔和全局光）", badge: "皮克斯3D动画", prompt: "皮克斯电影级3D角色动画质感，温暖柔和全局光照、生动表情与微距材质细节" },
+    { value: "cyberpunk", label: "赛博霓虹实拍（高反差冷暖）", badge: "赛博霓虹实拍", prompt: "赛博朋克院线实拍质感，高反差冷青与洋红霓虹湿润反光、潮湿空气体积雾" },
+    { value: "bwfilm", label: "黑白胶片电影（高反差银盐）", badge: "黑白胶片电影", prompt: "经典黑白胶片院线质感，高反差明暗光影、细腻银盐颗粒与强戏剧轮廓光" },
+];
+
+export function visualStyleMeta(style: FilmVisualStyle = "realistic") {
+    return FILM_VISUAL_STYLE_OPTIONS.find((item) => item.value === style) || FILM_VISUAL_STYLE_OPTIONS[0];
+}
 
 export const FILM_GENRE_OPTIONS: Array<{ value: FilmGenreChoice; label: string }> = [
     { value: "auto", label: "自动按主题识别" },
@@ -67,21 +82,24 @@ export function detectFilmGenre(premise: string, choice: FilmGenreChoice = "auto
     return "drama";
 }
 
-/** 题材对应的电影摄影美学短语（写物理光比、色调与焦段）。 */
-export function cinemaStyleLine(genre: FilmGenre, ratio = "16:9"): string {
+/** 题材与视觉画风对应的电影摄影美学短语（写物理光比、色调与焦段）。 */
+export function cinemaStyleLine(genre: FilmGenre, ratio = "16:9", visualStyle: FilmVisualStyle = "realistic"): string {
+    const meta = visualStyleMeta(visualStyle);
+    const prefix = `${ratio} ${meta.badge}`;
+    const styleTail = visualStyle === "realistic" ? "" : ` · ${meta.prompt}`;
     switch (genre) {
         case "suspense":
-            return `${ratio} 院线实拍 · 冷青暗影配暖红霓虹点缀 · 光比1:6单侧实景光 · 35~85mm浅景深 · 真实雨湿反光与自然肌理`;
+            return `${prefix} · 冷青暗影配暖红霓虹点缀 · 光比1:6单侧实景光 · 35~85mm浅景深 · 真实雨湿反光与自然肌理${styleTail}`;
         case "ancient":
-            return `${ratio} 院线实拍 · 暖橙烛火配冷青窗月 · 光比1:5单侧硬暖光 · 35~85mm浅景深 · 丝绸刺绣纹理与微尘光柱`;
+            return `${prefix} · 暖橙烛火配冷青窗月 · 光比1:5单侧硬暖光 · 35~85mm浅景深 · 丝绸刺绣纹理与微尘光柱${styleTail}`;
         case "scifi":
-            return `${ratio} 院线实拍 · 冷钢蓝舱内光配琥珀警报点光 · 光比1:6金属反光 · 24~85mm广角与特写切换 · 真实面罩反光`;
+            return `${prefix} · 冷钢蓝舱内光配琥珀警报点光 · 光比1:6金属反光 · 24~85mm广角与特写切换 · 真实面罩反光${styleTail}`;
         case "twist":
-            return `${ratio} 院线实拍 · 高明度都市质感配锐利轮廓光 · 光比1:4精准人像光 · 50~85mm浅景深 · 利落剪辑节奏与细腻微表情`;
+            return `${prefix} · 高明度都市质感配锐利轮廓光 · 光比1:4精准人像光 · 50~85mm浅景深 · 利落剪辑节奏与细腻微表情${styleTail}`;
         case "action":
-            return `${ratio} 院线实拍 · 高反差冷暖对冲色调 · 光比1:5轮廓逆光 · 24~70mm高速快门 · 真实物理受力与尘雾粒子`;
+            return `${prefix} · 高反差冷暖对冲色调 · 光比1:5轮廓逆光 · 24~70mm高速快门 · 真实物理受力与尘雾粒子${styleTail}`;
         default:
-            return `${ratio} 院线实拍 · 柔和胶片低饱和暖冷过渡 · 光比1:3自然窗光/环境光 · 35~85mm浅景深 · 细腻微表情与自然肤质`;
+            return `${prefix} · 柔和胶片低饱和暖冷过渡 · 光比1:3自然窗光/环境光 · 35~85mm浅景深 · 细腻微表情与自然肤质${styleTail}`;
     }
 }
 
@@ -103,21 +121,36 @@ const ROLE_PALETTES = [
     "服装利落神秘，轮廓鲜明，便于多人群戏快速辨认",
 ];
 
-/** 为任意第 index 位角色生成三视图定妆提示词（支持单主角或 2~6 位多主角群像）。 */
+/** 为任意第 index 位角色生成三视图定妆提示词（支持单主角或 2~6 位多主角群像 + 指定视觉画风）。 */
 export function buildCharacterTurnaroundPrompt(
     premise: string,
     roleName: string,
     roleIndex: number,
     genreChoice: FilmGenreChoice = "auto",
     descriptionOverride?: string,
+    visualStyle: FilmVisualStyle = "realistic",
 ): string {
     const scene = premise.trim() || "雨夜霓虹老街的秘密接头";
     const genre = detectFilmGenre(scene, genreChoice);
-    const sharedWorld = `【同片统一画风】${scene}，${ROLE_TONE_HINTS[genre]}。`;
+    const styleMeta = visualStyleMeta(visualStyle);
+    const sharedWorld = `【同片统一画风：${styleMeta.badge}】${styleMeta.prompt}；主题场景：${scene.slice(0, 120)}，${ROLE_TONE_HINTS[genre]}。`;
     const desc = descriptionOverride?.trim()
         ? `人物设定：${descriptionOverride.trim()}`
         : ROLE_PALETTES[roleIndex % ROLE_PALETTES.length];
     return `${sharedWorld}请创作「${roleName || `角色${roleIndex + 1}`}」的三视图（${desc}）。${TURNAROUND_COMMON}`;
+}
+
+/** 生成主场景空镜概念设定图提示词（不含人物，用于锁死多段视频的建筑布局与主光色调）。 */
+export function buildSceneConceptPrompt(
+    premise: string,
+    genreChoice: FilmGenreChoice = "auto",
+    visualStyle: FilmVisualStyle = "realistic",
+    ratio = "16:9",
+): string {
+    const scene = premise.trim() || "雨夜霓虹老街的秘密接头";
+    const genre = detectFilmGenre(scene, genreChoice);
+    const styleLine = cinemaStyleLine(genre, ratio, visualStyle);
+    return `【主场景概念设定图 · 无人物空镜】${styleLine}。根据主题「${scene.slice(0, 160)}」绘制高辨识度主场景广角全景空镜：明确建筑结构、地面材质、核心实景光源位置与环境氛围，画面中不要出现任何人物、不要文字水印，用于后续多段分镜统一空间与色调。`;
 }
 
 /** 生成两位主要角色的三视图提示词。 */
@@ -128,20 +161,28 @@ export function buildTurnaroundPrompts(premise: string, genreChoice: FilmGenreCh
     ];
 }
 
-/** 电影导演分镜规划提示词：让文本大模型按 Muse 六段式时间轴格式输出电影分镜 JSON（支持 5s / 10s）。 */
-export function buildDirectorPlanPrompt(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto", shotSeconds = 10): string {
+/** 电影导演分镜规划提示词：让文本大模型按 Muse 六段式时间轴格式输出电影分镜 JSON（支持 5s / 10s + 画风 + 长剧本）。 */
+export function buildDirectorPlanPrompt(
+    premise: string,
+    segments = 6,
+    genreChoice: FilmGenreChoice = "auto",
+    shotSeconds = 10,
+    visualStyle: FilmVisualStyle = "realistic",
+): string {
     const topic = premise.trim() || "雨夜霓虹老街的秘密接头";
     const genre = detectFilmGenre(topic, genreChoice);
     const genreLabel = FILM_GENRE_OPTIONS.find((item) => item.value === genre)?.label || genre;
+    const styleMeta = visualStyleMeta(visualStyle);
     const isShort = shotSeconds <= 5;
     const beatSpec = isShort ? "0-2秒：...\\n2-5秒：..." : "0-3秒：...\\n3-6秒：...\\n6-10秒：...";
     const beatRule = isShort
         ? `1. shots 数量严格等于 ${segments}，每段时长 5 秒，内部拆成 2 个紧凑节拍（0-2秒 / 2-5秒），单镜只做一件明确动作，干净利落不臃肿。`
         : `1. shots 数量严格等于 ${segments}，每段内部必须拆成 3 个秒级节拍（0-3秒 / 3-6秒 / 6-10秒），做到「一镜有起势、有动作/微表情外化、有收束定格」，严禁原地站桩。`;
     return [
-        `你是一位院线电影导演兼摄影指导。请根据主题「${topic}」（题材倾向：${genreLabel}）创作共 ${segments} 段连续电影镜头（每段 ${shotSeconds} 秒）。`,
+        `你是一位院线电影导演兼摄影指导。请根据以下主题或剧本（题材：${genreLabel}；视觉画风：${styleMeta.badge}）创作共 ${segments} 段连续电影镜头（每段 ${shotSeconds} 秒）。`,
+        `主题/剧本：\n${topic.slice(0, 2500)}`,
         "只输出合法 JSON，不要输出任何解释，格式如下：",
-        `{"title":"片名","style":"≤35字摄影美学（色温/光比1:X/焦段/实景光源）","hero":"主角具体年龄、性别、发型、服装面料与主色","rival":"第二角色具体年龄、性别、发型、服装面料与对比色","narration":"2~4句克制电影旁白或对白，每行「旁白（低沉）：...」或「主角（压低声音）：...」","shots":[{"title":"镜1·简名","prompt":"【站位声明】...\\n【时间轴分镜】\\n${beatSpec}\\n【声音设计】..."}]}`,
+        `{"title":"片名","style":"≤35字摄影美学（贴合${styleMeta.badge}，含色温/光比/焦段/实景光源）","hero":"主角具体年龄、性别、发型、服装面料与主色","rival":"第二角色具体年龄、性别、发型、服装面料与对比色","narration":"2~4句克制电影旁白或对白，每行「旁白（低沉）：...」或「主角（压低声音）：...」","shots":[{"title":"镜1·简名","prompt":"【站位声明】...\\n【时间轴分镜】\\n${beatSpec}\\n【声音设计】..."}]}`,
         "硬性电影导演铁律：",
         beatRule,
         "2. 每拍必含细节三铁律：一处环境压迫细节 + 一个可见身体微动作/具象神态（禁抽象情绪词）+ 一个声音或视觉母题；优先侧45°/过肩/微仰微俯，禁呆板平视正脸大特写。",
@@ -429,6 +470,7 @@ export function assembleCinemaPrompt(options: {
     scene: string;
     genre: FilmGenre;
     ratio: string;
+    visualStyle?: FilmVisualStyle;
     segmentIndex?: number;
     totalSegments?: number;
     shotSeconds?: number;
@@ -436,6 +478,7 @@ export function assembleCinemaPrompt(options: {
     heroNodeId?: string;
     rivalNodeId?: string;
     characterRefs?: Array<{ name: string; nodeId: string }>;
+    sceneRefNodeId?: string;
     tailFrameNodeId?: string;
 }): string {
     const ratioLabel = options.ratio === "9:16" ? "严格 9:16 竖屏画幅" : options.ratio === "1:1" ? "严格 1:1 方形画幅" : "严格 16:9 横屏画幅";
@@ -445,7 +488,10 @@ export function assembleCinemaPrompt(options: {
     const totalSec = total * shotSec;
     const startSec = (segIndex - 1) * shotSec;
     const endSec = segIndex * shotSec;
-    const style = options.styleOverride?.trim() || cinemaStyleLine(options.genre, options.ratio);
+    const styleMeta = visualStyleMeta(options.visualStyle || "realistic");
+    const style = options.styleOverride?.trim()
+        ? `${styleMeta.badge} · ${options.styleOverride.trim()}`
+        : cinemaStyleLine(options.genre, options.ratio, options.visualStyle || "realistic");
 
     const refs: Array<{ name: string; nodeId: string }> =
         options.characterRefs && options.characterRefs.length > 0
@@ -455,15 +501,17 @@ export function assembleCinemaPrompt(options: {
                   ...(options.rivalNodeId ? [{ name: "对手", nodeId: options.rivalNodeId }] : []),
               ];
 
-    const charRuleText = refs
-        .map((ref) => `@[node:${ref.nodeId}] 严格锁定「${ref.name}」的面容、性别、发型与服装`)
-        .join("；");
-    const refRule = options.tailFrameNodeId
-        ? `参考图分工：${charRuleText}${charRuleText ? "；" : ""}@[node:${options.tailFrameNodeId}] 仅用于延续上一镜的真实场景色调、天气介质与光线方向，本段必须切换为全新机位与景别，严禁沿用上一镜构图。`
-        : `参考图分工：${charRuleText}${charRuleText ? "，" : ""}全段不得换脸、改变性别或换装。`;
+    const refParts = refs.map((ref) => `@[node:${ref.nodeId}] 严格锁定「${ref.name}」的面容、性别、发型与服装`);
+    if (options.sceneRefNodeId) {
+        refParts.push(`@[node:${options.sceneRefNodeId}] 锁定主场景建筑空间结构、材质与核心光源色调`);
+    }
+    if (options.tailFrameNodeId) {
+        refParts.push(`@[node:${options.tailFrameNodeId}] 仅用于延续上一镜的真实场景色调、天气介质与光线方向，本段必须切换为全新机位与景别，严禁沿用上一镜构图`);
+    }
+    const refRule = `参考图分工：${refParts.join("；")}${refParts.length ? "，" : ""}全段不得换脸、改变性别或换装。`;
     return [
-        `[${ratioLabel} · ${shotSec}秒电影片段] 本段为 ${totalSec} 秒电影短片的第 ${segIndex} 段（${startSec}-${endSec}秒），延续同一人物、场景、光线与实拍胶片质感。`,
-        `场景与画风：${options.scene}；${style}。`,
+        `[${ratioLabel} · ${styleMeta.badge} · ${shotSec}秒电影片段] 本段为 ${totalSec} 秒电影短片的第 ${segIndex} 段（${startSec}-${endSec}秒），延续同一人物、场景、光线与画面质感。`,
+        `场景与画风：${options.scene.slice(0, 180)}；${style}。`,
         refRule,
         options.shotPrompt.trim(),
         "限制与禁止：不要血迹或血腥画面、不要任何字幕文字与水印、不要塑料感磨皮或无源霓虹光、不要多组冲突运镜、不要原地呆板站桩、不要穿模变形。",
