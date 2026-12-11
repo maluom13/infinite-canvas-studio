@@ -20,10 +20,20 @@ export type TimelineClip = {
 
 export type TimelineRatio = "keep" | "9:16" | "1:1" | "16:9";
 
+export type TimelineVoice = {
+    url?: string;
+    storageKey?: string;
+    file?: File;
+    name: string;
+    voiceVolume: number;
+    originalVolume: number;
+};
+
 export type TimelineExportOptions = {
     ratio: TimelineRatio;
     transition: number;
     transitionStyle: string;
+    voice?: TimelineVoice | null;
     music?: TimelineMusic | null;
     /** 导出时一并烧字幕，省掉第二遍编码 */
     burnSubtitles: boolean;

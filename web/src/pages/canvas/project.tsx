@@ -3,7 +3,7 @@ import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistenc
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
 type SubtitleStyleKey = "outline" | "bar" | "punch" | "yellow" | "minimal";
 import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/shot-consistency-modal";
-import { VideoTimelineEditor, type TimelineClip, type TimelineExportOptions, type TimelineMusic, type TimelineRatio } from "@/components/canvas/video-timeline-editor";
+import { VideoTimelineEditor, type TimelineClip, type TimelineExportOptions, type TimelineMusic, type TimelineRatio, type TimelineVoice } from "@/components/canvas/video-timeline-editor";
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
 import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
@@ -423,14 +423,101 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoMusicNodeId, setAutoMusicNodeId] = useState<string>("");
     const [autoMatchBgm, setAutoMatchBgm] = useState(true);
     const [autoBurnSubtitles, setAutoBurnSubtitles] = useState(true);
-    // 默认关闭额外本地 TTS 叠层：Muse 原生音轨自带口型同步对白与实拍环境声，叠本地 TTS 易双人声打架；
-    // 仅在用户需要「原片静音只留环境声 + 本地旁白」时手动开启。
-    const [autoAutoVoice, setAutoAutoVoice] = useState(false);
+    // 配音模式：none=保留视频原生口型对白与环境声；ai=按「角色（语气）：台词」自动分音色合成；custom=复用画布音频或本地上传配音。
+    // 配音与电影配乐现已支持三轨同混（原片环境声 + 清晰人声配音 + 自动闪避 BGM），不再互斥。
+    const [autoVoiceMode, setAutoVoiceMode] = useState<"none" | "ai" | "custom">("none");
+    const [autoVoiceEngine, setAutoVoiceEngine] = useState<"auto" | "cosy" | "edge">("auto");
+    const [autoVoiceId, setAutoVoiceId] = useState<string>("");
+    const [autoVoiceSpeed, setAutoVoiceSpeed] = useState<number>(1);
+    const [autoVoiceAmbient, setAutoVoiceAmbient] = useState<number>(0.25);
+    const [autoVoiceNodeId, setAutoVoiceNodeId] = useState<string>("");
+    const [autoVoiceLocalFile, setAutoVoiceLocalFile] = useState<File | null>(null);
+    const [autoVoiceCatalog, setAutoVoiceCatalog] = useState<{ cosyReady: boolean; cosyVoices: string[]; edgeVoices: Array<{ id: string; label: string }> }>({
+        cosyReady: false,
+        cosyVoices: [],
+        edgeVoices: [
+            { id: "zh-CN-XiaoxiaoNeural", label: "晓晓 · 温暖女声（旁白推荐）" },
+            { id: "zh-CN-YunxiNeural", label: "云希 · 沉稳男声（主角/解说）" },
+            { id: "zh-CN-XiaoyiNeural", label: "晓伊 · 灵动女声" },
+            { id: "zh-CN-YunjianNeural", label: "云健 · 磁性男声（古风/动作）" },
+        ],
+    });
     const [autoDraftOpen, setAutoDraftOpen] = useState(false);
     const [autoPlanning, setAutoPlanning] = useState(false);
     const [autoDirectorPlan, setAutoDirectorPlan] = useState<DirectorPlan | null>(null);
     const [autoDraftShots, setAutoDraftShots] = useState<DirectorShot[]>([]);
     const [autoDraftNarration, setAutoDraftNarration] = useState("");
+    const [autoVoicePreviewing, setAutoVoicePreviewing] = useState(false);
+    const autoVoiceFileRef = useRef<HTMLInputElement | null>(null);
+    const autoVoicePreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+
+    useEffect(() => {
+        if (!autoFilmOpen) return;
+        let cancelled = false;
+        void fetch("/tts/voices", { cache: "no-store" })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data: { cosyReady?: boolean; cosyVoices?: string[]; edgeVoices?: Array<{ id: string; label: string }> } | null) => {
+                if (cancelled || !data) return;
+                setAutoVoiceCatalog({
+                    cosyReady: Boolean(data.cosyReady),
+                    cosyVoices: Array.isArray(data.cosyVoices) ? data.cosyVoices : [],
+                    edgeVoices: Array.isArray(data.edgeVoices) && data.edgeVoices.length ? data.edgeVoices : autoVoiceCatalog.edgeVoices,
+                });
+            })
+            .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [autoFilmOpen]);
+
+    const previewAutoVoice = useCallback(async () => {
+        if (autoVoicePreviewing) {
+            autoVoicePreviewAudioRef.current?.pause();
+            autoVoicePreviewAudioRef.current = null;
+            setAutoVoicePreviewing(false);
+            return;
+        }
+        const sampleText = (autoDraftNarration.trim().split(/\r?\n/).find((l) => l.trim()) || "雨夜老街霓虹闪烁，故事正从这一刻悄然展开。")
+            .replace(/^[^：:]{1,12}[：:]/, "")
+            .slice(0, 60);
+        const useCosy = autoVoiceEngine === "cosy" || (autoVoiceEngine === "auto" && autoVoiceCatalog.cosyReady);
+        const voice = autoVoiceId || (useCosy ? autoVoiceCatalog.cosyVoices[0] || "xiaoni" : autoVoiceCatalog.edgeVoices[0]?.id || "zh-CN-XiaoxiaoNeural");
+        setAutoVoicePreviewing(true);
+        try {
+            const res = await fetch("/tts/audio/speech", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    model: useCosy ? "cosyvoice2" : "edge-tts",
+                    input: sampleText,
+                    voice,
+                    speed: autoVoiceSpeed,
+                    response_format: useCosy ? "wav" : "mp3",
+                }),
+            });
+            if (!res.ok) {
+                const detail = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+                throw new Error(detail?.error?.message || `试听失败（HTTP ${res.status}）`);
+            }
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            const audio = new Audio(url);
+            autoVoicePreviewAudioRef.current = audio;
+            audio.onended = () => {
+                URL.revokeObjectURL(url);
+                setAutoVoicePreviewing(false);
+            };
+            audio.onerror = () => {
+                URL.revokeObjectURL(url);
+                setAutoVoicePreviewing(false);
+            };
+            await audio.play();
+        } catch (error) {
+            setAutoVoicePreviewing(false);
+            message.error(error instanceof Error ? error.message : "音色试听失败");
+        }
+    }, [autoVoicePreviewing, autoDraftNarration, autoVoiceEngine, autoVoiceCatalog, autoVoiceId, autoVoiceSpeed, message]);
     // 智能成片弹窗「配乐 / 角色参考图」下拉
     const autoAudioNodes = useMemo(() => nodes.filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.content), [nodes]);
     const autoImageNodes = useMemo(() => nodes.filter((node) => node.type === CanvasNodeType.Image && (node.metadata?.content || node.metadata?.storageKey)), [nodes]);
@@ -1651,7 +1738,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     /** 时间线导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
     const exportTimeline = useCallback(
         async (clips: TimelineClip[], options: TimelineExportOptions) => {
-            const { ratio, transition, transitionStyle: style, music, burnSubtitles, subtitleStyle } = options;
+            const { ratio, transition, transitionStyle: style, voice, music, burnSubtitles, subtitleStyle } = options;
             if (!clips.length) return;
             setTimeline((prev) => ({ ...prev, exporting: true }));
             const jobId = `stitch-${Date.now()}`;
@@ -1669,6 +1756,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 if (burnSubtitles) {
                     form.append("burnSubtitles", "1");
                     form.append("subtitleStyle", subtitleStyle);
+                }
+                if (voice) {
+                    const voiceBlob = voice.file || (await readStoredBlob(voice.storageKey, voice.url));
+                    if (voiceBlob) {
+                        const ext = voiceBlob.type.includes("wav") ? ".wav" : voiceBlob.type.includes("m4a") ? ".m4a" : ".mp3";
+                        form.append("voice", new File([voiceBlob], voice.name.replace(/\.[^.]+$/, "") + ext, { type: voiceBlob.type || "audio/mpeg" }));
+                        form.append("voiceVolume", String(voice.voiceVolume));
+                        form.append("voiceOriginalVolume", String(voice.originalVolume));
+                    }
                 }
                 if (music) {
                     const musicBlob = music.file || (await readStoredBlob(music.storageKey, music.url));
@@ -2084,7 +2180,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             let music: TimelineMusic | null = musicNode?.metadata?.content
                 ? { url: musicNode.metadata.content, storageKey: musicNode.metadata.storageKey, name: musicNode.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
                 : null;
-            if (!music && autoMatchBgm && !autoAutoVoice) {
+            if (!music && autoMatchBgm) {
                 const totalDurationSec = clips.reduce((sum, clip) => sum + Math.max(1, clip.end - clip.start), 0);
                 let profile = buildVideoBgmProfile({ premise: ctx.sceneText, shots: ctx.shots, genre: ctx.genre, totalDurationSec });
                 jobsStore.updateJob(ctx.jobId, { detail: `正在分析成片画面与节奏，匹配「${profile.label}」配乐…`, progress: 88 });
@@ -2194,20 +2290,50 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     hideBgm();
                 }
             }
-            if (!music && autoAutoVoice) {
-                const narrationScript = (autoDraftOpen && autoDraftNarration.trim()) || ctx.directorPlan?.narration || buildFilmNarration(ctx.sceneText, ctx.genre);
+            let voice: TimelineVoice | null = null;
+            if (autoVoiceMode === "custom") {
+                if (autoVoiceLocalFile) {
+                    voice = {
+                        file: autoVoiceLocalFile,
+                        name: autoVoiceLocalFile.name || "本地配音",
+                        voiceVolume: 1,
+                        originalVolume: autoVoiceAmbient,
+                    };
+                } else if (autoVoiceNodeId) {
+                    const vNode = nodesRef.current.find((node) => node.id === autoVoiceNodeId);
+                    if (vNode?.metadata?.content) {
+                        voice = {
+                            url: vNode.metadata.content,
+                            storageKey: vNode.metadata.storageKey,
+                            name: vNode.title || "画布配音",
+                            voiceVolume: 1,
+                            originalVolume: autoVoiceAmbient,
+                        };
+                    }
+                }
+            } else if (autoVoiceMode === "ai") {
+                const narrationScript = autoDraftNarration.trim() || ctx.directorPlan?.narration || buildFilmNarration(ctx.sceneText, ctx.genre);
                 if (narrationScript.trim()) {
-                    jobsStore.updateJob(ctx.jobId, { detail: "正在合成外部旁白音轨…", progress: 88 });
-                    const hideVoice = message.loading("智能成片：正在合成电影旁白/对白音轨…", 0);
+                    jobsStore.updateJob(ctx.jobId, { detail: "正在合成电影配音轨…", progress: 92 });
+                    const hideVoice = message.loading("智能成片：正在合成电影配音 / 多角色对白…", 0);
                     try {
-                        const health = (await fetch("/tts/health", { method: "POST", cache: "no-store" })
-                            .then((response) => (response.ok ? response.json() : null))
-                            .catch(() => null)) as { ready?: boolean } | null;
-                        const engine = health?.ready ? "cosy" : "edge";
+                        let engine: "cosy" | "edge" = autoVoiceEngine === "edge" ? "edge" : "cosy";
+                        if (autoVoiceEngine === "auto") {
+                            const health = (await fetch("/tts/health", { method: "POST", cache: "no-store" })
+                                .then((response) => (response.ok ? response.json() : null))
+                                .catch(() => null)) as { ready?: boolean } | null;
+                            engine = health?.ready ? "cosy" : "edge";
+                        }
+                        const voicePreset = autoVoiceId ? { 旁白: autoVoiceId } : undefined;
                         const voiceResult = (await fetch("/tts/script", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ text: narrationScript, engine }),
+                            body: JSON.stringify({
+                                text: narrationScript,
+                                engine,
+                                speed: autoVoiceSpeed,
+                                voices: voicePreset,
+                            }),
                         }).then((response) => response.json())) as { audio?: string; error?: { message?: string } };
                         if (voiceResult.audio) {
                             const voiceBlob = await (await fetch(voiceResult.audio)).blob();
@@ -2217,26 +2343,25 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             const voiceNode: CanvasNodeData = {
                                 id: nanoid(),
                                 type: CanvasNodeType.Audio,
-                                title: "电影旁白·对白",
-                                position: { x: ctx.startX - voiceWidth - 64, y: ctx.startY },
+                                title: `电影配音 · ${engine === "cosy" ? "本地真人" : "Edge"}`,
+                                position: { x: ctx.startX - voiceWidth - 64, y: ctx.startY + (music ? audioSpec.height + 32 : 0) },
                                 width: voiceWidth,
                                 height: audioSpec.height,
                                 metadata: audioMetadata(uploadedVoice),
                             };
                             setNodes((prev) => [...prev, voiceNode]);
-                            music = {
+                            voice = {
                                 url: uploadedVoice.url,
                                 storageKey: uploadedVoice.storageKey,
-                                name: voiceNode.title || "电影旁白",
-                                loop: false,
-                                musicVolume: 1,
-                                originalVolume: 0.35,
-                                duck: false,
-                                duckDepth: 0,
+                                name: voiceNode.title || "电影配音",
+                                voiceVolume: 1,
+                                originalVolume: autoVoiceAmbient,
                             };
+                        } else if (voiceResult.error?.message) {
+                            message.warning(`配音合成跳过：${voiceResult.error.message}`);
                         }
                     } catch (error) {
-                        console.warn("智能成片：自动合成旁白失败，退回原片声音", error);
+                        console.warn("智能成片：自动合成配音失败，退回原片声音", error);
                     } finally {
                         hideVoice();
                     }
@@ -2250,11 +2375,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     : { transition: autoTransition === "dissolve" ? 0.25 : 0.2, transitionStyle: autoTransition };
             const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
             jobsStore.updateJob(ctx.jobId, { detail: "正在拼接最终成片…", progress: 94 });
-            await exportTimeline(clips, { ratio: autoRatio, transition: resolvedTrans.transition, transitionStyle: resolvedTrans.transitionStyle, music, burnSubtitles: autoBurnSubtitles, subtitleStyle: "outline" });
+            await exportTimeline(clips, { ratio: autoRatio, transition: resolvedTrans.transition, transitionStyle: resolvedTrans.transitionStyle, voice, music, burnSubtitles: autoBurnSubtitles, subtitleStyle: "outline" });
             const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
             jobsStore.finishJob(ctx.jobId, `已完成 ${ordered.length} 段电影成片`, finalVideo?.id);
         },
-        [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoAutoVoice, autoDraftOpen, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, effectiveConfig, exportTimeline, message],
+        [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, effectiveConfig, exportTimeline, message],
     );
 
     const autoShortFilm = useCallback(async () => {
@@ -2428,7 +2553,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
 
             const characterRefs = resolvedChars.map(({ name, node }) => ({ name, nodeId: node.id }));
-            const useExternalVoice = autoAutoVoice && !autoMusicNodeId;
+            const useExternalVoice = autoVoiceMode !== "none";
             const stripNativeDialogue = (text: string) =>
                 useExternalVoice
                     ? text.replace(/，?台词：[^。\n]+[。]?/g, "，无对白，纯写实环境与动作声效。")
@@ -2618,7 +2743,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoAutoVoice, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
@@ -7078,12 +7203,180 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <Button size="small" className="shrink-0" onClick={() => setFreeBgmOpen(true)}>找配乐</Button>
                     </div>
                     <div className="flex items-center justify-between">
-                        <span className="text-xs text-stone-500" title="未手动指定配乐时，按当前题材自动从免费配乐库匹配一首电影配乐并自动闪避压低">自动匹配对应题材电影配乐（免费配乐库）</span>
-                        <Switch checked={autoMatchBgm} onChange={setAutoMatchBgm} disabled={Boolean(autoMusicNodeId) || autoAutoVoice} />
+                        <span className="text-xs text-stone-500" title="未手动指定配乐时，按视频画面、剧情与时长自动匹配免费配乐库电影配乐，说话时自动闪避压低">自动匹配对应题材电影配乐（免费配乐库 · 说话自动闪避）</span>
+                        <Switch checked={autoMatchBgm} onChange={setAutoMatchBgm} disabled={Boolean(autoMusicNodeId)} />
                     </div>
-                    <div className="flex items-center justify-between">
-                        <span className="text-xs text-stone-500" title="默认关闭以保留视频原生口型对白；开启后会静音原片对白并改用本地音色配纯旁白">额外叠加本地旁白轨（关闭原片对白）</span>
-                        <Switch checked={autoAutoVoice} onChange={setAutoAutoVoice} disabled={Boolean(autoMusicNodeId)} />
+                    {/* 独立配音模块（可与电影配乐三轨同混：原片环境声 + 清晰人声配音 + 自动闪避 BGM） */}
+                    <div className="space-y-2 rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
+                        <input
+                            ref={autoVoiceFileRef}
+                            type="file"
+                            accept="audio/*"
+                            className="hidden"
+                            onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = "";
+                                if (file) {
+                                    setAutoVoiceLocalFile(file);
+                                    setAutoVoiceNodeId("");
+                                    setAutoVoiceMode("custom");
+                                }
+                            }}
+                        />
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">电影配音</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                value={autoVoiceMode}
+                                onChange={(val: "none" | "ai" | "custom") => {
+                                    setAutoVoiceMode(val);
+                                    if (val === "ai" && !autoDraftNarration.trim()) {
+                                        setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
+                                    }
+                                }}
+                                options={[
+                                    { value: "none", label: "保留视频原生对白与环境声（默认）" },
+                                    { value: "ai", label: "AI 多角色配音 / 电影旁白（可与配乐同混）" },
+                                    { value: "custom", label: "复用画布音频 / 上传本地配音" },
+                                ]}
+                            />
+                        </div>
+                        {autoVoiceMode === "ai" ? (
+                            <div className="space-y-2 pt-0.5">
+                                <div className="grid grid-cols-2 gap-2">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="w-12 shrink-0 text-[11px] text-stone-500">引擎</span>
+                                        <Select
+                                            size="small"
+                                            className="min-w-0 flex-1"
+                                            value={autoVoiceEngine}
+                                            onChange={(v: "auto" | "cosy" | "edge") => {
+                                                setAutoVoiceEngine(v);
+                                                setAutoVoiceId("");
+                                            }}
+                                            options={[
+                                                { value: "auto", label: autoVoiceCatalog.cosyReady ? "自动（本地真人优先）" : "自动（Edge 极速）" },
+                                                { value: "cosy", label: `本地真人 CosyVoice2${autoVoiceCatalog.cosyReady ? "" : "（未安装）"}`, disabled: !autoVoiceCatalog.cosyReady },
+                                                { value: "edge", label: "云端 Edge（免费极速）" },
+                                            ]}
+                                        />
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="w-12 shrink-0 text-[11px] text-stone-500">主音色</span>
+                                        <Select
+                                            size="small"
+                                            className="min-w-0 flex-1"
+                                            allowClear
+                                            placeholder="自动分配"
+                                            value={autoVoiceId || undefined}
+                                            onChange={(v) => setAutoVoiceId(v || "")}
+                                            options={
+                                                autoVoiceEngine === "cosy" || (autoVoiceEngine === "auto" && autoVoiceCatalog.cosyReady)
+                                                    ? autoVoiceCatalog.cosyVoices.map((name) => ({ value: name, label: `真人 · ${name}` }))
+                                                    : autoVoiceCatalog.edgeVoices.map((item) => ({ value: item.id, label: item.label }))
+                                            }
+                                        />
+                                        <Button size="small" className="shrink-0" onClick={() => void previewAutoVoice()}>
+                                            {autoVoicePreviewing ? "停止" : "试听"}
+                                        </Button>
+                                    </div>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="w-12 shrink-0 text-[11px] text-stone-500">语速</span>
+                                        <Select
+                                            size="small"
+                                            className="min-w-0 flex-1"
+                                            value={autoVoiceSpeed}
+                                            onChange={setAutoVoiceSpeed}
+                                            options={[
+                                                { value: 0.85, label: "0.85x 沉稳电影感" },
+                                                { value: 1, label: "1.0x 标准语速" },
+                                                { value: 1.15, label: "1.15x 紧凑节奏" },
+                                                { value: 1.25, label: "1.25x 快节奏解说" },
+                                            ]}
+                                        />
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="w-12 shrink-0 text-[11px] text-stone-500">原片声</span>
+                                        <Select
+                                            size="small"
+                                            className="min-w-0 flex-1"
+                                            value={autoVoiceAmbient}
+                                            onChange={setAutoVoiceAmbient}
+                                            options={[
+                                                { value: 0.25, label: "保留 25% 环境声（推荐）" },
+                                                { value: 0, label: "完全静音原片" },
+                                                { value: 0.6, label: "保留 60% 原声" },
+                                            ]}
+                                        />
+                                    </div>
+                                </div>
+                                <div className="space-y-1">
+                                    <div className="flex items-center justify-between text-[11px] text-stone-400">
+                                        <span>配音台词 / 旁白（支持「角色（低声）：台词」自动分音色，留空则按剧情自动生成）</span>
+                                        <button
+                                            type="button"
+                                            className="cursor-pointer text-blue-500 hover:underline"
+                                            onClick={() => setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)))}
+                                        >
+                                            按主题生成台词
+                                        </button>
+                                    </div>
+                                    <Input.TextArea
+                                        rows={2}
+                                        value={autoDraftNarration}
+                                        onChange={(e) => setAutoDraftNarration(e.target.value)}
+                                        placeholder="例如：&#10;旁白（低沉）：雨夜老街，所有秘密都在今夜摊牌。&#10;主角（压低声音）：东西带来了吗？"
+                                    />
+                                </div>
+                            </div>
+                        ) : null}
+                        {autoVoiceMode === "custom" ? (
+                            <div className="space-y-2 pt-0.5">
+                                <div className="flex items-center gap-2">
+                                    {autoVoiceLocalFile ? (
+                                        <div className="flex min-w-0 flex-1 items-center justify-between rounded-md border border-blue-500/40 bg-blue-500/10 px-2 py-0.5 text-xs text-blue-400">
+                                            <span className="truncate">本地配音：{autoVoiceLocalFile.name}</span>
+                                            <button
+                                                type="button"
+                                                className="ml-2 cursor-pointer text-stone-400 hover:text-red-400"
+                                                onClick={() => setAutoVoiceLocalFile(null)}
+                                            >
+                                                清除
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <Select
+                                            size="small"
+                                            className="min-w-0 flex-1"
+                                            allowClear
+                                            placeholder="选择画布上的配音节点（如「配全本」产物）"
+                                            value={autoVoiceNodeId || undefined}
+                                            onChange={(v) => setAutoVoiceNodeId(v || "")}
+                                            options={autoAudioNodes.map((node) => ({ value: node.id, label: node.title || "音频节点" }))}
+                                        />
+                                    )}
+                                    <Button size="small" className="shrink-0" onClick={() => autoVoiceFileRef.current?.click()}>
+                                        传本地配音
+                                    </Button>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <span className="w-14 shrink-0 text-[11px] text-stone-500">原片环境声</span>
+                                    <Select
+                                        size="small"
+                                        className="min-w-0 flex-1"
+                                        value={autoVoiceAmbient}
+                                        onChange={setAutoVoiceAmbient}
+                                        options={[
+                                            { value: 0.25, label: "保留 25% 环境声（推荐）" },
+                                            { value: 0, label: "完全静音原片" },
+                                            { value: 0.6, label: "保留 60% 原声" },
+                                        ]}
+                                    />
+                                </div>
+                            </div>
+                        ) : null}
                     </div>
                     <div className="flex items-center justify-between">
                         <span className="text-xs text-stone-500">成片自动烧字幕</span>
@@ -7195,12 +7488,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     />
                                 </div>
                             ))}
-                            {autoAutoVoice && !autoMusicNodeId ? (
-                                <div className="space-y-1 pt-1">
-                                    <div className="text-[11px] font-medium text-stone-400">电影旁白 / 对白（支持「角色（语气）：台词」）</div>
-                                    <Input.TextArea rows={3} value={autoDraftNarration} onChange={(event) => setAutoDraftNarration(event.target.value)} />
-                                </div>
-                            ) : null}
                         </div>
                     ) : null}
                 </div>

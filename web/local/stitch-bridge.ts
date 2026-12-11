@@ -217,6 +217,25 @@ export function stitchBridge(): Plugin {
                             await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", joined, "-af", "loudnorm=I=-14:TP=-1:LRA=11", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", output], { maxBuffer: 1024 * 1024 * 8 });
                         }
 
+                        // 独立人声配音轨：先于背景音乐混入原片（保留可控比例环境声），后续 BGM 会自动按合成后的人声电平闪避
+                        const voiceTrack = parts.find((part) => part.name === "voice" && part.filename && /\.(mp3|wav|m4a|aac|flac|ogg|opus)$/i.test(part.filename));
+                        if (voiceTrack) {
+                            const voiced = path.join(dir, "voiced.mp4");
+                            const voiceFile = path.join(dir, `voice${path.extname(voiceTrack.filename) || ".mp3"}`);
+                            await writeFile(voiceFile, voiceTrack.data);
+                            const voiceVolume = Number.isFinite(Number(field("voiceVolume"))) && field("voiceVolume") !== "" ? Number(field("voiceVolume")) : 1;
+                            const voiceOriginalVolume = Number.isFinite(Number(field("voiceOriginalVolume"))) && field("voiceOriginalVolume") !== "" ? Number(field("voiceOriginalVolume")) : 0.25;
+                            const filter = voiceOriginalVolume <= 0.001
+                                ? `[1:a]apad,volume=${voiceVolume}[aout]`
+                                : `[0:a]volume=${voiceOriginalVolume}[a0];[1:a]apad,volume=${voiceVolume}[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[aout]`;
+                            await runFfmpeg(
+                                FFMPEG,
+                                ["-y", "-loglevel", "error", "-i", output, "-i", voiceFile, "-filter_complex", filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", voiced],
+                                { maxBuffer: 1024 * 1024 * 16 },
+                            );
+                            output = voiced;
+                        }
+
                         // 背景音乐：循环铺满整条 + 双轨音量 + 自动闪避（说话时把音乐压下去）
                         const music = parts.find((part) => part.name === "music" && part.filename && /\.(mp3|wav|m4a|aac|flac|ogg|opus)$/i.test(part.filename));
                         if (music) {

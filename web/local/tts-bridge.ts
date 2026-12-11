@@ -421,16 +421,17 @@ async function synthesizeDoubao(apiKey: string, model: string, text: string, voi
 }
 
 /** 「配全本」的 Edge 音色轮换：旁白温暖女声，其余男女交替，听得出是不同的人。 */
-const EDGE_SCRIPT_POOL = [
-    "zh-CN-XiaoxiaoNeural",
-    "zh-CN-YunxiNeural",
-    "zh-CN-XiaoyiNeural",
-    "zh-CN-YunjianNeural",
-    "zh-CN-liaoning-XiaobeiNeural",
-    "zh-CN-YunxiaNeural",
-    "zh-CN-shaanxi-XiaoniNeural",
-    "zh-CN-YunyangNeural",
+const EDGE_VOICE_CATALOG: Array<{ id: string; label: string }> = [
+    { id: "zh-CN-XiaoxiaoNeural", label: "晓晓 · 温暖女声（旁白推荐）" },
+    { id: "zh-CN-YunxiNeural", label: "云希 · 沉稳男声（主角/解说）" },
+    { id: "zh-CN-XiaoyiNeural", label: "晓伊 · 灵动女声" },
+    { id: "zh-CN-YunjianNeural", label: "云健 · 磁性男声（古风/动作）" },
+    { id: "zh-CN-liaoning-XiaobeiNeural", label: "晓北 · 东北女声" },
+    { id: "zh-CN-YunxiaNeural", label: "云夏 · 少年男声" },
+    { id: "zh-CN-shaanxi-XiaoniNeural", label: "晓妮 · 陕西女声" },
+    { id: "zh-CN-YunyangNeural", label: "云扬 · 播音男声（新闻/纪录片）" },
 ];
+const EDGE_SCRIPT_POOL = EDGE_VOICE_CATALOG.map((item) => item.id);
 const PCM_RATE = 24000;
 const MAX_SCRIPT_SEGMENTS = 200;
 
@@ -538,6 +539,15 @@ export function ttsBridge(): Plugin {
                 // 只服务本机画布：这个接口会把文本转成语音，不该被外部页面调用。
                 const host = String(req.headers.host || "");
                 if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) return fail("仅允许本机访问", 403);
+                if (url.pathname.endsWith("/voices") && (req.method === "GET" || req.method === "POST")) {
+                    const cosyReady = Boolean(cosyPython()) && existsSync(dataPath("venvs", "cosy-models", "llm.pt"));
+                    const cosyVoices = await cosyVoicePool();
+                    return sendJson(200, {
+                        cosyReady,
+                        cosyVoices,
+                        edgeVoices: EDGE_VOICE_CATALOG,
+                    });
+                }
                 if (req.method !== "POST") return fail("method not allowed", 405);
                 if (url.pathname.endsWith("/health")) {
                     // 只查文件在不在，不加载模型：给「开口」按钮在没装运行时的机器上拦一下，
