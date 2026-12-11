@@ -85,37 +85,67 @@ export function cinemaStyleLine(genre: FilmGenre, ratio = "16:9"): string {
     }
 }
 
-/** 生成两位主要角色的三视图提示词。 */
-export function buildTurnaroundPrompts(premise: string, genreChoice: FilmGenreChoice = "auto"): [string, string] {
+const ROLE_TONE_HINTS: Record<FilmGenre, string> = {
+    suspense: "冷峻都市悬疑电影服饰质感（风衣/夹克/自然做旧面料）",
+    ancient: "考究东方古装历史剧服饰质感（汉服长袍/织锦绣纹/束发发冠）",
+    scifi: "硬核写实科幻电影宇航服/战术制服质感（哑光复合面料与金属卡扣）",
+    twist: "现代都市高端商战影视造型（利落西装/风衣/高级质感配饰）",
+    action: "硬派动作电影实拍服装质感（利落剪裁、便于大幅度动作）",
+    drama: "文艺剧情电影自然日常服饰质感（棉麻/羊绒/风衣）",
+};
+
+const ROLE_PALETTES = [
+    "服装主色调偏向浅灰/米白/月白冷浅色，便于在画面中形成清晰主体",
+    "服装主色调偏向深黑/玄青/炭灰/深红，与主角形成强烈明暗对比",
+    "服装主色调偏向驼色/暖灰/军绿中性质感，造型独立易于区分",
+    "服装主色调偏向靛蓝/酒红/琥珀点缀，带有一处醒目随身配饰",
+    "服装剪裁沉稳厚重，气质老练，与其余角色视觉区分明显",
+    "服装利落神秘，轮廓鲜明，便于多人群戏快速辨认",
+];
+
+/** 为任意第 index 位角色生成三视图定妆提示词（支持单主角或 2~6 位多主角群像）。 */
+export function buildCharacterTurnaroundPrompt(
+    premise: string,
+    roleName: string,
+    roleIndex: number,
+    genreChoice: FilmGenreChoice = "auto",
+    descriptionOverride?: string,
+): string {
     const scene = premise.trim() || "雨夜霓虹老街的秘密接头";
     const genre = detectFilmGenre(scene, genreChoice);
-    const toneHintMap: Record<FilmGenre, string> = {
-        suspense: "冷峻都市悬疑电影服饰质感（风衣/夹克/自然做旧面料）",
-        ancient: "考究东方古装历史剧服饰质感（汉服长袍/织锦绣纹/束发发冠）",
-        scifi: "硬核写实科幻电影宇航服/战术制服质感（哑光复合面料与金属卡扣）",
-        twist: "现代都市高端商战影视造型（利落西装/风衣/高级质感配饰）",
-        action: "硬派动作电影实拍服装质感（利落剪裁、便于大幅度动作）",
-        drama: "文艺剧情电影自然日常服饰质感（棉麻/羊绒/风衣）",
-    };
-    const sharedWorld = `【同片统一画风】${scene}，${toneHintMap[genre]}。`;
-    const hero = `${sharedWorld}请创作「主角」的三视图（服装主色调偏向浅灰/米白/月白冷浅色，便于在画面中形成清晰主体）。${TURNAROUND_COMMON}`;
-    const rival = `${sharedWorld}请创作「对手/第二角色」的三视图（服装主色调偏向深黑/玄青/炭灰/深红，与主角形成强烈明暗对比）。${TURNAROUND_COMMON}`;
-    return [hero, rival];
+    const sharedWorld = `【同片统一画风】${scene}，${ROLE_TONE_HINTS[genre]}。`;
+    const desc = descriptionOverride?.trim()
+        ? `人物设定：${descriptionOverride.trim()}`
+        : ROLE_PALETTES[roleIndex % ROLE_PALETTES.length];
+    return `${sharedWorld}请创作「${roleName || `角色${roleIndex + 1}`}」的三视图（${desc}）。${TURNAROUND_COMMON}`;
 }
 
-/** 电影导演分镜规划提示词：让文本大模型按 Muse 六段式时间轴格式输出电影分镜 JSON。 */
-export function buildDirectorPlanPrompt(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto"): string {
+/** 生成两位主要角色的三视图提示词。 */
+export function buildTurnaroundPrompts(premise: string, genreChoice: FilmGenreChoice = "auto"): [string, string] {
+    return [
+        buildCharacterTurnaroundPrompt(premise, "主角", 0, genreChoice),
+        buildCharacterTurnaroundPrompt(premise, "对手/第二角色", 1, genreChoice),
+    ];
+}
+
+/** 电影导演分镜规划提示词：让文本大模型按 Muse 六段式时间轴格式输出电影分镜 JSON（支持 5s / 10s）。 */
+export function buildDirectorPlanPrompt(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto", shotSeconds = 10): string {
     const topic = premise.trim() || "雨夜霓虹老街的秘密接头";
     const genre = detectFilmGenre(topic, genreChoice);
     const genreLabel = FILM_GENRE_OPTIONS.find((item) => item.value === genre)?.label || genre;
+    const isShort = shotSeconds <= 5;
+    const beatSpec = isShort ? "0-2秒：...\\n2-5秒：..." : "0-3秒：...\\n3-6秒：...\\n6-10秒：...";
+    const beatRule = isShort
+        ? `1. shots 数量严格等于 ${segments}，每段时长 5 秒，内部拆成 2 个紧凑节拍（0-2秒 / 2-5秒），单镜只做一件明确动作，干净利落不臃肿。`
+        : `1. shots 数量严格等于 ${segments}，每段内部必须拆成 3 个秒级节拍（0-3秒 / 3-6秒 / 6-10秒），做到「一镜有起势、有动作/微表情外化、有收束定格」，严禁原地站桩。`;
     return [
-        `你是一位院线电影导演兼摄影指导。请根据主题「${topic}」（题材倾向：${genreLabel}）创作共 ${segments} 段连续电影镜头（每段 10 秒）。`,
+        `你是一位院线电影导演兼摄影指导。请根据主题「${topic}」（题材倾向：${genreLabel}）创作共 ${segments} 段连续电影镜头（每段 ${shotSeconds} 秒）。`,
         "只输出合法 JSON，不要输出任何解释，格式如下：",
-        `{"title":"片名","style":"≤35字摄影美学（色温/光比1:X/焦段/实景光源）","hero":"主角具体年龄、性别、发型、服装面料与主色","rival":"第二角色具体年龄、性别、发型、服装面料与对比色","narration":"2~4句克制电影旁白或对白，每行「旁白（低沉）：...」或「主角（压低声音）：...」","shots":[{"title":"镜1·简名","prompt":"【站位声明】...\\n【时间轴分镜】\\n0-3秒：...\\n3-6秒：...\\n6-10秒：...\\n【声音设计】..."}]}`,
+        `{"title":"片名","style":"≤35字摄影美学（色温/光比1:X/焦段/实景光源）","hero":"主角具体年龄、性别、发型、服装面料与主色","rival":"第二角色具体年龄、性别、发型、服装面料与对比色","narration":"2~4句克制电影旁白或对白，每行「旁白（低沉）：...」或「主角（压低声音）：...」","shots":[{"title":"镜1·简名","prompt":"【站位声明】...\\n【时间轴分镜】\\n${beatSpec}\\n【声音设计】..."}]}`,
         "硬性电影导演铁律：",
-        `1. shots 数量严格等于 ${segments}，每段内部必须拆成 3 个秒级节拍（0-3秒 / 3-6秒 / 6-10秒），做到「一镜有起势、有动作/微表情外化、有收束定格」，严禁原地站桩。`,
+        beatRule,
         "2. 每拍必含细节三铁律：一处环境压迫细节 + 一个可见身体微动作/具象神态（禁抽象情绪词）+ 一个声音或视觉母题；优先侧45°/过肩/微仰微俯，禁呆板平视正脸大特写。",
-        "3. 每段必须写一行【站位声明】锁死「画面左：主角（朝右·手头事务）、画面右：对手（朝左·手头事务），轴线锁定左主右对不越轴」。",
+        "3. 每段必须写一行【站位声明】锁死各角色画面左右位置与朝向，轴线稳定不越轴。",
         "4. 关键节拍可写入1句极短带语气双引号对白（如 `主角（压低声音）：\"东西带来了吗？\"`）。",
         "5. 严禁血腥、无源光、万能雾、塑料肌与字幕水印。",
     ].join("\n");
@@ -392,6 +422,7 @@ const GENRE_POOL: Record<FilmGenre, DirectorShot[]> = {
 
 /**
  * 组装最终可投喂给 Muse / Seedance 视频模型的「Muse 六段式电影提示词」。
+ * 支持任意数量角色（1~6 位）与 5s / 10s 单段时长。
  */
 export function assembleCinemaPrompt(options: {
     shotPrompt: string;
@@ -400,23 +431,38 @@ export function assembleCinemaPrompt(options: {
     ratio: string;
     segmentIndex?: number;
     totalSegments?: number;
+    shotSeconds?: number;
     styleOverride?: string;
-    heroNodeId: string;
-    rivalNodeId: string;
+    heroNodeId?: string;
+    rivalNodeId?: string;
+    characterRefs?: Array<{ name: string; nodeId: string }>;
     tailFrameNodeId?: string;
 }): string {
     const ratioLabel = options.ratio === "9:16" ? "严格 9:16 竖屏画幅" : options.ratio === "1:1" ? "严格 1:1 方形画幅" : "严格 16:9 横屏画幅";
     const segIndex = (options.segmentIndex ?? 0) + 1;
     const total = Math.max(segIndex, options.totalSegments ?? 3);
-    const totalSec = total * 10;
-    const startSec = (segIndex - 1) * 10;
-    const endSec = segIndex * 10;
+    const shotSec = Math.max(3, Math.round(options.shotSeconds || 10));
+    const totalSec = total * shotSec;
+    const startSec = (segIndex - 1) * shotSec;
+    const endSec = segIndex * shotSec;
     const style = options.styleOverride?.trim() || cinemaStyleLine(options.genre, options.ratio);
+
+    const refs: Array<{ name: string; nodeId: string }> =
+        options.characterRefs && options.characterRefs.length > 0
+            ? options.characterRefs.filter((item) => item.nodeId)
+            : [
+                  ...(options.heroNodeId ? [{ name: "主角", nodeId: options.heroNodeId }] : []),
+                  ...(options.rivalNodeId ? [{ name: "对手", nodeId: options.rivalNodeId }] : []),
+              ];
+
+    const charRuleText = refs
+        .map((ref) => `@[node:${ref.nodeId}] 严格锁定「${ref.name}」的面容、性别、发型与服装`)
+        .join("；");
     const refRule = options.tailFrameNodeId
-        ? `参考图分工：@[node:${options.heroNodeId}] 严格锁定「主角」的面容、性别、发型与服装；@[node:${options.rivalNodeId}] 严格锁定「对手」的面容、性别、发型与服装；@[node:${options.tailFrameNodeId}] 仅用于延续上一镜的真实场景色调、天气介质与光线方向，本段必须切换为全新机位与景别，严禁沿用上一镜构图。`
-        : `参考图分工：@[node:${options.heroNodeId}] 严格锁定「主角」的面容、性别、发型与服装；@[node:${options.rivalNodeId}] 严格锁定「对手」的面容、性别、发型与服装，全段不得换脸、改变性别或换装。`;
+        ? `参考图分工：${charRuleText}${charRuleText ? "；" : ""}@[node:${options.tailFrameNodeId}] 仅用于延续上一镜的真实场景色调、天气介质与光线方向，本段必须切换为全新机位与景别，严禁沿用上一镜构图。`
+        : `参考图分工：${charRuleText}${charRuleText ? "，" : ""}全段不得换脸、改变性别或换装。`;
     return [
-        `[${ratioLabel} · 10秒电影片段] 本段为 ${totalSec} 秒电影短片的第 ${segIndex} 段（${startSec}-${endSec}秒），延续同一人物、场景、光线与实拍胶片质感。`,
+        `[${ratioLabel} · ${shotSec}秒电影片段] 本段为 ${totalSec} 秒电影短片的第 ${segIndex} 段（${startSec}-${endSec}秒），延续同一人物、场景、光线与实拍胶片质感。`,
         `场景与画风：${options.scene}；${style}。`,
         refRule,
         options.shotPrompt.trim(),
@@ -424,23 +470,42 @@ export function assembleCinemaPrompt(options: {
     ].join("\n");
 }
 
-/** 分镜提示词列表（字符串数组版）。 */
-export function buildSegmentPrompts(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto"): string[] {
-    return buildSegmentShots(premise, segments, genreChoice).map((shot) => shot.prompt);
+function adaptShotToDuration(prompt: string, shotSeconds: number): string {
+    if (shotSeconds > 5) return prompt;
+    const lines = prompt.split("\n");
+    const out: string[] = [];
+    for (const line of lines) {
+        if (/^0-3秒：/.test(line)) {
+            out.push(line.replace(/^0-3秒：/, "0-2秒："));
+        } else if (/^3-6秒：/.test(line)) {
+            out.push(line.replace(/^3-6秒：/, "2-5秒："));
+        } else if (/^6-10秒：/.test(line)) {
+            continue;
+        } else {
+            out.push(line);
+        }
+    }
+    return out.join("\n");
 }
 
-/** 返回带镜名的电影分镜列表，供弹窗预览微调与画布节点命名。 */
-export function buildSegmentShots(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto"): DirectorShot[] {
+/** 分镜提示词列表（字符串数组版）。 */
+export function buildSegmentPrompts(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto", shotSeconds = 10): string[] {
+    return buildSegmentShots(premise, segments, genreChoice, shotSeconds).map((shot) => shot.prompt);
+}
+
+/** 返回带镜名的电影分镜列表，支持任意段数与 5s / 10s 节拍适配。 */
+export function buildSegmentShots(premise: string, segments = 6, genreChoice: FilmGenreChoice = "auto", shotSeconds = 10): DirectorShot[] {
     const scene = premise.trim() || "雨夜霓虹老街的秘密接头";
     const genre = detectFilmGenre(scene, genreChoice);
     const pool = GENRE_POOL[genre];
+    const count = Math.max(1, Math.round(segments || 1));
 
     const picked: DirectorShot[] = [];
-    for (let index = 0; index < segments; index += 1) {
+    for (let index = 0; index < count; index += 1) {
         const template = pool[index % pool.length];
         picked.push({
             title: template.title.replace(/^镜\d+/, `镜${index + 1}`),
-            prompt: template.prompt,
+            prompt: adaptShotToDuration(template.prompt, shotSeconds),
         });
     }
     return picked;

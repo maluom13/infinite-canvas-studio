@@ -23,7 +23,7 @@ import { burnSubtitles } from "./subtitle-render";
 const run = promisify(execFile);
 const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
 const FFPROBE = process.env.FFPROBE_PATH || "ffprobe";
-const MAX_INPUTS = 12;
+const MAX_INPUTS = 60;
 
 async function readBody(req: import("node:http").IncomingMessage): Promise<Buffer> {
     const chunks: Buffer[] = [];

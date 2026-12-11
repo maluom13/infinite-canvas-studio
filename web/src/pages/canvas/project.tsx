@@ -34,7 +34,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
-import { App, Button, Input, Modal, Radio, Select, Slider, Switch } from "antd";
+import { App, Button, Input, InputNumber, Modal, Radio, Select, Slider, Switch } from "antd";
 import { ModelPicker } from "@/components/model-picker";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { ActiveConnectionPath, ConnectionPath } from "@/components/canvas/canvas-connections";
@@ -65,7 +65,8 @@ import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
-import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenreChoice } from "@/lib/canvas/auto-short-film";
+import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice } from "@/lib/canvas/auto-short-film";
+import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
 import { PromoFilmDialog, type MediaPickerMode, type MediaPickerResult, type PromoFilmItem } from "@/components/canvas/promo-film-dialog";
@@ -390,12 +391,28 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
     const [autoVideoModel, setAutoVideoModel] = useState(effectiveConfig.videoModel || "");
     const [autoSegments, setAutoSegments] = useState(6);
-    const [autoTakes, setAutoTakes] = useState(1);
+    const [autoShotSeconds, setAutoShotSeconds] = useState<5 | 10>(5);
+    const [autoTakes, setAutoTakes] = useState(3);
+    const [autoPickBeforeStitch, setAutoPickBeforeStitch] = useState(true);
     const [autoRatio, setAutoRatio] = useState<"9:16" | "16:9" | "1:1">("16:9");
     const [autoGenre, setAutoGenre] = useState<FilmGenreChoice>("auto");
     const [autoTransition, setAutoTransition] = useState<"auto" | "none" | "fade" | "dissolve">("auto");
-    const [autoHeroNodeId, setAutoHeroNodeId] = useState<string>("");
-    const [autoRivalNodeId, setAutoRivalNodeId] = useState<string>("");
+    const [autoCharacters, setAutoCharacters] = useState<Array<{ id: string; name: string; nodeId: string }>>([
+        { id: "char-1", name: "主角", nodeId: "" },
+        { id: "char-2", name: "对手", nodeId: "" },
+    ]);
+    const [filmSelectOpen, setFilmSelectOpen] = useState(false);
+    const [filmSelectSegments, setFilmSelectSegments] = useState<FilmSegmentCandidates[]>([]);
+    const filmSelectContextRef = useRef<{
+        sceneText: string;
+        shots: DirectorShot[];
+        genre: FilmGenre;
+        startX: number;
+        startY: number;
+        imgWidth: number;
+        jobId: string;
+        directorPlan: DirectorPlan | null;
+    } | null>(null);
     const [autoMusicNodeId, setAutoMusicNodeId] = useState<string>("");
     const [autoMatchBgm, setAutoMatchBgm] = useState(true);
     const [autoBurnSubtitles, setAutoBurnSubtitles] = useState(true);
@@ -1724,8 +1741,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("至少选中两段视频再一键成片");
             return;
         }
-        if (videos.length > 12) {
-            message.warning(`一次最多拼接 12 段视频，当前选中了 ${videos.length} 段，请精简后再试`);
+        if (videos.length > 60) {
+            message.warning(`一次最多拼接 60 段视频，当前选中了 ${videos.length} 段，请精简后再试`);
             return;
         }
         const audio = picked.find((node) => node.type === CanvasNodeType.Audio);
@@ -2000,7 +2017,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
         const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
         if (!isAiConfigReady(textConfig, textConfig.model)) {
-            setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre));
+            setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds));
             setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
             setAutoDraftOpen(true);
             message.info("未配置文本模型，已按内置电影模板生成分镜，可直接微调");
@@ -2009,7 +2026,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoPlanning(true);
         try {
             let raw = "";
-            await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre) }], (delta) => {
+            await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre, autoShotSeconds) }], (delta) => {
                 raw += delta;
             });
             const plan = parseDirectorPlan(raw, autoSegments);
@@ -2018,22 +2035,220 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setAutoDraftShots(plan.shots);
                 setAutoDraftNarration(plan.narration || buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
                 setAutoDraftOpen(true);
-                message.success(`AI 导演已规划 ${plan.shots.length} 段专属分镜，可微调后开始生成`);
+                message.success(`AI 导演已规划 ${plan.shots.length} 段（每段 ${autoShotSeconds}s）专属分镜，可微调后开始生成`);
             } else {
-                setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre));
+                setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds));
                 setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
                 setAutoDraftOpen(true);
                 message.info("导演返回格式不完整，已回退到内置电影分镜模板");
             }
         } catch {
-            setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre));
+            setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds));
             setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
             setAutoDraftOpen(true);
             message.info("文本模型调用失败，已切换内置电影分镜模板");
         } finally {
             setAutoPlanning(false);
         }
-    }, [autoPremise, autoSegments, autoGenre, effectiveConfig, message]);
+    }, [autoPremise, autoSegments, autoShotSeconds, autoGenre, effectiveConfig, message]);
+
+    const finalizeSmartFilm = useCallback(
+        async (
+            ordered: CanvasNodeData[],
+            ctx: {
+                sceneText: string;
+                shots: DirectorShot[];
+                genre: FilmGenre;
+                startX: number;
+                startY: number;
+                imgWidth: number;
+                jobId: string;
+                directorPlan: DirectorPlan | null;
+            },
+        ) => {
+            const jobsStore = useCanvasJobsStore.getState();
+            const clips: TimelineClip[] = ordered.map((node) => {
+                const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
+                const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : autoShotSeconds;
+                return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", storageKey: node.metadata?.storageKey, thumb: "", duration, start: 0, end: duration, keepFull: !hasDuration };
+            });
+
+            const musicNode = autoMusicNodeId ? nodesRef.current.find((node) => node.id === autoMusicNodeId) : undefined;
+            let music: TimelineMusic | null = musicNode?.metadata?.content
+                ? { url: musicNode.metadata.content, storageKey: musicNode.metadata.storageKey, name: musicNode.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
+                : null;
+            if (!music && autoMatchBgm && !autoAutoVoice) {
+                const totalDurationSec = clips.reduce((sum, clip) => sum + Math.max(1, clip.end - clip.start), 0);
+                let profile = buildVideoBgmProfile({ premise: ctx.sceneText, shots: ctx.shots, genre: ctx.genre, totalDurationSec });
+                jobsStore.updateJob(ctx.jobId, { detail: `正在分析成片画面与节奏，匹配「${profile.label}」配乐…`, progress: 88 });
+                const hideBgm = message.loading(`智能成片：正在根据成片画面与时长匹配「${profile.label}」配乐…`, 0);
+                try {
+                    const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+                    if (isAiConfigReady(textConfig, textConfig.model)) {
+                        try {
+                            const sampleNode = ordered[Math.floor(ordered.length / 2)] || ordered[0];
+                            let frameDataUrl = "";
+                            if (sampleNode) {
+                                const sampleBlob = await readStoredBlob(sampleNode.metadata?.storageKey, sampleNode.metadata?.content);
+                                if (sampleBlob) {
+                                    const tmpUrl = URL.createObjectURL(sampleBlob);
+                                    try {
+                                        const frameBlob = await captureVideoFrame(tmpUrl, "first", 0);
+                                        frameDataUrl = await blobToRenderDataUrl(frameBlob, 768);
+                                    } finally {
+                                        URL.revokeObjectURL(tmpUrl);
+                                    }
+                                }
+                            }
+                            const promptText = buildVideoBgmDirectorPrompt(ctx.sceneText, ctx.shots, totalDurationSec);
+                            let rawBgmPlan = "";
+                            await requestImageQuestion(
+                                textConfig,
+                                [
+                                    {
+                                        role: "user",
+                                        content: frameDataUrl
+                                            ? [
+                                                  { type: "text", text: promptText },
+                                                  { type: "image_url", image_url: { url: frameDataUrl } },
+                                              ]
+                                            : promptText,
+                                    },
+                                ],
+                                (delta) => {
+                                    rawBgmPlan += delta;
+                                },
+                            );
+                            const aiPlan = parseVideoBgmDirectorPlan(rawBgmPlan);
+                            if (aiPlan) {
+                                profile = {
+                                    label: aiPlan.label || profile.label,
+                                    queries: [aiPlan.query, ...profile.queries],
+                                    prefer: [...(aiPlan.prefer || []), ...profile.prefer],
+                                    avoid: [...(aiPlan.avoid || []), ...profile.avoid],
+                                    targetDurationSec: totalDurationSec,
+                                };
+                            }
+                        } catch (error) {
+                            console.warn("智能成片：AI 音乐总监分析降级到规则画像", error);
+                        }
+                    }
+
+                    const seen = new Set<string>();
+                    const candidates: BgmCandidate[] = [];
+                    for (const q of [...profile.queries, genreBgmKeyword(ctx.genre)]) {
+                        if (candidates.length >= 12) break;
+                        const searchRes = await fetch(`/local-bgm/search?q=${encodeURIComponent(q)}&category=music`).catch(() => null);
+                        if (!searchRes || !searchRes.ok) continue;
+                        const searchData = (await searchRes.json()) as { items?: BgmCandidate[] };
+                        for (const item of searchData.items || []) {
+                            if (!item.proxyUrl || seen.has(item.id)) continue;
+                            seen.add(item.id);
+                            candidates.push(item);
+                        }
+                    }
+                    const pickedTrack = pickBestBgmTrack(candidates, profile);
+                    if (pickedTrack?.proxyUrl) {
+                        const audioRes = await fetch(pickedTrack.proxyUrl);
+                        if (audioRes.ok) {
+                            const bgmBlob = await audioRes.blob();
+                            const bgmFile = new File([bgmBlob], `${pickedTrack.title.slice(0, 40) || "bgm"}.mp3`, {
+                                type: bgmBlob.type || "audio/mpeg",
+                            });
+                            const uploadedBgm = await uploadMediaFile(bgmFile, "audio");
+                            const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                            const bgmWidth = Math.min(audioSpec.width, ctx.imgWidth);
+                            const bgmNode: CanvasNodeData = {
+                                id: nanoid(),
+                                type: CanvasNodeType.Audio,
+                                title: `配乐 · ${profile.label} · ${pickedTrack.title}`,
+                                position: { x: ctx.startX - bgmWidth - 64, y: ctx.startY },
+                                width: bgmWidth,
+                                height: audioSpec.height,
+                                metadata: audioMetadata(uploadedBgm),
+                            };
+                            setNodes((prev) => [...prev, bgmNode]);
+                            jobsStore.updateJob(ctx.jobId, { detail: `已按视频匹配「${profile.label}」配乐：${pickedTrack.title}`, progress: 91 });
+                            music = {
+                                url: uploadedBgm.url,
+                                storageKey: uploadedBgm.storageKey,
+                                name: pickedTrack.title || "背景音乐",
+                                loop: true,
+                                musicVolume: 0.35,
+                                originalVolume: 1,
+                                duck: true,
+                                duckDepth: 14,
+                            };
+                        }
+                    }
+                } catch (error) {
+                    console.warn("智能成片：自动匹配配乐失败，退回原片声音", error);
+                } finally {
+                    hideBgm();
+                }
+            }
+            if (!music && autoAutoVoice) {
+                const narrationScript = (autoDraftOpen && autoDraftNarration.trim()) || ctx.directorPlan?.narration || buildFilmNarration(ctx.sceneText, ctx.genre);
+                if (narrationScript.trim()) {
+                    jobsStore.updateJob(ctx.jobId, { detail: "正在合成外部旁白音轨…", progress: 88 });
+                    const hideVoice = message.loading("智能成片：正在合成电影旁白/对白音轨…", 0);
+                    try {
+                        const health = (await fetch("/tts/health", { method: "POST", cache: "no-store" })
+                            .then((response) => (response.ok ? response.json() : null))
+                            .catch(() => null)) as { ready?: boolean } | null;
+                        const engine = health?.ready ? "cosy" : "edge";
+                        const voiceResult = (await fetch("/tts/script", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ text: narrationScript, engine }),
+                        }).then((response) => response.json())) as { audio?: string; error?: { message?: string } };
+                        if (voiceResult.audio) {
+                            const voiceBlob = await (await fetch(voiceResult.audio)).blob();
+                            const uploadedVoice = await uploadMediaFile(voiceBlob, "audio");
+                            const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                            const voiceWidth = Math.min(audioSpec.width, ctx.imgWidth);
+                            const voiceNode: CanvasNodeData = {
+                                id: nanoid(),
+                                type: CanvasNodeType.Audio,
+                                title: "电影旁白·对白",
+                                position: { x: ctx.startX - voiceWidth - 64, y: ctx.startY },
+                                width: voiceWidth,
+                                height: audioSpec.height,
+                                metadata: audioMetadata(uploadedVoice),
+                            };
+                            setNodes((prev) => [...prev, voiceNode]);
+                            music = {
+                                url: uploadedVoice.url,
+                                storageKey: uploadedVoice.storageKey,
+                                name: voiceNode.title || "电影旁白",
+                                loop: false,
+                                musicVolume: 1,
+                                originalVolume: 0.35,
+                                duck: false,
+                                duckDepth: 0,
+                            };
+                        }
+                    } catch (error) {
+                        console.warn("智能成片：自动合成旁白失败，退回原片声音", error);
+                    } finally {
+                        hideVoice();
+                    }
+                }
+            }
+
+            const resolvedTrans = autoTransition === "auto"
+                ? defaultTransitionForGenre(ctx.genre)
+                : autoTransition === "none"
+                    ? { transition: 0, transitionStyle: "fade" as const }
+                    : { transition: autoTransition === "dissolve" ? 0.25 : 0.2, transitionStyle: autoTransition };
+            const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
+            jobsStore.updateJob(ctx.jobId, { detail: "正在拼接最终成片…", progress: 94 });
+            await exportTimeline(clips, { ratio: autoRatio, transition: resolvedTrans.transition, transitionStyle: resolvedTrans.transitionStyle, music, burnSubtitles: autoBurnSubtitles, subtitleStyle: "outline" });
+            const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
+            jobsStore.finishJob(ctx.jobId, `已完成 ${ordered.length} 段电影成片`, finalVideo?.id);
+        },
+        [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoAutoVoice, autoDraftOpen, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, effectiveConfig, exportTimeline, message],
+    );
 
     const autoShortFilm = useCallback(async () => {
         const premise = autoPremise.trim();
@@ -2042,11 +2257,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("生成器还没准备好，请稍后重试");
             return;
         }
+        const segmentCount = Math.max(1, Math.min(50, Math.round(autoSegments || 6)));
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
-        const existingHero = autoHeroNodeId ? nodesRef.current.find((item) => item.id === autoHeroNodeId && item.type === CanvasNodeType.Image) : undefined;
-        const existingRival = autoRivalNodeId ? nodesRef.current.find((item) => item.id === autoRivalNodeId && item.type === CanvasNodeType.Image) : undefined;
-        const needImageModel = !existingHero || !existingRival;
+        const activeChars = autoCharacters.length > 0 ? autoCharacters : [{ id: "char-1", name: "主角", nodeId: "" }];
+        const needImageModel = activeChars.some((c) => !c.nodeId || !nodesRef.current.some((n) => n.id === c.nodeId && n.type === CanvasNodeType.Image));
         if ((needImageModel && !imageModel) || !videoModel) {
             message.warning("请先选择可用的图片模型和视频模型");
             return;
@@ -2054,48 +2269,58 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoFilmOpen(false);
         const jobId = `autofilm-${Date.now()}`;
         const jobsStore = useCanvasJobsStore.getState();
-        jobsStore.startJob(jobId, `智能成片 · ${autoSegments} 段`, "正在规划电影分镜与角色设定…", 5);
+        jobsStore.startJob(jobId, `智能成片 · ${segmentCount} 段×${autoShotSeconds}s`, "正在规划电影分镜与多角色设定…", 5);
         const hide = message.loading("智能成片：正在规划电影分镜与角色设定…", 0);
         try {
-            // ① 优先复用弹窗内已规划好的导演分镜；否则若已配文本模型，由 LLM 导演规划；失败平滑降级到内置高反差模板
-            let directorPlan: DirectorPlan | null = autoDirectorPlan && autoDirectorPlan.shots.length === autoSegments ? autoDirectorPlan : null;
+            let directorPlan: DirectorPlan | null = autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
             if (!directorPlan) {
                 const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
                 if (isAiConfigReady(textConfig, textConfig.model)) {
                     try {
                         let raw = "";
-                        await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, autoSegments, autoGenre) }], (delta) => {
+                        await requestImageQuestion(textConfig, [{ role: "user", content: buildDirectorPlanPrompt(premise, segmentCount, autoGenre, autoShotSeconds) }], (delta) => {
                             raw += delta;
                         });
-                        directorPlan = parseDirectorPlan(raw, autoSegments);
+                        directorPlan = parseDirectorPlan(raw, segmentCount);
                     } catch (error) {
                         console.warn("智能成片：导演分镜规划降级到内置模板", error);
                     }
                 }
             }
 
-            const [heroPrompt, rivalPrompt] = directorPlan
-                ? buildTurnaroundPromptsFromPlan(premise, directorPlan)
-                : buildTurnaroundPrompts(premise, autoGenre);
+            const planPair = directorPlan ? buildTurnaroundPromptsFromPlan(premise, directorPlan) : null;
             const imgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
             const startX = nodesRef.current.length ? Math.max(...nodesRef.current.map((item) => item.position.x + item.width)) + 160 : 0;
             const startY = nodesRef.current.length ? Math.min(...nodesRef.current.map((item) => item.position.y)) : 0;
 
-            let heroNode = existingHero;
-            let rivalNode = existingRival;
+            const resolvedChars: Array<{ name: string; node: CanvasNodeData }> = [];
             const newCharNodes: CanvasNodeData[] = [];
-            if (!heroNode) {
-                heroNode = createCanvasNode(CanvasNodeType.Image, { x: startX, y: startY }, { prompt: heroPrompt, model: imageModel });
-                heroNode.title = "主角·三视图";
-                newCharNodes.push(heroNode);
-            }
-            if (!rivalNode) {
-                rivalNode = createCanvasNode(CanvasNodeType.Image, { x: startX, y: startY + imgSpec.height + 80 }, { prompt: rivalPrompt, model: imageModel });
-                rivalNode.title = "对手·三视图";
-                newCharNodes.push(rivalNode);
-            }
+            activeChars.forEach((charSpec, idx) => {
+                const existing = charSpec.nodeId
+                    ? nodesRef.current.find((item) => item.id === charSpec.nodeId && item.type === CanvasNodeType.Image)
+                    : undefined;
+                if (existing) {
+                    resolvedChars.push({ name: charSpec.name.trim() || `角色${idx + 1}`, node: existing });
+                    return;
+                }
+                const roleName = charSpec.name.trim() || (idx === 0 ? "主角" : idx === 1 ? "对手" : `角色${idx + 1}`);
+                const prompt = idx === 0 && planPair
+                    ? planPair[0]
+                    : idx === 1 && planPair
+                        ? planPair[1]
+                        : buildCharacterTurnaroundPrompt(premise, roleName, idx, autoGenre);
+                const created = createCanvasNode(
+                    CanvasNodeType.Image,
+                    { x: startX, y: startY + newCharNodes.length * (imgSpec.height + 72) },
+                    { prompt, model: imageModel },
+                );
+                created.title = `${roleName}·三视图`;
+                newCharNodes.push(created);
+                resolvedChars.push({ name: roleName, node: created });
+            });
+
             if (newCharNodes.length > 0) {
-                jobsStore.updateJob(jobId, { detail: `正在生成角色三视图（${newCharNodes.length} 张）…`, progress: 15 });
+                jobsStore.updateJob(jobId, { detail: `正在生成 ${newCharNodes.length} 位角色三视图…`, progress: 15 });
                 setNodes((prev) => [...prev, ...newCharNodes]);
                 setSelectedNodeIds(new Set(newCharNodes.map((n) => n.id)));
                 await new Promise((resolve) => setTimeout(resolve, 200));
@@ -2105,9 +2330,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 await new Promise((resolve) => setTimeout(resolve, 400));
             }
 
-            const heroDone = nodesRef.current.find((item) => item.id === heroNode!.id)?.metadata?.content || nodesRef.current.find((item) => item.id === heroNode!.id)?.metadata?.storageKey;
-            const rivalDone = nodesRef.current.find((item) => item.id === rivalNode!.id)?.metadata?.content || nodesRef.current.find((item) => item.id === rivalNode!.id)?.metadata?.storageKey;
-            if (!heroDone && !rivalDone) {
+            const anyCharReady = resolvedChars.some(({ node }) => {
+                const live = nodesRef.current.find((item) => item.id === node.id);
+                return Boolean(live?.metadata?.content || live?.metadata?.storageKey);
+            });
+            if (!anyCharReady) {
                 hide();
                 const err = "角色三视图均未生成成功，已停止后续分镜生成；请检查图片模型配置后重试";
                 jobsStore.failJob(jobId, err);
@@ -2115,23 +2342,25 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return;
             }
 
+            const characterRefs = resolvedChars.map(({ name, node }) => ({ name, nodeId: node.id }));
             const useExternalVoice = autoAutoVoice && !autoMusicNodeId;
             const stripNativeDialogue = (text: string) =>
                 useExternalVoice
                     ? text.replace(/，?台词：[^。\n]+[。]?/g, "，无对白，纯写实环境与动作声效。")
                     : text;
-            const userEditedShots = autoDraftOpen && autoDraftShots.length === autoSegments && autoDraftShots.every((item) => item.prompt.trim().length > 0);
+            const userEditedShots = autoDraftOpen && autoDraftShots.length === segmentCount && autoDraftShots.every((item) => item.prompt.trim().length > 0);
             const rawShots = userEditedShots
                 ? autoDraftShots.map((shot, index) => ({ title: shot.title || `镜${index + 1}`, prompt: shot.prompt.trim() }))
                 : directorPlan
                   ? directorPlan.shots
-                  : buildSegmentShots(premise, autoSegments, autoGenre);
+                  : buildSegmentShots(premise, segmentCount, autoGenre, autoShotSeconds);
             const shots = rawShots.map((shot) => ({ ...shot, prompt: stripNativeDialogue(shot.prompt) }));
             const genre = detectFilmGenre(premise, autoGenre);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
             const baseX = startX + imgSpec.width + 260;
             const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", autoRatio) || "720x1280";
+            const rowGap = autoTakes > 1 ? Math.max(cfgSpec.height + 200, 520) : cfgSpec.height + 180;
             const configs = shots.map((shot, index) => {
                 const fullSeg = assembleCinemaPrompt({
                     shotPrompt: shot.prompt,
@@ -2140,18 +2369,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     ratio: autoRatio,
                     segmentIndex: index,
                     totalSegments: shots.length,
+                    shotSeconds: autoShotSeconds,
                     styleOverride: directorPlan?.style,
-                    heroNodeId: heroNode.id,
-                    rivalNodeId: rivalNode.id,
+                    characterRefs,
                 });
                 const created = createCanvasNode(
                     CanvasNodeType.Config,
-                    // 纵向排布配置卡，每张卡右侧自然留出生成视频的空间，互不遮挡
-                    { x: baseX, y: startY + index * (cfgSpec.height + 180) },
+                    { x: baseX, y: startY + index * rowGap },
                     {
                         generationMode: "video",
                         videoMode: "reference",
                         size: targetVideoSize,
+                        seconds: String(autoShotSeconds),
                         prompt: fullSeg,
                         composerContent: fullSeg,
                         model: videoModel,
@@ -2164,21 +2393,21 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setNodes((prev) => [...prev, ...configs]);
             setConnections((prev) => [
                 ...prev,
-                ...configs.flatMap((cfg) => [
-                    { id: nanoid(), fromNodeId: heroNode.id, toNodeId: cfg.id },
-                    { id: nanoid(), fromNodeId: rivalNode.id, toNodeId: cfg.id },
-                ]),
+                ...configs.flatMap((cfg) =>
+                    resolvedChars.map(({ node }) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: cfg.id })),
+                ),
             ]);
             hide();
             await new Promise((resolve) => setTimeout(resolve, 400));
 
             const results: CanvasNodeData[] = [];
-            const hide2 = message.loading(`智能成片：正在逐段生成 ${configs.length} 段电影分镜${directorPlan ? "（已启用导演分镜 + 尾帧衔接）" : ""}${autoTakes > 1 ? `（每段 ${autoTakes} 条候选）` : ""}…`, 0);
+            const segmentTakes: FilmSegmentCandidates[] = [];
+            const hide2 = message.loading(`智能成片：正在逐段生成 ${configs.length} 段（每段 ${autoShotSeconds}s${autoTakes > 1 ? ` × ${autoTakes} 条候选` : ""}）…`, 0);
             for (let index = 0; index < configs.length; index += 1) {
                 const cfg = nodesRef.current.find((item) => item.id === configs[index].id) || configs[index];
                 const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
                 jobsStore.updateJob(jobId, {
-                    detail: `正在生成 ${cfg.title || `镜${index + 1}`}（${index + 1}/${configs.length}）…`,
+                    detail: `正在生成 ${cfg.title || `镜${index + 1}`}（${index + 1}/${configs.length} · ${autoShotSeconds}s×${autoTakes}）…`,
                     progress: Math.round(25 + (index / configs.length) * 60),
                 });
                 try {
@@ -2187,7 +2416,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         return nodesRef.current.filter((node) => edgeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content);
                     };
                     let list: CanvasNodeData[] = [];
-                    // 单段失败时自动重试 1 次，避免偶发网络波动导致成片缺镜
                     for (let attempt = 1; attempt <= 2; attempt += 1) {
                         if (attempt === 2) {
                             jobsStore.updateJob(jobId, {
@@ -2208,9 +2436,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         if (list.length) break;
                     }
                     if (list.length) {
-                        const best = [...list].sort((a, b) => (b.metadata?.durationMs || 0) - (a.metadata?.durationMs || 0))[0];
+                        const sortedTakes = [...list].sort((a, b) => (b.metadata?.durationMs || 0) - (a.metadata?.durationMs || 0));
+                        segmentTakes.push({ segmentIndex: index, title: cfg.title || `镜${index + 1}`, takes: sortedTakes });
+                        const best = sortedTakes[0];
                         results.push(best);
-                        // 尾帧视觉衔接：把本段末帧抽成参考图连给下一段配置，让场景光影与上一镜自然延续
                         const nextCfg = configs[index + 1];
                         if (nextCfg) {
                             try {
@@ -2236,9 +2465,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                             ratio: autoRatio,
                                             segmentIndex: index + 1,
                                             totalSegments: shots.length,
+                                            shotSeconds: autoShotSeconds,
                                             styleOverride: directorPlan?.style,
-                                            heroNodeId: heroNode.id,
-                                            rivalNodeId: rivalNode.id,
+                                            characterRefs,
                                             tailFrameNodeId: tailNode.id,
                                         });
                                         setNodes((prev) => [
@@ -2278,198 +2507,25 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 message.error(err);
                 return;
             }
-            // results 已按第 1..N 段顺序收集，直接按段序拼接
-            const ordered = results;
-            const clips: TimelineClip[] = ordered.map((node) => {
-                const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
-                const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : 10;
-                return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", storageKey: node.metadata?.storageKey, thumb: "", duration, start: 0, end: duration, keepFull: !hasDuration };
-            });
-            // 配乐 / 电影旁白：
-            // 1) 若用户手动选了配乐节点，直接使用；
-            // 2) 未手动选且开启「自动配对应题材配乐」时，按当前题材自动从免费配乐库拉一首对应风格的音乐入画布并做 14dB 自动闪避混音；
-            // 3) 仅在用户主动开启「额外叠加本地旁白轨」且无配乐时，才合成外部 TTS 旁白。
-            const musicNode = autoMusicNodeId ? nodesRef.current.find((node) => node.id === autoMusicNodeId) : undefined;
-            let music: TimelineMusic | null = musicNode?.metadata?.content
-                ? { url: musicNode.metadata.content, storageKey: musicNode.metadata.storageKey, name: musicNode.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
-                : null;
-            if (!music && autoMatchBgm && !autoAutoVoice) {
-                const totalDurationSec = clips.reduce((sum, clip) => sum + Math.max(1, clip.end - clip.start), 0);
-                let profile = buildVideoBgmProfile({ premise: sceneText, shots, genre, totalDurationSec });
-                jobsStore.updateJob(jobId, { detail: `正在分析成片画面与节奏，匹配「${profile.label}」配乐…`, progress: 88 });
-                const hideBgm = message.loading(`智能成片：正在根据成片画面与时长匹配「${profile.label}」配乐…`, 0);
-                try {
-                    // 若已配视觉/文本模型，抽取实际生成视频的关键帧让 AI 音乐总监看画面定曲风
-                    const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
-                    if (isAiConfigReady(textConfig, textConfig.model)) {
-                        try {
-                            const sampleNode = ordered[Math.floor(ordered.length / 2)] || ordered[0];
-                            let frameDataUrl = "";
-                            if (sampleNode) {
-                                const sampleBlob = await readStoredBlob(sampleNode.metadata?.storageKey, sampleNode.metadata?.content);
-                                if (sampleBlob) {
-                                    const tmpUrl = URL.createObjectURL(sampleBlob);
-                                    try {
-                                        const frameBlob = await captureVideoFrame(tmpUrl, "first", 0);
-                                        frameDataUrl = await blobToRenderDataUrl(frameBlob, 768);
-                                    } finally {
-                                        URL.revokeObjectURL(tmpUrl);
-                                    }
-                                }
-                            }
-                            const promptText = buildVideoBgmDirectorPrompt(sceneText, shots, totalDurationSec);
-                            let rawBgmPlan = "";
-                            await requestImageQuestion(
-                                textConfig,
-                                [
-                                    {
-                                        role: "user",
-                                        content: frameDataUrl
-                                            ? [
-                                                  { type: "text", text: promptText },
-                                                  { type: "image_url", image_url: { url: frameDataUrl } },
-                                              ]
-                                            : promptText,
-                                    },
-                                ],
-                                (delta) => {
-                                    rawBgmPlan += delta;
-                                },
-                            );
-                            const aiPlan = parseVideoBgmDirectorPlan(rawBgmPlan);
-                            if (aiPlan) {
-                                profile = {
-                                    label: aiPlan.label || profile.label,
-                                    queries: [aiPlan.query, ...profile.queries],
-                                    prefer: [...(aiPlan.prefer || []), ...profile.prefer],
-                                    avoid: [...(aiPlan.avoid || []), ...profile.avoid],
-                                    targetDurationSec: totalDurationSec,
-                                };
-                            }
-                        } catch (error) {
-                            console.warn("智能成片：AI 音乐总监分析降级到规则画像", error);
-                        }
-                    }
 
-                    // 依次检索精准曲风词与保底词，收集候选后按情绪/乐器/纯音乐/时长综合打分选最佳
-                    const seen = new Set<string>();
-                    const candidates: BgmCandidate[] = [];
-                    for (const q of [...profile.queries, genreBgmKeyword(genre)]) {
-                        if (candidates.length >= 12) break;
-                        const searchRes = await fetch(`/local-bgm/search?q=${encodeURIComponent(q)}&category=music`).catch(() => null);
-                        if (!searchRes || !searchRes.ok) continue;
-                        const searchData = (await searchRes.json()) as { items?: BgmCandidate[] };
-                        for (const item of searchData.items || []) {
-                            if (!item.proxyUrl || seen.has(item.id)) continue;
-                            seen.add(item.id);
-                            candidates.push(item);
-                        }
-                    }
-                    const pickedTrack = pickBestBgmTrack(candidates, profile);
-                    if (pickedTrack?.proxyUrl) {
-                        const audioRes = await fetch(pickedTrack.proxyUrl);
-                        if (audioRes.ok) {
-                            const bgmBlob = await audioRes.blob();
-                            const bgmFile = new File([bgmBlob], `${pickedTrack.title.slice(0, 40) || "bgm"}.mp3`, {
-                                type: bgmBlob.type || "audio/mpeg",
-                            });
-                            const uploadedBgm = await uploadMediaFile(bgmFile, "audio");
-                            const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
-                            const bgmWidth = Math.min(audioSpec.width, imgSpec.width);
-                            const bgmNode: CanvasNodeData = {
-                                id: nanoid(),
-                                type: CanvasNodeType.Audio,
-                                title: `配乐 · ${profile.label} · ${pickedTrack.title}`,
-                                position: { x: startX - bgmWidth - 64, y: startY },
-                                width: bgmWidth,
-                                height: audioSpec.height,
-                                metadata: audioMetadata(uploadedBgm),
-                            };
-                            setNodes((prev) => [...prev, bgmNode]);
-                            jobsStore.updateJob(jobId, { detail: `已按视频匹配「${profile.label}」配乐：${pickedTrack.title}`, progress: 91 });
-                            music = {
-                                url: uploadedBgm.url,
-                                storageKey: uploadedBgm.storageKey,
-                                name: pickedTrack.title || "背景音乐",
-                                loop: true,
-                                musicVolume: 0.35,
-                                originalVolume: 1,
-                                duck: true,
-                                duckDepth: 14,
-                            };
-                        }
-                    }
-                } catch (error) {
-                    console.warn("智能成片：自动匹配配乐失败，退回原片声音", error);
-                } finally {
-                    hideBgm();
-                }
+            const filmCtx = { sceneText, shots, genre, startX, startY, imgWidth: imgSpec.width, jobId, directorPlan };
+            const hasMultiTakes = segmentTakes.some((seg) => seg.takes.length > 1);
+            if (autoPickBeforeStitch && hasMultiTakes) {
+                filmSelectContextRef.current = filmCtx;
+                setFilmSelectSegments(segmentTakes);
+                setFilmSelectOpen(true);
+                jobsStore.updateJob(jobId, { detail: `已生成 ${segmentTakes.length} 段多候选，等待挑片合成…`, progress: 86 });
+                message.success("所有分镜候选已出片！请在弹窗里播放对比，挑出每段最好的一条后一键合成。");
+                return;
             }
-            if (!music && autoAutoVoice) {
-                const narrationScript = (autoDraftOpen && autoDraftNarration.trim()) || directorPlan?.narration || buildFilmNarration(premise, genre);
-                if (narrationScript.trim()) {
-                    jobsStore.updateJob(jobId, { detail: "正在合成外部旁白音轨…", progress: 88 });
-                    const hideVoice = message.loading("智能成片：正在合成电影旁白/对白音轨…", 0);
-                    try {
-                        const health = (await fetch("/tts/health", { method: "POST", cache: "no-store" })
-                            .then((response) => (response.ok ? response.json() : null))
-                            .catch(() => null)) as { ready?: boolean } | null;
-                        const engine = health?.ready ? "cosy" : "edge";
-                        const voiceResult = (await fetch("/tts/script", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ text: narrationScript, engine }),
-                        }).then((response) => response.json())) as { audio?: string; error?: { message?: string } };
-                        if (voiceResult.audio) {
-                            const voiceBlob = await (await fetch(voiceResult.audio)).blob();
-                            const uploadedVoice = await uploadMediaFile(voiceBlob, "audio");
-                            const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
-                            const voiceWidth = Math.min(audioSpec.width, imgSpec.width);
-                            const voiceNode: CanvasNodeData = {
-                                id: nanoid(),
-                                type: CanvasNodeType.Audio,
-                                title: "电影旁白·对白",
-                                position: { x: startX - voiceWidth - 64, y: startY },
-                                width: voiceWidth,
-                                height: audioSpec.height,
-                                metadata: audioMetadata(uploadedVoice),
-                            };
-                            setNodes((prev) => [...prev, voiceNode]);
-                            music = {
-                                url: uploadedVoice.url,
-                                storageKey: uploadedVoice.storageKey,
-                                name: voiceNode.title || "电影旁白",
-                                loop: false,
-                                musicVolume: 1,
-                                originalVolume: 0.35,
-                                duck: false,
-                                duckDepth: 0,
-                            };
-                        }
-                    } catch (error) {
-                        console.warn("智能成片：自动合成旁白失败，退回原片声音", error);
-                    } finally {
-                        hideVoice();
-                    }
-                }
-            }
-            const resolvedTrans = autoTransition === "auto"
-                ? defaultTransitionForGenre(genre)
-                : autoTransition === "none"
-                    ? { transition: 0, transitionStyle: "fade" as const }
-                    : { transition: autoTransition === "dissolve" ? 0.25 : 0.2, transitionStyle: autoTransition };
-            const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
-            jobsStore.updateJob(jobId, { detail: "正在拼接最终成片…", progress: 94 });
-            await exportTimeline(clips, { ratio: autoRatio, transition: resolvedTrans.transition, transitionStyle: resolvedTrans.transitionStyle, music, burnSubtitles: autoBurnSubtitles, subtitleStyle: "outline" });
-            const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
-            jobsStore.finishJob(jobId, `已完成 ${results.length} 段电影成片`, finalVideo?.id);
+            await finalizeSmartFilm(results, filmCtx);
         } catch (error) {
             hide();
             const err = error instanceof Error ? error.message : "智能成片失败";
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoTakes, autoRatio, autoGenre, autoTransition, autoHeroNodeId, autoRivalNodeId, autoMusicNodeId, autoMatchBgm, autoBurnSubtitles, autoAutoVoice, autoDraftOpen, autoDirectorPlan, autoDraftShots, autoDraftNarration, effectiveConfig, exportTimeline, message]);
+    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoCharacters, autoMusicNodeId, autoAutoVoice, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
@@ -6585,20 +6641,42 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             <ModelPicker className="min-w-0 flex-1" config={effectiveConfig} value={autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model} onChange={setAutoVideoModel} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth />
                         </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                         <div className="flex items-center gap-2">
-                            <span className="w-14 shrink-0 text-xs text-stone-500">段数</span>
-                            <Select
-                                className="min-w-0 flex-1"
+                            <span className="w-12 shrink-0 text-xs text-stone-500">段数</span>
+                            <InputNumber
+                                min={1}
+                                max={50}
                                 value={autoSegments}
-                                onChange={(next) => {
+                                onChange={(val) => {
+                                    const next = Math.max(1, Math.min(50, Number(val) || 1));
                                     setAutoSegments(next);
                                     setAutoDirectorPlan(null);
                                     if (autoDraftOpen) {
-                                        setAutoDraftShots(buildSegmentShots(autoPremise, next, autoGenre));
+                                        setAutoDraftShots(buildSegmentShots(autoPremise, next, autoGenre, autoShotSeconds));
                                     }
                                 }}
-                                options={[3, 4, 6, 8].map((n) => ({ value: n, label: `${n} 段（约 ${n * 10} 秒）` }))}
+                                addonAfter="段"
+                                className="flex-1"
+                            />
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">单段时长</span>
+                            <Select
+                                className="min-w-0 flex-1"
+                                value={autoShotSeconds}
+                                onChange={(next) => {
+                                    const sec = next as 5 | 10;
+                                    setAutoShotSeconds(sec);
+                                    setAutoDirectorPlan(null);
+                                    if (autoDraftOpen) {
+                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, sec));
+                                    }
+                                }}
+                                options={[
+                                    { value: 5, label: "5 秒（推荐）" },
+                                    { value: 10, label: "10 秒" },
+                                ]}
                             />
                         </div>
                         <div className="flex items-center gap-2">
@@ -6606,10 +6684,39 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             <Select
                                 className="min-w-0 flex-1"
                                 value={autoTakes}
-                                onChange={setAutoTakes}
-                                options={[1, 2, 3].map((n) => ({ value: n, label: n === 1 ? "1 条" : `${n} 条（自动择优）` }))}
+                                onChange={(next) => {
+                                    setAutoTakes(next);
+                                    if (next >= 2) setAutoPickBeforeStitch(true);
+                                }}
+                                options={[1, 2, 3, 4].map((n) => ({ value: n, label: n === 1 ? "1 条" : `${n} 条候选` }))}
                             />
                         </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500">
+                        <div className="flex items-center gap-1.5">
+                            <span>快捷段数：</span>
+                            {[3, 6, 10, 15].map((n) => (
+                                <button
+                                    key={n}
+                                    type="button"
+                                    onClick={() => {
+                                        setAutoSegments(n);
+                                        setAutoDirectorPlan(null);
+                                        if (autoDraftOpen) {
+                                            setAutoDraftShots(buildSegmentShots(autoPremise, n, autoGenre, autoShotSeconds));
+                                        }
+                                    }}
+                                    className={`cursor-pointer rounded border px-1.5 py-0.5 transition ${
+                                        autoSegments === n
+                                            ? "border-blue-500 bg-blue-500/10 text-blue-500"
+                                            : "border-stone-200 hover:border-blue-400 dark:border-white/15"
+                                    }`}
+                                >
+                                    {n}段
+                                </button>
+                            ))}
+                        </div>
+                        <span>预计总长约 {autoSegments * autoShotSeconds} 秒</span>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                         <div className="flex items-center gap-2">
@@ -6650,36 +6757,77 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 setAutoGenre(next);
                                 setAutoDirectorPlan(null);
                                 if (autoDraftOpen) {
-                                    setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, next));
+                                    setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, next, autoShotSeconds));
                                     setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, next)));
                                 }
                             }}
                             options={FILM_GENRE_OPTIONS}
                         />
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                        <div className="flex items-center gap-2">
-                            <span className="w-14 shrink-0 text-xs text-stone-500">主角图</span>
-                            <Select
-                                className="min-w-0 flex-1"
-                                allowClear
-                                placeholder="自动生成三视图"
-                                value={autoHeroNodeId || undefined}
-                                onChange={(v) => setAutoHeroNodeId(v || "")}
-                                options={autoImageNodes.map((node) => ({ value: node.id, label: node.title || "画布图片" }))}
-                            />
+                    {/* 多角色列表（支持 1~6 位角色，可自由增删或选画布已有图锁脸） */}
+                    <div className="space-y-1.5 rounded-lg border border-stone-200/70 p-2 dark:border-white/10">
+                        <div className="flex items-center justify-between text-xs text-stone-500">
+                            <span>出场角色（1~6 位，留空自动生成三视图）</span>
+                            {autoCharacters.length < 6 ? (
+                                <Button
+                                    size="small"
+                                    type="link"
+                                    className="!h-auto !p-0 !text-xs"
+                                    onClick={() =>
+                                        setAutoCharacters((prev) => [
+                                            ...prev,
+                                            { id: `char-${Date.now()}`, name: `角色${prev.length + 1}`, nodeId: "" },
+                                        ])
+                                    }
+                                >
+                                    + 添加角色
+                                </Button>
+                            ) : null}
                         </div>
-                        <div className="flex items-center gap-2">
-                            <span className="w-14 shrink-0 text-xs text-stone-500">对手图</span>
-                            <Select
-                                className="min-w-0 flex-1"
-                                allowClear
-                                placeholder="自动生成三视图"
-                                value={autoRivalNodeId || undefined}
-                                onChange={(v) => setAutoRivalNodeId(v || "")}
-                                options={autoImageNodes.map((node) => ({ value: node.id, label: node.title || "画布图片" }))}
-                            />
+                        <div className="space-y-1.5">
+                            {autoCharacters.map((char, idx) => (
+                                <div key={char.id} className="flex items-center gap-1.5">
+                                    <Input
+                                        size="small"
+                                        className="!w-24 shrink-0"
+                                        value={char.name}
+                                        placeholder={`角色${idx + 1}`}
+                                        onChange={(event) =>
+                                            setAutoCharacters((prev) =>
+                                                prev.map((item) => (item.id === char.id ? { ...item, name: event.target.value } : item)),
+                                            )
+                                        }
+                                    />
+                                    <Select
+                                        size="small"
+                                        className="min-w-0 flex-1"
+                                        allowClear
+                                        placeholder="自动生成三视图"
+                                        value={char.nodeId || undefined}
+                                        onChange={(val) =>
+                                            setAutoCharacters((prev) =>
+                                                prev.map((item) => (item.id === char.id ? { ...item, nodeId: val || "" } : item)),
+                                            )
+                                        }
+                                        options={autoImageNodes.map((node) => ({ value: node.id, label: node.title || "画布图片" }))}
+                                    />
+                                    {autoCharacters.length > 1 ? (
+                                        <Button
+                                            size="small"
+                                            type="text"
+                                            danger
+                                            onClick={() => setAutoCharacters((prev) => prev.filter((item) => item.id !== char.id))}
+                                        >
+                                            删
+                                        </Button>
+                                    ) : null}
+                                </div>
+                            ))}
                         </div>
+                    </div>
+                    <div className="flex items-center justify-between">
+                        <span className="text-xs text-stone-500" title="开启后，每段生成多条候选时会停下来弹出挑片窗口，让你播放对比选出最好的一条再合成">出完先让我挑候选再合成（多候选推荐）</span>
+                        <Switch checked={autoPickBeforeStitch} onChange={setAutoPickBeforeStitch} disabled={autoTakes <= 1} />
                     </div>
                     <div className="flex items-center gap-2">
                         <span className="w-14 shrink-0 text-xs text-stone-500">配乐</span>
@@ -6796,6 +6944,23 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     ) : null}
                 </div>
             </Modal>
+            <FilmSelectDialog
+                open={filmSelectOpen}
+                segments={filmSelectSegments}
+                onClose={() => {
+                    setFilmSelectOpen(false);
+                    const ctx = filmSelectContextRef.current;
+                    if (ctx) {
+                        useCanvasJobsStore.getState().finishJob(ctx.jobId, `已保留 ${filmSelectSegments.length} 段候选视频在画布上`);
+                    }
+                }}
+                onStitch={(pickedNodes) => {
+                    setFilmSelectOpen(false);
+                    const ctx = filmSelectContextRef.current;
+                    if (!ctx || !pickedNodes.length) return;
+                    void finalizeSmartFilm(pickedNodes, ctx);
+                }}
+            />
             </section>
         </main>
     );

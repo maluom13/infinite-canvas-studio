@@ -157,3 +157,31 @@ test("智能成片：按视频内容与时长智能打分选曲（拒绝画风�
     assert.equal(parsedAi.query, "dark cello suspense");
     assert.equal(parsedAi.label, "暗巷悬疑大提琴");
 });
+
+test("智能成片：支持任意段数（如 12 段）、5s 紧凑双拍与 3 位以上多角色锁脸", () => {
+    const shots12 = buildSegmentShots("雨夜老街三人密谋", 12, "suspense", 5);
+    assert.equal(shots12.length, 12);
+    assert.match(shots12[0].prompt, /0-2秒：/);
+    assert.match(shots12[0].prompt, /2-5秒：/);
+    assert.ok(!shots12[0].prompt.includes("6-10秒："));
+
+    const assembled = assembleCinemaPrompt({
+        shotPrompt: shots12[0].prompt,
+        scene: "雨夜老街三人密谋",
+        genre: "suspense",
+        ratio: "16:9",
+        segmentIndex: 0,
+        totalSegments: 12,
+        shotSeconds: 5,
+        characterRefs: [
+            { name: "主角", nodeId: "c1" },
+            { name: "线人", nodeId: "c2" },
+            { name: "幕后人", nodeId: "c3" },
+        ],
+    });
+    assert.match(assembled, /5秒电影片段/);
+    assert.match(assembled, /60 秒电影短片/);
+    assert.ok(assembled.includes("@[node:c1]"));
+    assert.ok(assembled.includes("@[node:c2]"));
+    assert.ok(assembled.includes("@[node:c3]"));
+});
