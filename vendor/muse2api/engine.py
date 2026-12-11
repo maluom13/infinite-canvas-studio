@@ -1278,6 +1278,7 @@ class MuseEngine:
         deadline = time.time() + timeout
         t_start = time.time()
         stable_src, stable_n = "", 0
+        poster_src, poster_n = "", 0
         last_txt, txt_stable = "", 0
         refusal_last, refusal_stable = "", 0
         seen_stop = False
@@ -1361,6 +1362,29 @@ class MuseEngine:
             has_stop = bool(st.get("stop"))
             path = st.get("path") or ""
             seen_stop = seen_stop or has_stop
+            if expect == "video" and not att and not has_stop:
+                # 仅在生成完全结束（Stop 按钮消失）后，若聊天气泡里稳定出现新版 presentation-video 封面卡片，
+                # 再交由 _full_video_src（仅查弹窗内 <video>）或 _download_fallback（点卡片下载按钮）取真正成品。
+                video_cards = [
+                    a for a in atts
+                    if "video" in (a.get("tid") or "").lower()
+                    and (a.get("src") or "")
+                    and (a.get("src") or "") not in baseline_sources
+                ]
+                if video_cards:
+                    card = video_cards[-1]
+                    c_src = card.get("src") or ""
+                    if c_src == poster_src:
+                        poster_n += 1
+                    else:
+                        poster_src, poster_n = c_src, 0
+                    if poster_n >= 4:
+                        card["_posterOnly"] = True
+                        return card
+                else:
+                    poster_src, poster_n = "", 0
+            else:
+                poster_src, poster_n = "", 0
             state = (cur_cnt, cur_txt, len(atts), has_stop, path)
             if previous_state is None or state != previous_state:
                 last_activity = time.time()
@@ -1768,6 +1792,60 @@ class MuseEngine:
             log.warning("查看器里没有出现比 %sx%s 更大的图片，先返回缩略图", w, h)
         return best
 
+    _VIEWER_VID_JS = r"""(function(exclude){
+      var skip = new Set(exclude || []);
+      var best = null;
+      // 严禁全局扫 document.querySelectorAll('video')（会误抓 Muse 页面自带的 4 秒毛绒吉祥物 <video>！）
+      // 只认点开查看器后在弹窗 [role=dialog] / [aria-modal=true] 里新挂载的 <video>。
+      document.querySelectorAll('[role=dialog] video, [aria-modal=true] video').forEach(function(v){
+        var s = v.currentSrc || v.src || '';
+        if(!s){
+          var se = v.querySelector('source[src]');
+          if(se) s = se.src || '';
+        }
+        if(!s || skip.has(s)) return;
+        var area = (v.videoWidth || 0) * (v.videoHeight || 0);
+        if(!best || area > best.area){
+          best = {src: s, w: v.videoWidth || 0, h: v.videoHeight || 0, area: area, dialog: true};
+        }
+      });
+      return JSON.stringify(best);
+    })(%s)"""
+
+    def _full_video_src(self, att: dict, baseline_sources: set | None = None, timeout: float = 20.0) -> dict | None:
+        """点开聊天气泡里的视频封面卡片，只从弹出的查看器弹窗里取真正的 <video> 源地址。"""
+        src = att.get("src") or ""
+        if not src:
+            return None
+        try:
+            opened = self.page.js(self._OPEN_VIEWER_JS % json.dumps(src))
+        except Exception as exc:  # noqa: BLE001
+            opened = "error: %s" % type(exc).__name__
+        if opened != "clicked":
+            log.warning("视频卡片未能点开查看器（%s），将尝试下载兜底", opened)
+            return None
+        exclude = list(baseline_sources or ())
+        best, stable = None, 0
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(0.5)
+            try:
+                raw = self.page.js(self._VIEWER_VID_JS % json.dumps(exclude))
+                cur = json.loads(raw) if raw else None
+            except Exception:  # noqa: BLE001
+                cur = None
+            if not cur or not cur.get("src"):
+                continue
+            if cur.get("w", 0) > 0 and cur.get("h", 0) > 0:
+                return cur
+            if best and cur["src"] == best["src"]:
+                stable += 1
+            else:
+                best, stable = cur, 0
+            if stable >= 2:
+                break
+        return best
+
     def _close_viewer(self):
         try:
             self.page.js(self._CLOSE_VIEWER_JS)
@@ -2090,8 +2168,20 @@ class MuseEngine:
                     data = mime = url = None
                     log.warning("原图读取失败，改用缩略图")
                 self._close_viewer()
+            elif expect == "video" and (att.get("_posterOnly") or not att.get("vSrc")):
+                full_vid = self._full_video_src(att, baseline_sources)
+                if full_vid and full_vid.get("src"):
+                    try:
+                        data, mime, url = self.extract_bytes(full_vid["src"], expect="video")
+                        if full_vid.get("w") and full_vid.get("h"):
+                            out_w, out_h = full_vid["w"], full_vid["h"]
+                        log.info("从视频查看器取到成品视频 %sx%s", out_w, out_h)
+                    except Exception:  # noqa: BLE001
+                        data = mime = url = None
+                        log.warning("从视频查看器读取视频失败，改走下载兜底")
+                self._close_viewer()
             try:
-                if not data:
+                if not data and not (expect == "video" and att.get("_posterOnly")):
                     data, mime, url = self.extract_bytes(selected_src, expect=expect)
             except Exception:  # noqa: BLE001
                 self._debug_dump("extract-fail")

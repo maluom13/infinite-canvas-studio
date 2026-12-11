@@ -697,6 +697,17 @@ async function startMuseService(home: string): Promise<{ ok: boolean; message: s
     const python = resolve(home, "venv", "Scripts", "python.exe");
     if (!existsSync(python)) return { ok: false, message: "Muse 服务还没安装（缺少运行环境）。请先点「一键安装 Muse 通道」。" };
 
+    // 每次启动托管 Muse2API 前，自动把随包更新的 vendor/muse2api 源码同步到运行目录（不碰 .env、data、venv），
+    // 确保老用户更新画布版本后立即获得最新 engine.py 修复（如 muse.ai 改版适配）。
+    const vendorDir = resolve(projectRoot, "vendor", "muse2api");
+    if (existsSync(resolve(vendorDir, "engine.py")) && resolve(home).toLowerCase() === resolve(projectRoot, "muse2api").toLowerCase()) {
+        try {
+            copyMuseSource(vendorDir, home);
+        } catch {
+            // 同步失败不阻塞启动
+        }
+    }
+
     const logDir = resolve(home, "logs");
     mkdirSync(logDir, { recursive: true });
     const logFile = resolve(logDir, "service.log");
