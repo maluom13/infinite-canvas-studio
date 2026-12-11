@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
-import { assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, detectFilmGenre, genreBgmKeyword, parseDirectorPlan } from "./auto-short-film";
+import { assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmProfile, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack } from "./auto-short-film";
 
 if (typeof globalThis.localStorage === "undefined") {
     const store = new Map<string, string>();
@@ -133,4 +133,27 @@ test("智能成片：电影导演规划 JSON 解析与角色设定注入", () =>
     const [heroPrompt, rivalPrompt] = buildTurnaroundPromptsFromPlan("雨夜咖啡馆重逢", plan);
     assert.match(heroPrompt, /米白风衣/);
     assert.match(rivalPrompt, /深灰大衣/);
+});
+
+test("智能成片：按视频内容与时长智能打分选曲（拒绝画风不搭曲目）", () => {
+    const palaceProfile = buildVideoBgmProfile({
+        premise: "雪夜紫禁城偏殿，红衣女谋士与玄袍权臣在烛火棋局前暗战密旨",
+        genre: "ancient",
+        totalDurationSec: 30,
+    });
+    assert.equal(palaceProfile.label, "古风权谋沉郁");
+    const pickedPalace = pickBestBgmTrack(
+        [
+            { id: "1", title: "Chinese Dragon Dance Festival", durationMs: 120_000, proxyUrl: "/p/1", tags: ["happy", "dance"] },
+            { id: "2", title: "Melancholic Guzheng & Bamboo Flute Underscore", durationMs: 95_000, proxyUrl: "/p/2", tags: ["chinese", "cinematic", "instrumental"] },
+            { id: "3", title: "Short Bell SFX", durationMs: 6_000, proxyUrl: "/p/3", tags: ["chinese"] },
+        ],
+        palaceProfile,
+    );
+    assert.equal(pickedPalace?.id, "2");
+
+    const parsedAi = parseVideoBgmDirectorPlan('```json\n{"label":"暗巷悬疑大提琴","query":"dark cello suspense","prefer":["cello","dark"],"avoid":["happy","dance"]}\n```');
+    assert.ok(parsedAi);
+    assert.equal(parsedAi.query, "dark cello suspense");
+    assert.equal(parsedAi.label, "暗巷悬疑大提琴");
 });

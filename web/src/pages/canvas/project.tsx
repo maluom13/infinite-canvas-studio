@@ -65,7 +65,7 @@ import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
-import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, type DirectorPlan, type DirectorShot, type FilmGenreChoice } from "@/lib/canvas/auto-short-film";
+import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, assembleCinemaPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenreChoice } from "@/lib/canvas/auto-short-film";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
 import { PromoFilmDialog, type MediaPickerMode, type MediaPickerResult, type PromoFilmItem } from "@/components/canvas/promo-film-dialog";
@@ -2294,17 +2294,78 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ? { url: musicNode.metadata.content, storageKey: musicNode.metadata.storageKey, name: musicNode.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
                 : null;
             if (!music && autoMatchBgm && !autoAutoVoice) {
-                const keyword = genreBgmKeyword(genre);
-                jobsStore.updateJob(jobId, { detail: `正在自动匹配「${keyword}」题材电影配乐…`, progress: 88 });
-                const hideBgm = message.loading(`智能成片：正在匹配「${keyword}」电影配乐…`, 0);
+                const totalDurationSec = clips.reduce((sum, clip) => sum + Math.max(1, clip.end - clip.start), 0);
+                let profile = buildVideoBgmProfile({ premise: sceneText, shots, genre, totalDurationSec });
+                jobsStore.updateJob(jobId, { detail: `正在分析成片画面与节奏，匹配「${profile.label}」配乐…`, progress: 88 });
+                const hideBgm = message.loading(`智能成片：正在根据成片画面与时长匹配「${profile.label}」配乐…`, 0);
                 try {
-                    const searchRes = await fetch(`/local-bgm/search?q=${encodeURIComponent(keyword)}&category=music`);
-                    const searchData = (await searchRes.json()) as {
-                        items?: Array<{ id: string; title: string; durationMs: number; proxyUrl: string }>;
-                    };
-                    const tracks = searchData.items || [];
-                    const pickedTrack =
-                        tracks.find((item) => item.durationMs >= 25_000 && item.durationMs <= 240_000) || tracks[0];
+                    // 若已配视觉/文本模型，抽取实际生成视频的关键帧让 AI 音乐总监看画面定曲风
+                    const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+                    if (isAiConfigReady(textConfig, textConfig.model)) {
+                        try {
+                            const sampleNode = ordered[Math.floor(ordered.length / 2)] || ordered[0];
+                            let frameDataUrl = "";
+                            if (sampleNode) {
+                                const sampleBlob = await readStoredBlob(sampleNode.metadata?.storageKey, sampleNode.metadata?.content);
+                                if (sampleBlob) {
+                                    const tmpUrl = URL.createObjectURL(sampleBlob);
+                                    try {
+                                        const frameBlob = await captureVideoFrame(tmpUrl, "first", 0);
+                                        frameDataUrl = await blobToRenderDataUrl(frameBlob, 768);
+                                    } finally {
+                                        URL.revokeObjectURL(tmpUrl);
+                                    }
+                                }
+                            }
+                            const promptText = buildVideoBgmDirectorPrompt(sceneText, shots, totalDurationSec);
+                            let rawBgmPlan = "";
+                            await requestImageQuestion(
+                                textConfig,
+                                [
+                                    {
+                                        role: "user",
+                                        content: frameDataUrl
+                                            ? [
+                                                  { type: "text", text: promptText },
+                                                  { type: "image_url", image_url: { url: frameDataUrl } },
+                                              ]
+                                            : promptText,
+                                    },
+                                ],
+                                (delta) => {
+                                    rawBgmPlan += delta;
+                                },
+                            );
+                            const aiPlan = parseVideoBgmDirectorPlan(rawBgmPlan);
+                            if (aiPlan) {
+                                profile = {
+                                    label: aiPlan.label || profile.label,
+                                    queries: [aiPlan.query, ...profile.queries],
+                                    prefer: [...(aiPlan.prefer || []), ...profile.prefer],
+                                    avoid: [...(aiPlan.avoid || []), ...profile.avoid],
+                                    targetDurationSec: totalDurationSec,
+                                };
+                            }
+                        } catch (error) {
+                            console.warn("智能成片：AI 音乐总监分析降级到规则画像", error);
+                        }
+                    }
+
+                    // 依次检索精准曲风词与保底词，收集候选后按情绪/乐器/纯音乐/时长综合打分选最佳
+                    const seen = new Set<string>();
+                    const candidates: BgmCandidate[] = [];
+                    for (const q of [...profile.queries, genreBgmKeyword(genre)]) {
+                        if (candidates.length >= 12) break;
+                        const searchRes = await fetch(`/local-bgm/search?q=${encodeURIComponent(q)}&category=music`).catch(() => null);
+                        if (!searchRes || !searchRes.ok) continue;
+                        const searchData = (await searchRes.json()) as { items?: BgmCandidate[] };
+                        for (const item of searchData.items || []) {
+                            if (!item.proxyUrl || seen.has(item.id)) continue;
+                            seen.add(item.id);
+                            candidates.push(item);
+                        }
+                    }
+                    const pickedTrack = pickBestBgmTrack(candidates, profile);
                     if (pickedTrack?.proxyUrl) {
                         const audioRes = await fetch(pickedTrack.proxyUrl);
                         if (audioRes.ok) {
@@ -2318,13 +2379,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             const bgmNode: CanvasNodeData = {
                                 id: nanoid(),
                                 type: CanvasNodeType.Audio,
-                                title: `配乐 · ${pickedTrack.title}`,
+                                title: `配乐 · ${profile.label} · ${pickedTrack.title}`,
                                 position: { x: startX - bgmWidth - 64, y: startY },
                                 width: bgmWidth,
                                 height: audioSpec.height,
                                 metadata: audioMetadata(uploadedBgm),
                             };
                             setNodes((prev) => [...prev, bgmNode]);
+                            jobsStore.updateJob(jobId, { detail: `已按视频匹配「${profile.label}」配乐：${pickedTrack.title}`, progress: 91 });
                             music = {
                                 url: uploadedBgm.url,
                                 storageKey: uploadedBgm.storageKey,

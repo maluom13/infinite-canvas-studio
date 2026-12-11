@@ -464,6 +464,236 @@ export function genreBgmKeyword(genre: FilmGenre): string {
     }
 }
 
+export type BgmCandidate = {
+    id: string;
+    title: string;
+    durationMs: number;
+    proxyUrl: string;
+    tags?: string[];
+};
+
+export type VideoBgmProfile = {
+    label: string;
+    queries: string[];
+    prefer: string[];
+    avoid: string[];
+    targetDurationSec: number;
+};
+
+const INSTRUMENTAL_HINTS = ["instrumental", "cinematic", "soundtrack", "film", "score", "bgm", "underscore", "ambient", "orchestral", "piano", "theme", "atmosphere"];
+const VOCAL_CLASH_HINTS = ["vocal", "vocals", "singing", "lyrics", "rap", "hiphop", "podcast", "speech", "spoken", "voiceover", "acapella", "karaoke"];
+
+/**
+ * 根据实际生成的视频主题、各段分镜内容、题材与视频总时长，推导最贴合的配乐画像（检索词 + 偏好词 + 排斥词）。
+ * 解决以前只按 6 大题材固定拿第 1 首（比如深宫权谋误配欢快舞龙曲）的问题。
+ */
+export function buildVideoBgmProfile(options: {
+    premise: string;
+    shots?: Array<{ title?: string; prompt: string }>;
+    genre?: FilmGenre;
+    totalDurationSec?: number;
+}): VideoBgmProfile {
+    const genre = options.genre || detectFilmGenre(options.premise);
+    const combined = `${options.premise || ""} ${(options.shots || []).map((s) => `${s.title || ""} ${s.prompt || ""}`).join(" ")}`;
+    const targetDurationSec = Math.max(10, Math.round(options.totalDurationSec || 30));
+
+    if (/恐怖|惊悚|鬼|诡异|丧尸|密室逃脱|血迹|尖叫/.test(combined)) {
+        return {
+            label: "暗黑惊悚氛围",
+            queries: ["dark horror ambient", "dark suspense"],
+            prefer: ["horror", "dark", "eerie", "creepy", "thriller", "suspense", "ambient", "tension"],
+            avoid: ["happy", "dance", "party", "upbeat", "comedy", "wedding", "christmas", "lullaby"],
+            targetDurationSec,
+        };
+    }
+    if (/悲伤|催泪|离别|去世|哭泣|失恋|遗憾|告别|孤单/.test(combined)) {
+        return {
+            label: "伤感抒情钢琴",
+            queries: ["sad emotional piano", "melancholic cinematic"],
+            prefer: ["sad", "melancholic", "emotional", "piano", "cello", "strings", "slow", "cinematic"],
+            avoid: ["happy", "dance", "party", "upbeat", "rock", "edm", "trap", "festival"],
+            targetDurationSec,
+        };
+    }
+    if (/搞笑|喜剧|沙雕|萌宠|小奶猫|可爱|美食|日常vlog|旅行/.test(combined)) {
+        return {
+            label: "轻快治愈原声",
+            queries: ["happy acoustic guitar", "warm ukulele"],
+            prefer: ["happy", "acoustic", "warm", "light", "playful", "cheerful", "guitar", "piano"],
+            avoid: ["horror", "dark", "metal", "aggressive", "creepy", "battle", "death"],
+            targetDurationSec,
+        };
+    }
+    if (/咖啡馆|爵士|酒馆|微醺|午后|书店/.test(combined)) {
+        return {
+            label: "慵懒爵士氛围",
+            queries: ["chill jazz piano", "lofi jazz"],
+            prefer: ["jazz", "chill", "lofi", "piano", "saxophone", "cafe", "warm", "smooth"],
+            avoid: ["horror", "metal", "epic", "battle", "aggressive", "edm", "dubstep"],
+            targetDurationSec,
+        };
+    }
+    if (genre === "ancient" || /紫禁城|宫廷|权谋|雪夜|朝堂|密旨|古风|古装|锦衣卫|长安/.test(combined)) {
+        const isMartial = /竹林|剑客|刀剑|武侠|刺客|交锋|追杀|决战/.test(combined);
+        return isMartial
+            ? {
+                  label: "古风武侠鼓点",
+                  queries: ["chinese epic drum", "oriental cinematic"],
+                  prefer: ["chinese", "oriental", "epic", "drum", "action", "cinematic", "guzheng", "martial"],
+                  avoid: ["dance", "dragon", "festival", "happy", "party", "christmas", "edm", "disco", "pop"],
+                  targetDurationSec,
+              }
+            : {
+                  label: "古风权谋沉郁",
+                  queries: ["chinese guzheng flute", "oriental ambient"],
+                  prefer: ["guzheng", "flute", "chinese", "oriental", "ambient", "dramatic", "melancholic", "cinematic", "traditional"],
+                  avoid: ["dance", "dragon", "festival", "happy", "party", "christmas", "edm", "disco", "upbeat"],
+                  targetDurationSec,
+              };
+    }
+    if (genre === "scifi") {
+        return {
+            label: "科幻太空合成器",
+            queries: ["scifi synth cinematic", "space ambient"],
+            prefer: ["scifi", "space", "synth", "cyber", "electronic", "cinematic", "ambient", "future", "dark"],
+            avoid: ["acoustic", "folk", "country", "wedding", "christmas", "happy", "dance"],
+            targetDurationSec,
+        };
+    }
+    if (genre === "action") {
+        return {
+            label: "动作史诗打击乐",
+            queries: ["epic action trailer", "intense cinematic percussion"],
+            prefer: ["action", "epic", "trailer", "percussion", "drum", "intense", "chase", "cinematic", "tension"],
+            avoid: ["lullaby", "wedding", "christmas", "comedy", "chill", "sleep", "meditation"],
+            targetDurationSec,
+        };
+    }
+    if (genre === "twist") {
+        return {
+            label: "强冲突悬念节奏",
+            queries: ["dramatic tension cinematic", "dark pulse thriller"],
+            prefer: ["tension", "dramatic", "thriller", "pulse", "modern", "cinematic", "suspense", "dark"],
+            avoid: ["happy", "lullaby", "wedding", "christmas", "festival", "dance"],
+            targetDurationSec,
+        };
+    }
+    if (genre === "suspense") {
+        return {
+            label: "雨夜暗黑悬疑",
+            queries: ["dark suspense thriller", "noir mystery ambient"],
+            prefer: ["suspense", "dark", "thriller", "mystery", "noir", "rain", "ambient", "cinematic", "tension"],
+            avoid: ["happy", "dance", "party", "upbeat", "comedy", "wedding", "christmas", "festival"],
+            targetDurationSec,
+        };
+    }
+    return {
+        label: "都市温情钢琴",
+        queries: ["emotional piano cinematic", "warm ambient piano"],
+        prefer: ["piano", "emotional", "warm", "cinematic", "ambient", "gentle", "soft", "acoustic"],
+        avoid: ["horror", "metal", "aggressive", "battle", "creepy", "dubstep"],
+        targetDurationSec,
+    };
+}
+
+/** 让视觉/文本模型看一眼实际生成的视频关键帧与分镜，返回精准英文配乐搜索词与偏好/排斥标签。 */
+export function buildVideoBgmDirectorPrompt(
+    premise: string,
+    shots: Array<{ title?: string; prompt: string }>,
+    totalDurationSec: number,
+): string {
+    const summary = shots
+        .slice(0, 6)
+        .map((shot, idx) => `${idx + 1}. ${shot.title || `镜${idx + 1}`}: ${shot.prompt.slice(0, 80)}`)
+        .join("\n");
+    return [
+        `你是院线电影音乐总监。请结合附带的视频实际画面与以下分镜，为这条约 ${Math.round(totalDurationSec)} 秒的短片挑选最贴合的背景纯音乐检索词。`,
+        `主题：${premise || "电影短片"}`,
+        summary ? `分镜摘要：\n${summary}` : "",
+        "只输出一个 JSON 对象，不要解释，不要 markdown 代码块：",
+        '{"label":"4到8字中文曲风名","query":"2到3个英文检索词(适合Openverse/Jamendo纯音乐)","prefer":["3到6个英文正面情绪或乐器词"],"avoid":["3到6个明显不搭的英文排斥词如happy/dance/festival等"]}',
+    ]
+        .filter(Boolean)
+        .join("\n");
+}
+
+/** 解析 AI 音乐总监返回的 JSON，容错代码块或前后缀文字。 */
+export function parseVideoBgmDirectorPlan(
+    raw: string,
+): { label?: string; query: string; prefer?: string[]; avoid?: string[] } | null {
+    const cleaned = String(raw || "").replace(/```json|```/gi, "").trim();
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try {
+        const parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+        const query = String(parsed.query || "").trim();
+        if (!query || query.length > 60) return null;
+        const toList = (val: unknown) =>
+            Array.isArray(val) ? val.map((item) => String(item || "").trim().toLowerCase()).filter(Boolean).slice(0, 8) : undefined;
+        return {
+            label: String(parsed.label || "").trim().slice(0, 16) || undefined,
+            query,
+            prefer: toList(parsed.prefer),
+            avoid: toList(parsed.avoid),
+        };
+    } catch {
+        return null;
+    }
+}
+
+/** 按视频配乐画像对候选曲目综合打分，返回最契合画面情绪、纯音乐优先且时长匹配的最佳曲目。 */
+export function pickBestBgmTrack(tracks: BgmCandidate[], profile: VideoBgmProfile): BgmCandidate | null {
+    if (!tracks.length) return null;
+    const prefer = profile.prefer.map((w) => w.toLowerCase());
+    const avoid = profile.avoid.map((w) => w.toLowerCase());
+    const targetSec = Math.max(10, profile.targetDurationSec || 30);
+
+    let best: BgmCandidate = tracks[0];
+    let bestScore = -Infinity;
+
+    for (const track of tracks) {
+        const haystack = `${track.title || ""} ${(track.tags || []).join(" ")}`.toLowerCase();
+        let score = 0;
+
+        for (const word of prefer) {
+            if (word && haystack.includes(word)) score += 4;
+        }
+        for (const word of avoid) {
+            if (word && haystack.includes(word)) score -= 8;
+        }
+        for (const word of INSTRUMENTAL_HINTS) {
+            if (haystack.includes(word)) {
+                score += 2;
+                break;
+            }
+        }
+        for (const word of VOCAL_CLASH_HINTS) {
+            if (haystack.includes(word)) {
+                score -= 4;
+                break;
+            }
+        }
+
+        const durSec = (track.durationMs || 0) / 1000;
+        if (durSec >= targetSec && durSec <= Math.max(240, targetSec * 5)) {
+            score += 6;
+        } else if (durSec >= Math.max(20, targetSec * 0.5) && durSec < targetSec) {
+            score += 2;
+        } else if (durSec > 0 && durSec < 15) {
+            score -= 6;
+        } else if (durSec > 360) {
+            score -= 2;
+        }
+
+        if (score > bestScore) {
+            bestScore = score;
+            best = track;
+        }
+    }
+    return best;
+}
+
 /** 根据题材生成配套电影旁白/简短对白（可直接交给「配全本」/tts/script 合成多角色真人人声）。 */
 export function buildFilmNarration(premise: string, genre: FilmGenre = detectFilmGenre(premise)): string {
     const topic = premise.trim();

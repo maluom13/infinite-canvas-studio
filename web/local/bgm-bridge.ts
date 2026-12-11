@@ -101,6 +101,7 @@ type OpenverseAudio = {
     url?: string;
     audio_set?: { title?: string };
     filetype?: string;
+    tags?: Array<{ name?: string }>;
 };
 
 export function bgmBridge(): Plugin {
@@ -143,6 +144,7 @@ export function bgmBridge(): Plugin {
                                 source: String(item.source || "openverse"),
                                 audioUrl: String(item.url),
                                 proxyUrl: `/local-bgm/proxy?url=${encodeURIComponent(String(item.url))}`,
+                                tags: (item.tags || []).map((tag) => String(tag?.name || "").trim()).filter(Boolean).slice(0, 12),
                             }));
                         return sendJson(200, { query, total: data.result_count || items.length, items });
                     } catch (error) {
