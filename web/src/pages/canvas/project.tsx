@@ -2868,24 +2868,41 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         return nodesRef.current.filter((node) => edgeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content);
                     };
                     let list: CanvasNodeData[] = [];
-                    for (let attempt = 1; attempt <= 2; attempt += 1) {
-                        if (attempt === 2) {
+                    const targetTakes = Math.max(1, Math.min(4, autoTakes || 1));
+                    let consecutiveFails = 0;
+                    for (let take = 1; take <= targetTakes; take += 1) {
+                        const beforeCount = candidates().length;
+                        let produced = false;
+                        for (let attempt = 1; attempt <= 2; attempt += 1) {
                             jobsStore.updateJob(jobId, {
-                                detail: `${cfg.title || `镜${index + 1}`} 首次未出片，自动重试中（${index + 1}/${configs.length}）…`,
+                                detail: attempt === 1
+                                    ? `正在生成 ${cfg.title || `镜${index + 1}`}（第 ${index + 1}/${configs.length} 段${targetTakes > 1 ? ` · 候选 ${take}/${targetTakes}` : ""}）…`
+                                    : `${cfg.title || `镜${index + 1}`}${targetTakes > 1 ? ` 候选 ${take}` : ""} 首次未出片，自动重试中…`,
+                                progress: Math.round(25 + ((index + (take - 1) / targetTakes) / configs.length) * 60),
                             });
-                            await new Promise((resolve) => setTimeout(resolve, 2000));
-                        }
-                        try {
-                            await gen(cfg.id, "video", prompt);
-                        } catch (attemptErr) {
-                            console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 第 ${attempt} 次尝试失败`, attemptErr);
-                        }
-                        list = candidates();
-                        for (let wait = 0; !list.length && wait < 24; wait += 1) {
-                            await new Promise((resolve) => setTimeout(resolve, 500));
+                            if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
+                            try {
+                                await gen(cfg.id, "video", prompt);
+                            } catch (attemptErr) {
+                                console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
+                            }
                             list = candidates();
+                            for (let wait = 0; list.length <= beforeCount && wait < 20; wait += 1) {
+                                await new Promise((resolve) => setTimeout(resolve, 500));
+                                list = candidates();
+                            }
+                            if (list.length > beforeCount) {
+                                produced = true;
+                                break;
+                            }
                         }
-                        if (list.length) break;
+                        if (produced) {
+                            consecutiveFails = 0;
+                        } else {
+                            consecutiveFails += 1;
+                            // 若连续 2 条候选都彻底失败且当前段 0 成功，提前止损跳过本段，避免白等
+                            if (consecutiveFails >= 2 && list.length === 0) break;
+                        }
                     }
                     if (list.length) {
                         const sortedTakes = [...list].sort((a, b) => (b.metadata?.durationMs || 0) - (a.metadata?.durationMs || 0));
@@ -4818,11 +4835,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const reuseVideoNode = sourceNode?.type === CanvasNodeType.Video && (overwriteExisting || isEmptyVideoNode);
                     const videoId = reuseVideoNode ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
+                    const existingVideoCount = reuseVideoNode
+                        ? 0
+                        : connectionsRef.current
+                              .filter((conn) => conn.fromNodeId === nodeId)
+                              .map((conn) => nodesRef.current.find((item) => item.id === conn.toNodeId))
+                              .filter((n) => n && n.type === CanvasNodeType.Video && (n.metadata?.content || n.metadata?.status === NODE_STATUS_LOADING))
+                              .length;
                     const videoNode: CanvasNodeData = {
                         id: videoId,
                         type: CanvasNodeType.Video,
-                        title: effectivePrompt.slice(0, 32) || "Generated Video",
-                        position: reuseVideoNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y },
+                        title: existingVideoCount > 0 ? `${effectivePrompt.slice(0, 24) || "Video"} · 候选${existingVideoCount + 1}` : effectivePrompt.slice(0, 32) || "Generated Video",
+                        position: reuseVideoNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96 + existingVideoCount * (spec.width + 28), y: parent.y },
                         width: reuseVideoNode ? sourceNode.width : spec.width,
                         height: reuseVideoNode ? sourceNode.height : spec.height,
                         metadata: {

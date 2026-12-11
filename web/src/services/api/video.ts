@@ -50,12 +50,12 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
     return waitForVideoGenerationTask(config, await createVideoGenerationTask(config, prompt, references, options), options);
 }
 
-const isDoubaoLocal = (config: AiConfig) => /doubao/i.test(config.baseUrl);
+const isSlowLocalVideo = (config: AiConfig) => /doubao|muse2api|\/muse\b|flow|grok/i.test(config.baseUrl);
 
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
-    // 豆包是网页自动化生成，3–5 分钟很常见，还得下载视频文件，
-    // 用默认的 5 分钟（120×2.5s）容易误判成「生成超时」。给它 15 分钟。
-    const maxAttempts = isDoubaoLocal(config) ? 360 : 120;
+    // 豆包 / Muse2API / Flow / Grok 走网页自动化生成，5–10 分钟较常见（Muse2API 服务端默认 600s），
+    // 用默认的 5 分钟（120×2.5s）容易提前误判成「生成超时」。统一放宽至 12.5 分钟（300×2.5s）。
+    const maxAttempts = isSlowLocalVideo(config) ? 300 : 120;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const state = await pollVideoGenerationTask(config, task, options);
