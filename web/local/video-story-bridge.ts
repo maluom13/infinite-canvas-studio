@@ -4,7 +4,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Plugin } from "vite";
 
-import { CODEX_HOME, projectPath, tempPath } from "./runtime-paths";
+import { CODEX_HOME, dataPath, projectPath, tempPath } from "./runtime-paths";
+
+const agentConfigPath = dataPath("agent", "canvas-agent.json");
 
 /**
  * 同一段视频、同样的参数，十秒内再点一次不该重新跑一遍 Codex。
@@ -36,24 +38,87 @@ export function videoStoryBridge(): Plugin {
                     const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { prompt?: string };
                     const prompt = String(input.prompt || "").trim();
                     if (!prompt) throw new Error("缺少分镜提示词");
-                    dir = await mkdtemp(tempPath("director-"));
-                    const output = path.join(dir, "plan.txt");
-                    const executable = process.env.CANVAS_CODEX_EXECUTABLE || "C:/Program Files/nodejs/node.exe";
-                    const cli = process.env.CANVAS_CODEX_EXECUTABLE ? [] : [projectPath("canvas-agent", "node_modules", "@openai", "codex", "bin", "codex.js")];
-                    const args = [...cli, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'model_reasoning_effort="low"', "--output-last-message", output, "-"];
-                    child = spawn(executable, args, { windowsHide: true, cwd: dir, env: { ...process.env, CODEX_HOME, TEMP: dir, TMP: dir }, stdio: ["pipe", "ignore", "pipe"] });
-                    let stderr = "";
-                    child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
-                    child.stdin?.end(`${prompt}\n\n注意：不要运行任何命令或读写文件，直接输出 JSON。`);
-                    await new Promise<void>((resolve, reject) => {
-                        child!.once("error", reject);
-                        child!.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(timedOut ? "导演规划超时（90 秒）" : stderr.trim() || "Codex 导演规划失败"))));
-                    });
-                    if (timedOut) throw new Error("导演规划超时（90 秒）");
-                    const text = (await readFile(output, "utf8")).trim();
+
+                    // 优先 1：WorkBuddy（无需单独配 OpenAI API Key，直接复用本机 WorkBuddy 登录态）
+                    let resultText = "";
+                    let source: "workbuddy" | "muse" | "codex" = "workbuddy";
+                    try {
+                        const agentCfg = JSON.parse(await readFile(agentConfigPath, "utf8")) as { url?: string; token?: string };
+                        if (agentCfg?.url && agentCfg?.token) {
+                            const wbRes = await fetch(`${agentCfg.url}/agent/workbuddy/text?token=${encodeURIComponent(agentCfg.token)}`, {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ prompt: `${prompt}\n\n注意：不要运行任何命令或读写文件，直接输出合法 JSON。`, timeoutMs: 85_000 }),
+                                signal: AbortSignal.timeout(88_000),
+                            });
+                            if (wbRes.ok) {
+                                const wbData = (await wbRes.json()) as { ok?: boolean; text?: string };
+                                if (wbData.ok && wbData.text?.trim()) {
+                                    resultText = wbData.text.trim();
+                                    source = "workbuddy";
+                                }
+                            }
+                        }
+                    } catch {
+                        // WorkBuddy 未登录或未就绪时自动降级到 Muse / Codex
+                    }
+
+                    // 优先 2：本机 Muse2API 文本通道（若支持 /v1/chat/completions）
+                    if (!resultText) {
+                        try {
+                            const museEnvPath = projectPath("muse2api", ".env");
+                            const envRaw = await readFile(museEnvPath, "utf8").catch(() => "");
+                            const musePort = (/^MUSE2API_PORT\s*=\s*(\d+)/m.exec(envRaw)?.[1] || "18610").trim();
+                            const museKey = (/^MUSE2API_KEY\s*=\s*(.+)$/m.exec(envRaw)?.[1] || "").trim().replace(/^["']|["']$/g, "");
+                            const museRes = await fetch(`http://127.0.0.1:${musePort}/v1/chat/completions`, {
+                                method: "POST",
+                                headers: {
+                                    "Content-Type": "application/json",
+                                    ...(museKey ? { Authorization: `Bearer ${museKey}` } : {}),
+                                },
+                                body: JSON.stringify({
+                                    model: "muse-chat",
+                                    messages: [{ role: "user", content: `${prompt}\n\n只输出合法 JSON。` }],
+                                    temperature: 0.7,
+                                }),
+                                signal: AbortSignal.timeout(45_000),
+                            });
+                            if (museRes.ok) {
+                                const mData = (await museRes.json()) as { choices?: Array<{ message?: { content?: string } }> };
+                                const content = String(mData.choices?.[0]?.message?.content || "").trim();
+                                if (content) {
+                                    resultText = content;
+                                    source = "muse";
+                                }
+                            }
+                        } catch {
+                            // Muse 未提供文本接口时自动降级到本机 Codex
+                        }
+                    }
+
+                    // 优先 3：本机 Codex CLI 兜底
+                    if (!resultText) {
+                        source = "codex";
+                        dir = await mkdtemp(tempPath("director-"));
+                        const output = path.join(dir, "plan.txt");
+                        const executable = process.env.CANVAS_CODEX_EXECUTABLE || "C:/Program Files/nodejs/node.exe";
+                        const cli = process.env.CANVAS_CODEX_EXECUTABLE ? [] : [projectPath("canvas-agent", "node_modules", "@openai", "codex", "bin", "codex.js")];
+                        const args = [...cli, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'model_reasoning_effort="low"', "--output-last-message", output, "-"];
+                        child = spawn(executable, args, { windowsHide: true, cwd: dir, env: { ...process.env, CODEX_HOME, TEMP: dir, TMP: dir }, stdio: ["pipe", "ignore", "pipe"] });
+                        let stderr = "";
+                        child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
+                        child.stdin?.end(`${prompt}\n\n注意：不要运行任何命令或读写文件，直接输出 JSON。`);
+                        await new Promise<void>((resolve, reject) => {
+                            child!.once("error", reject);
+                            child!.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(timedOut ? "导演规划超时（90 秒）" : stderr.trim() || "导演规划失败"))));
+                        });
+                        if (timedOut) throw new Error("导演规划超时（90 秒）");
+                        resultText = (await readFile(output, "utf8")).trim();
+                    }
+
                     if (!res.destroyed) {
                         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-                        res.end(JSON.stringify({ text }));
+                        res.end(JSON.stringify({ text: resultText, source }));
                     }
                 } catch (error) {
                     if (!res.destroyed) {

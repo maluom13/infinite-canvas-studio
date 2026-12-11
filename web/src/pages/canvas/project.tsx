@@ -2326,26 +2326,33 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
         const charNames = autoCharacters.map((c) => c.name.trim()).filter(Boolean);
         const promptText = buildDirectorPlanPrompt(premise, autoSegments, autoGenre, autoShotSeconds, autoVisualStyle, autoCharacters);
-        const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
         setAutoPlanning(true);
         try {
             let raw = "";
-            let sourceLabel = "AI 导演";
-            if (isAiConfigReady(textConfig, textConfig.model)) {
-                await requestImageQuestion(textConfig, [{ role: "user", content: promptText }], (delta) => {
-                    raw += delta;
-                });
-            } else {
-                // 未单独配文本 API Key 时，自动复用本机已连接的 Codex 智能体写专属分镜
-                sourceLabel = "Codex 导演";
+            let sourceLabel = "WorkBuddy 导演";
+            // 优先走本机 WorkBuddy / Muse / Codex（无需单独配 OpenAI 文本 API Key）
+            try {
                 const res = await fetch("/local-director-plan", {
                     method: "POST",
                     headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
                     body: JSON.stringify({ prompt: promptText }),
                 });
                 if (res.ok) {
-                    const data = (await res.json()) as { text?: string };
+                    const data = (await res.json()) as { text?: string; source?: string };
                     raw = String(data.text || "");
+                    if (data.source === "muse") sourceLabel = "Muse 导演";
+                    else if (data.source === "codex") sourceLabel = "Codex 导演";
+                }
+            } catch {
+                // 本机通道不可用时再尝试已配置的文本渠道
+            }
+            if (!raw) {
+                const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+                if (isAiConfigReady(textConfig, textConfig.model)) {
+                    sourceLabel = "AI 导演";
+                    await requestImageQuestion(textConfig, [{ role: "user", content: promptText }], (delta) => {
+                        raw += delta;
+                    });
                 }
             }
             const plan = parseDirectorPlan(raw, autoSegments);
@@ -2354,18 +2361,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setAutoDraftShots(plan.shots);
                 setAutoDraftNarration(plan.narration || buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
                 setAutoDraftOpen(true);
-                message.success(`${sourceLabel}已按主题规划 ${plan.shots.length} 段（每段 ${autoShotSeconds}s）专属分镜，可微调后开始生成`);
+                message.success(`${sourceLabel}已按主题规划 ${plan.shots.length} 段（每段 ${autoShotSeconds}s）院线级细致分镜`);
             } else {
                 setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds, charNames));
                 setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
                 setAutoDraftOpen(true);
-                message.info("已按当前主题与角色拆解生成专属分镜，可直接微调");
+                message.info("已按当前主题与角色拆解生成院线级细致分镜，可直接微调");
             }
         } catch {
             setAutoDraftShots(buildSegmentShots(premise, autoSegments, autoGenre, autoShotSeconds, charNames));
             setAutoDraftNarration(buildFilmNarration(premise, detectFilmGenre(premise, autoGenre)));
             setAutoDraftOpen(true);
-            message.info("已按当前主题与角色拆解生成专属分镜，可直接微调");
+            message.info("已按当前主题与角色拆解生成院线级细致分镜，可直接微调");
         } finally {
             setAutoPlanning(false);
         }
@@ -2655,14 +2662,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
             let directorPlan: DirectorPlan | null = autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
             if (!directorPlan) {
                 const promptText = buildDirectorPlanPrompt(premise, segmentCount, autoGenre, effectiveShotSeconds, autoVisualStyle, activeChars);
-                const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
                 try {
                     let raw = "";
-                    if (isAiConfigReady(textConfig, textConfig.model)) {
-                        await requestImageQuestion(textConfig, [{ role: "user", content: promptText }], (delta) => {
-                            raw += delta;
-                        });
-                    } else {
+                    try {
                         const res = await fetch("/local-director-plan", {
                             method: "POST",
                             headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
@@ -2671,6 +2673,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         if (res.ok) {
                             const data = (await res.json()) as { text?: string };
                             raw = String(data.text || "");
+                        }
+                    } catch {
+                        // 本机通道不可用时再尝试外部文本渠道
+                    }
+                    if (!raw) {
+                        const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+                        if (isAiConfigReady(textConfig, textConfig.model)) {
+                            await requestImageQuestion(textConfig, [{ role: "user", content: promptText }], (delta) => {
+                                raw += delta;
+                            });
                         }
                     }
                     directorPlan = parseDirectorPlan(raw, segmentCount);

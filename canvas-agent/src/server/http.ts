@@ -477,6 +477,17 @@ export function startHttpServer() {
             res.status(502).json({ ok: false, error: error instanceof Error ? error.message : "文案生成失败" });
         }
     }));
+    app.post("/agent/workbuddy/text", route(async (req, res) => {
+        const prompt = String(req.body?.prompt || "").trim().slice(0, 12000);
+        if (!prompt) return res.status(400).json({ ok: false, error: "缺少提示词" });
+        const timeoutMs = Math.max(15000, Math.min(180000, Number(req.body?.timeoutMs) || 120000));
+        try {
+            const text = await runCodebuddyText(prompt, timeoutMs);
+            res.json({ ok: true, text });
+        } catch (error) {
+            res.status(502).json({ ok: false, error: error instanceof Error ? error.message : "WorkBuddy 生成失败" });
+        }
+    }));
     app.post("/agent/workbuddy/login", route(async (_req, res) => {
         try {
             const result = await openCodebuddyLogin();
