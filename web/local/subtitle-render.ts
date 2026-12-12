@@ -229,7 +229,7 @@ export async function burnSubtitles(dir: string, input: string, output: string, 
 
     await runFfmpeg(
         SUBTITLE_FFMPEG,
-        ["-y", "-loglevel", "error", "-i", path.basename(input), "-vf", filters.join(","), "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", path.basename(output)],
+        ["-y", "-loglevel", "error", "-i", path.basename(input), "-vf", filters.join(","), "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", path.basename(output)],
         { cwd: dir },
     );
     return segments.length;

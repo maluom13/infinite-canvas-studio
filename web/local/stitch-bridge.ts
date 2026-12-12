@@ -134,8 +134,8 @@ async function normalize(input: string, output: string, target: { width: number;
     if (duration) cut.push("-t", String(duration));
     const withAudio = await hasAudio(input);
     const vf = target
-        ? `scale=${target.width}:${target.height}:force_original_aspect_ratio=increase,crop=${target.width}:${target.height},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS`
-        : "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS";
+        ? `scale=${target.width}:${target.height}:flags=lanczos:force_original_aspect_ratio=increase,crop=${target.width}:${target.height},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS`
+        : "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS";
     const args = ["-y", "-loglevel", "error", ...cut, "-i", input];
     if (!withAudio) args.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000");
     args.push(
@@ -144,8 +144,9 @@ async function normalize(input: string, output: string, target: { width: number;
         "-vf", vf,
         "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS",
         "-video_track_timescale", "30000",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+        // 中间归一化片段用近无损 crf 12 + ultrafast：速度极快且零细节损失，杜绝多代二次压缩变糊
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
         "-shortest", output,
     );
     await runFfmpeg(FFMPEG, args, { maxBuffer: 1024 * 1024 * 8 });
@@ -330,6 +331,12 @@ export function stitchBridge(): Plugin {
                         const durations = fadeSeconds ? await Promise.all(normalized.map((file) => probeDuration(file))) : [];
                         const canFade = fadeSeconds > 0 && normalized.length > 1 && durations.every((item) => item > fadeSeconds * 2);
 
+                        const hasPostVideoPass = Boolean(letterbox || outroFade || field("burnSubtitles") === "1");
+                        // 仅在最后一遍输出时用母版级 medium + crf 16 + high profile 精编；若后面还有黑边/淡出/字幕滤镜，中间层保持近无损 crf 12
+                        const joinVideoArgs = hasPostVideoPass
+                            ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p"]
+                            : ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p"];
+
                         if (canFade) {
                             // 转场：统一 30fps + 30000 时基的 xfade 逐段接，音轨用等功率正弦 acrossfade（丝滑无咔哒声/黑闪）
                             const inputs = normalized.flatMap((file) => ["-i", file]);
@@ -348,7 +355,7 @@ export function stitchBridge(): Plugin {
                             }
                             await runFfmpeg(
                                 FFMPEG,
-                                ["-y", "-loglevel", "error", ...inputs, "-filter_complex", parts.join(";"), "-map", `[${videoLabel}]`, "-map", `[${audioLabel}]`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", joined],
+                                ["-y", "-loglevel", "error", ...inputs, "-filter_complex", parts.join(";"), "-map", `[${videoLabel}]`, "-map", `[${audioLabel}]`, ...joinVideoArgs, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", joined],
                                 { maxBuffer: 1024 * 1024 * 16 },
                             );
                         } else if (normalized.length > 1) {
@@ -357,11 +364,11 @@ export function stitchBridge(): Plugin {
                             const pairs = normalized.map((_, idx) => `[${idx}:v][${idx}:a]`).join("");
                             await runFfmpeg(
                                 FFMPEG,
-                                ["-y", "-loglevel", "error", ...inputs, "-filter_complex", `${pairs}concat=n=${normalized.length}:v=1:a=1[vout][aout]`, "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", joined],
+                                ["-y", "-loglevel", "error", ...inputs, "-filter_complex", `${pairs}concat=n=${normalized.length}:v=1:a=1[vout][aout]`, "-map", "[vout]", "-map", "[aout]", ...joinVideoArgs, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", joined],
                                 { maxBuffer: 1024 * 1024 * 16 },
                             );
                         } else {
-                            await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", joined], { maxBuffer: 1024 * 1024 * 8 });
+                            await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", normalized[0], ...joinVideoArgs, "-c:a", "copy", "-movflags", "+faststart", joined], { maxBuffer: 1024 * 1024 * 8 });
                         }
 
                         let output = joined;
@@ -478,9 +485,18 @@ export function stitchBridge(): Plugin {
                                 afParts.push(`afade=t=out:st=${fadeStart}:d=${fadeDur.toFixed(2)}`);
                             }
                             if (vfParts.length || afParts.length) {
+                                const willBurnSubtitles = field("burnSubtitles") === "1";
                                 const args = ["-y", "-loglevel", "error", "-i", output];
-                                if (vfParts.length) args.push("-vf", vfParts.join(","), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p");
-                                else args.push("-c:v", "copy");
+                                if (vfParts.length) {
+                                    args.push(
+                                        "-vf", vfParts.join(","),
+                                        ...(willBurnSubtitles
+                                            ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p"]
+                                            : ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p"]),
+                                    );
+                                } else {
+                                    args.push("-c:v", "copy");
+                                }
                                 if (afParts.length) args.push("-af", afParts.join(","), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2");
                                 else args.push("-c:a", "copy");
                                 args.push("-movflags", "+faststart", packaged);

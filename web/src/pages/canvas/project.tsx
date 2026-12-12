@@ -736,7 +736,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         autoBgm: boolean;
         autoBgmStyle: string;
         running: boolean;
-    }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "9:16", transition: 0.35, transitionStyle: "dissolve", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
+    }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "keep", transition: 0.35, transitionStyle: "dissolve", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
     /** 加字幕前的比例选择：默认保持原比例 */
     const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean }>({ open: false, node: null, ratio: "keep", style: "outline", running: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
@@ -1818,7 +1818,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const hide = message.loading(`正在拼接 ${videos.length} 段…（本地 ffmpeg，可能要几十秒）`, 0);
         try {
             const form = new FormData();
-            form.append("ratio", "9:16");
+            // 默认保持原片分辨率与画幅（不再强行把横屏 1280×720 裁成 406×720 导致发糊），并带 0.35s 丝滑溶画转场
+            form.append("transition", "0.35");
+            form.append("transitionStyle", "dissolve");
             form.append("loudness", "1");
             for (let index = 0; index < videos.length; index += 1) {
                 const source = videos[index].metadata?.content || "";
@@ -1835,6 +1837,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const output = await result.blob();
             const storageKey = `video:${nanoid()}`;
             await setMediaBlob(storageKey, output);
+            const outWidth = Number(result.headers.get("X-Video-Width")) || videos[0].metadata?.naturalWidth || 1280;
+            const outHeight = Number(result.headers.get("X-Video-Height")) || videos[0].metadata?.naturalHeight || 720;
             // 顺带抽一帧当封面：成片节点没有 poster 时，播放前是一块黑，看着像没生成成功
             const cover = await captureVideoCover(output).catch(() => null);
             const coverFile = cover ? await uploadImage(cover).catch(() => null) : null;
@@ -1842,7 +1846,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const node = createCanvasNode(
                 CanvasNodeType.Video,
                 { x: last.position.x, y: last.position.y + last.height + 120 },
-                { ...videoMetadata({ url: URL.createObjectURL(output), storageKey, width: 720, height: 1280, bytes: output.size, mimeType: "video/mp4" }), posterKey: coverFile?.storageKey },
+                { ...videoMetadata({ url: URL.createObjectURL(output), storageKey, width: outWidth, height: outHeight, bytes: output.size, mimeType: "video/mp4" }), posterKey: coverFile?.storageKey },
             );
             setNodes((prev) => [...prev, fitVideoNode({ ...node, title: `成片 · ${videos.length} 段` })]);
             message.success(`成片已生成：${videos.length} 段拼成一条`);
@@ -2243,7 +2247,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             hide();
             message.success(`检测到约 ${beat.bpm.toFixed(0)} BPM，按节拍铺了 ${clips.length} 个镜头`);
             const music: TimelineMusic = { url: audio.metadata.content, name: audio.title || "背景音乐", loop: false, musicVolume: 1, originalVolume: 0, duck: false, duckDepth: 0 };
-            await exportTimeline(clips, { ratio: "9:16", transition: 0, transitionStyle: "fade", music, burnSubtitles: true, subtitleStyle: "outline" });
+            await exportTimeline(clips, { ratio: "keep", transition: 0, transitionStyle: "fade", music, burnSubtitles: true, subtitleStyle: "outline" });
         } catch (error) {
             hide();
             message.error(error instanceof Error ? error.message : "智能卡点失败");
@@ -2333,7 +2337,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ? { url: audio.metadata.content, name: audio.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
                 : null;
             if (failures.length) message.warning(`${failures.length} 段生成失败，先用成功的 ${results.length} 段成片`);
-            await exportTimeline(clips, { ratio: "9:16", transition: 0, transitionStyle: "fade", music, burnSubtitles: true, subtitleStyle: "outline" });
+            await exportTimeline(clips, { ratio: "keep", transition: 0, transitionStyle: "fade", music, burnSubtitles: true, subtitleStyle: "outline" });
         } catch (error) {
             hide();
             message.error(error instanceof Error ? error.message : "批量成片失败");
