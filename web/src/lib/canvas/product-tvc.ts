@@ -504,3 +504,85 @@ export function buildProductKeyframePrompt(options: {
         `【画面内容】${core || `${productName}，${sellingPoints}`}`,
     ].join("\n");
 }
+
+export type RandomTvcPreset = {
+    productName: string;
+    sellingPoints: string;
+    category: Exclude<ProductCategory, "auto">;
+    tone: ProductTvcTone;
+    visualStyle: FilmVisualStyle;
+    ratio: "16:9" | "9:16";
+    introTitle: string;
+    studioImagePrompt: string;
+};
+
+export const RANDOM_TVC_POOL: RandomTvcPreset[] = [
+    {
+        productName: "云朵白鹅绒被",
+        sellingPoints: "95%高蓬松白鹅绒、轻盈如云透气亲肤、晨光治愈卧室体验",
+        category: "bedding",
+        tone: "fresh",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        introTitle: "云朵好眠",
+        studioImagePrompt: "纯净浅灰无影棚商业产品摄影，一床蓬松柔软的高端米白色纯棉立体绗缝白鹅绒被折叠摆放于极简平台中央，柔和棚拍顶光凸显细腻针脚与饱满蓬松感，写实摄影，无文字水印",
+    },
+    {
+        productName: "燕麦色双面羊绒大衣",
+        sellingPoints: "澳洲美利奴双面手工羊绒、利落廓形垂坠剪裁、秋日电影级质感穿搭",
+        category: "apparel",
+        tone: "luxury",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        introTitle: "廓形新生",
+        studioImagePrompt: "高端时尚杂志棚拍静物摄影，一件质感高级的燕麦色长款双面羊绒大衣挂在极简哑光金属衣架上，居中陈列于纯净浅灰影棚背景，柔光凸显细腻羊绒纹理与立体翻领，无文字水印",
+    },
+    {
+        productName: "青釉胡桃木马克杯",
+        sellingPoints: "手工磨砂青釉陶瓷、天然胡桃木防烫手柄、晨光手冲咖啡慢镜质感",
+        category: "drinkware",
+        tone: "luxury",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        introTitle: "器物有光",
+        studioImagePrompt: "极简商业产品摄影，一只磨砂青釉色陶瓷马克杯配温润天然胡桃木弧形手柄，稳立于纯净浅灰影棚台面正中，柔和单侧光勾勒釉面微光与木纹细节，写实高清，无文字水印",
+    },
+    {
+        productName: "星际小熊潮玩手办",
+        sellingPoints: "哑光珠光渐变涂装、透明宇航面罩细节、微缩梦幻光影收藏级潮玩",
+        category: "toy",
+        tone: "kinetic",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        introTitle: "星际漫游",
+        studioImagePrompt: "高端潮玩盲盒官方白棚产品摄影，一只精致可爱的银蓝珠光宇航服小熊潮玩手办，戴透明反光太空面罩，稳立于纯净浅灰背景正中，柔和影棚高光凸显涂装质感，无文字水印",
+    },
+    {
+        productName: "琥珀修护精华液",
+        sellingPoints: "滴管玻璃瓶身折射光晕、丝滑水润质地、高奢法式护肤大片质感",
+        category: "beauty",
+        tone: "luxury",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        introTitle: "光感新生",
+        studioImagePrompt: "高奢护肤品牌商业棚拍静物摄影，一瓶极简磨砂琥珀色玻璃滴管精华液，配哑光香槟金瓶盖，居中立于纯净浅灰台面，通透侧逆光折射出晶莹琥珀光晕，无文字无Logo水印",
+    },
+    {
+        productName: "旗舰降噪头戴耳机",
+        sellingPoints: "航空级哑光铝合金耳罩、蛋白皮记忆棉、暗场轮廓扫光科技大片",
+        category: "electronics",
+        tone: "studio3d",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        introTitle: "静界之声",
+        studioImagePrompt: "苹果发布会级商业数码静物摄影，一副极简钛灰色哑光金属头戴式无线降噪耳机，柔和弧形头梁配细腻皮质耳罩，居中陈列于纯净浅灰影棚，精准边缘轮廓高光，无文字无Logo水印",
+    },
+];
+
+/** 随机抽取一套商品大片灵感全套（避免连续重复）。 */
+export function pickRandomTvcPreset(excludeName?: string): RandomTvcPreset {
+    const pool = excludeName ? RANDOM_TVC_POOL.filter((item) => item.productName !== excludeName) : RANDOM_TVC_POOL;
+    const list = pool.length ? pool : RANDOM_TVC_POOL;
+    return list[Math.floor(Math.random() * list.length)];
+}
+

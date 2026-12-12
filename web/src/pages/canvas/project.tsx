@@ -67,9 +67,9 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/a
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
 import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildStoryKeyframePrompt, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, enrichDirectorShots, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, resolvePoolConcurrency, runWithConcurrency, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle, type RandomFilmPreset } from "@/lib/canvas/auto-short-film";
 import { DirectorStoryboardBoard, type StoryboardCardState } from "@/components/canvas/director-storyboard-board";
-import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicKeyframePrompt, buildMusicStitchPlan, type MusicAnalysisData, type MusicCue, type MusicVideoMode } from "@/lib/canvas/music-video";
+import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicKeyframePrompt, buildMusicStitchPlan, pickRandomMvPreset, RANDOM_MV_POOL, type MusicAnalysisData, type MusicCue, type MusicVideoMode } from "@/lib/canvas/music-video";
 import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
-import { buildProductKeyframePrompt, buildProductTvcDirectorPrompt, buildProductTvcFallbackPlan, type ProductCategory, type ProductTvcTone } from "@/lib/canvas/product-tvc";
+import { buildProductKeyframePrompt, buildProductTvcDirectorPrompt, buildProductTvcFallbackPlan, pickRandomTvcPreset, type ProductCategory, type ProductTvcTone } from "@/lib/canvas/product-tvc";
 import { ProductTvcPanel } from "@/components/canvas/product-tvc-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
@@ -4055,7 +4055,101 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
     }, [boardCards, autoImageModel, effectiveConfig, museReadyCount, generateBoardKeyframe, message]);
 
-    const triggerRandomSmartFilm = useCallback((startImmediately: boolean) => {
+    const triggerRandomSmartFilm = useCallback(async (startImmediately: boolean) => {
+        if (autoFilmMode === "product") {
+            const pick = pickRandomTvcPreset(tvcProductName);
+            setTvcProductName(pick.productName);
+            setTvcSellingPoints(pick.sellingPoints);
+            setTvcCategory(pick.category);
+            setTvcTone(pick.tone);
+            setAutoVisualStyle(pick.visualStyle);
+            setAutoRatio(pick.ratio);
+            setAutoIntroTitle(pick.introTitle);
+            setAutoSegments(4);
+            setAutoOutroFade(true);
+            setAutoMatchBgm(true);
+            setAutoDirectorPlan(null);
+            setBoardCards([]);
+            if (!startImmediately) {
+                message.success(`🎲 已随机填入商品大片《${pick.productName}》（品类 + 卖点 + 商业调性）`);
+                return;
+            }
+            if (!tvcImageFile && !tvcImageNodeId) {
+                const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
+                const imgConfig = { ...buildGenerationConfig(effectiveConfig, undefined, "image"), model: imageModel, aspectRatio: "1:1" as const, count: "1" };
+                if (!imageModel || !isAiConfigReady(imgConfig, imgConfig.model)) {
+                    message.warning("请先上传一张商品图，或先配置可用图片模型以自动生成随机商品图");
+                    return;
+                }
+                const hideGen = message.loading(`🎲 随机抽中《${pick.productName}》，正在先生成棚拍商品原图…`, 0);
+                try {
+                    const items = await requestGeneration(imgConfig, pick.studioImagePrompt);
+                    const first = items[0];
+                    if (!first?.dataUrl) throw new Error("自动生成随机商品图失败");
+                    const res = await fetch(first.dataUrl);
+                    const blob = await res.blob();
+                    const prodFile = new File([blob], `${pick.productName}.png`, { type: blob.type || "image/png" });
+                    setTvcImageFile(prodFile);
+                    setTvcPreviewUrl(URL.createObjectURL(prodFile));
+                    hideGen();
+                    message.success(`🎲 已生成《${pick.productName}》棚拍商品图，立即开拍商业大片！`);
+                    setTimeout(() => void autoShortFilm(), 80);
+                } catch (err) {
+                    hideGen();
+                    message.error(err instanceof Error ? err.message : "生成随机商品图失败，请手动上传商品图");
+                }
+                return;
+            }
+            message.success(`🎲 随机抽中商品大片《${pick.productName}》，立即开拍！`);
+            setTimeout(() => void autoShortFilm(), 80);
+            return;
+        }
+
+        if (autoFilmMode === "music") {
+            const pick = pickRandomMvPreset(autoPremise);
+            setAutoPremise(pick.premise);
+            setMvMode(pick.mvMode);
+            setAutoVisualStyle(pick.visualStyle);
+            setAutoRatio(pick.ratio);
+            setAutoSegments(4);
+            setAutoOutroFade(true);
+            setAutoDirectorPlan(null);
+            setBoardCards([]);
+            if (!startImmediately) {
+                message.success(`🎲 已随机填入 MV 企划《${pick.label}》（模式 + 画风 + 视觉意象）`);
+                return;
+            }
+            if (!mvTrackFile && !mvTrackNodeId) {
+                const hideTrack = message.loading(`🎲 随机抽中 MV《${pick.label}》，正在从内置免费音乐库自动匹配配乐…`, 0);
+                try {
+                    const sRes = await fetch(`/local-bgm/search?q=${encodeURIComponent(pick.bgmQuery)}&category=music`);
+                    const sData = (await sRes.json()) as { items?: Array<{ title: string; proxyUrl: string; durationMs?: number }> };
+                    const chosen = (sData.items || []).find((i) => (i.durationMs || 0) >= 20_000) || sData.items?.[0];
+                    if (!chosen?.proxyUrl) throw new Error("内置免费音乐库暂未搜到匹配配乐，请手动上传一首歌曲");
+                    const aRes = await fetch(chosen.proxyUrl);
+                    if (!aRes.ok) throw new Error("下载免费音乐失败");
+                    const aBlob = await aRes.blob();
+                    const trackFile = new File([aBlob], `${chosen.title.slice(0, 32) || pick.label}.mp3`, { type: aBlob.type || "audio/mpeg" });
+                    setMvTrackFile(trackFile);
+                    setMvTrackNodeId("");
+                    setMvTrackName(chosen.title || pick.label);
+                    setMvStartOffsetSec(0);
+                    hideTrack();
+                    const analyzed = await analyzeMvTrack({ file: trackFile, name: trackFile.name }, 0);
+                    if (!analyzed) return;
+                    message.success(`🎲 已匹配音乐《${chosen.title}》，立即开拍卡点 MV！`);
+                    setTimeout(() => void autoShortFilm(), 80);
+                } catch (err) {
+                    hideTrack();
+                    message.error(err instanceof Error ? err.message : "自动选曲失败，请手动上传一首歌");
+                }
+                return;
+            }
+            message.success(`🎲 随机抽中 MV 企划《${pick.label}》，立即开拍！`);
+            setTimeout(() => void autoShortFilm(), 80);
+            return;
+        }
+
         const pick = pickRandomFilmPreset(autoPremise);
         setAutoPremise(pick.premise);
         setAutoGenre(pick.genre);
@@ -4081,7 +4175,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         } else {
             message.success(`🎲 已随机填入《${pick.title}》（画风 + 角色 + 剧情 + 电影包装），可直接开拍或微调`);
         }
-    }, [autoPremise, autoDraftOpen, autoSegments, autoShotSeconds, autoShortFilm, message]);
+    }, [autoFilmMode, tvcProductName, tvcImageFile, tvcImageNodeId, autoImageModel, effectiveConfig, isAiConfigReady, mvTrackFile, mvTrackNodeId, analyzeMvTrack, autoPremise, autoDraftOpen, autoSegments, autoShotSeconds, autoShortFilm, message]);
 
     const openSubtitleDialog = useCallback((node: CanvasNodeData) => {
         if (!node.metadata?.content) {
@@ -8207,7 +8301,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 onCancel={() => setAutoFilmOpen(false)}
                 footer={
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Button onClick={() => triggerRandomSmartFilm(true)}>
+                        <Button onClick={() => void triggerRandomSmartFilm(true)}>
                             🎲 随机一键成片
                         </Button>
                         <div className="flex flex-wrap items-center gap-2">
@@ -8447,7 +8541,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         </div>
                         {!autoTemplateSaving ? (
                             <div className="flex shrink-0 items-center gap-1">
-                                <Button size="small" onClick={() => triggerRandomSmartFilm(false)}>🎲 随机全套</Button>
+                                <Button size="small" onClick={() => void triggerRandomSmartFilm(false)}>🎲 随机全套</Button>
                                 <Button size="small" onClick={() => setAutoTemplateSaving(true)}>存为模板</Button>
                                 {autoSelectedTemplateId ? (
                                     <Button size="small" danger type="text" onClick={() => deleteAutoTemplate(autoSelectedTemplateId)}>删</Button>
@@ -8604,24 +8698,26 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             />
                         </div>
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div className="flex items-center gap-2">
-                            <span className="w-14 shrink-0 text-xs text-stone-500">题材风格</span>
-                            <Select
-                                className="min-w-0 flex-1"
-                                value={autoGenre}
-                                onChange={(v) => {
-                                    const next = v as FilmGenreChoice;
-                                    setAutoGenre(next);
-                                    setAutoDirectorPlan(null);
-                                    if (autoDraftOpen) {
-                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, next, autoShotSeconds));
-                                        setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, next)));
-                                    }
-                                }}
-                                options={FILM_GENRE_OPTIONS}
-                            />
-                        </div>
+                    <div className={`grid grid-cols-1 gap-3 ${autoFilmMode === "product" ? "" : "sm:grid-cols-2"}`}>
+                        {autoFilmMode !== "product" ? (
+                            <div className="flex items-center gap-2">
+                                <span className="w-14 shrink-0 text-xs text-stone-500">题材风格</span>
+                                <Select
+                                    className="min-w-0 flex-1"
+                                    value={autoGenre}
+                                    onChange={(v) => {
+                                        const next = v as FilmGenreChoice;
+                                        setAutoGenre(next);
+                                        setAutoDirectorPlan(null);
+                                        if (autoDraftOpen) {
+                                            setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, next, autoShotSeconds));
+                                            setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, next)));
+                                        }
+                                    }}
+                                    options={FILM_GENRE_OPTIONS}
+                                />
+                            </div>
+                        ) : null}
                         <div className="flex items-center gap-2">
                             <span className="w-14 shrink-0 text-xs text-stone-500">视觉画风</span>
                             <Select
@@ -8635,40 +8731,43 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             />
                         </div>
                     </div>
-                    {/* 主场景参考图（锁场景建筑与主光） */}
-                    <div className="flex items-center gap-2">
-                        <span className="w-14 shrink-0 text-xs text-stone-500">场景锁图</span>
-                        {autoSceneLocalFile ? (
-                            <div className="flex min-w-0 flex-1 items-center justify-between rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-xs text-blue-400">
-                                <span className="truncate">本地场景图：{autoSceneLocalFile.name}</span>
-                                <button
-                                    type="button"
-                                    className="ml-2 cursor-pointer text-stone-400 hover:text-red-400"
-                                    onClick={() => {
-                                        setAutoSceneLocalFile(null);
-                                        setAutoSceneRefMode("none");
-                                    }}
-                                >
-                                    清除
-                                </button>
-                            </div>
-                        ) : (
-                            <Select
-                                className="min-w-0 flex-1"
-                                value={autoSceneRefMode}
-                                onChange={(val) => setAutoSceneRefMode(val || "none")}
-                                options={[
-                                    { value: "none", label: "不额外锁主场景" },
-                                    { value: "auto", label: "自动生成主场景概念图（推荐锁空间）" },
-                                    ...autoImageNodes.map((node) => ({ value: node.id, label: `画布图 · ${node.title || "图片"}` })),
-                                ]}
-                            />
-                        )}
-                        <Button size="small" className="shrink-0" onClick={() => autoSceneFileRef.current?.click()}>
-                            本地传图
-                        </Button>
-                    </div>
-                    {/* 多角色列表（支持 1~6 位角色，可写外观描述、选画布/角色库或本地传图） */}
+                    {/* 主场景参考图（锁场景建筑与主光，商品大片模式由商品棚拍自动定景故隐藏） */}
+                    {autoFilmMode !== "product" ? (
+                        <div className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-xs text-stone-500">场景锁图</span>
+                            {autoSceneLocalFile ? (
+                                <div className="flex min-w-0 flex-1 items-center justify-between rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-xs text-blue-400">
+                                    <span className="truncate">本地场景图：{autoSceneLocalFile.name}</span>
+                                    <button
+                                        type="button"
+                                        className="ml-2 cursor-pointer text-stone-400 hover:text-red-400"
+                                        onClick={() => {
+                                            setAutoSceneLocalFile(null);
+                                            setAutoSceneRefMode("none");
+                                        }}
+                                    >
+                                        清除
+                                    </button>
+                                </div>
+                            ) : (
+                                <Select
+                                    className="min-w-0 flex-1"
+                                    value={autoSceneRefMode}
+                                    onChange={(val) => setAutoSceneRefMode(val || "none")}
+                                    options={[
+                                        { value: "none", label: "不额外锁主场景" },
+                                        { value: "auto", label: "自动生成主场景概念图（推荐锁空间）" },
+                                        ...autoImageNodes.map((node) => ({ value: node.id, label: `画布图 · ${node.title || "图片"}` })),
+                                    ]}
+                                />
+                            )}
+                            <Button size="small" className="shrink-0" onClick={() => autoSceneFileRef.current?.click()}>
+                                本地传图
+                            </Button>
+                        </div>
+                    ) : null}
+                    {/* 多角色列表（支持 1~6 位角色；商品大片模式与氛围蒙太奇 MV 隐藏） */}
+                    {autoFilmMode !== "product" && !(autoFilmMode === "music" && mvMode === "montage") ? (
                     <div className="space-y-2 rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
                         <div className="flex items-center justify-between text-xs text-stone-500">
                             <span>出场角色（1~6 位，留空自动生成三视图；可写外观或本地传图）</span>
@@ -8774,28 +8873,31 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             ))}
                         </div>
                     </div>
+                    ) : null}
                     <div className="flex items-center justify-between">
                         <span className="text-xs text-stone-500" title="开启后，每段生成多条候选时会停下来弹出挑片窗口，让你播放对比选出最好的一条再合成">出完先让我挑候选再合成（多候选推荐）</span>
                         <Switch checked={autoPickBeforeStitch} onChange={setAutoPickBeforeStitch} disabled={autoTakes <= 1} />
                     </div>
-                    <div className="flex items-center gap-2">
-                        <span className="w-14 shrink-0 text-xs text-stone-500">配乐</span>
-                        <Select
-                            className="min-w-0 flex-1"
-                            allowClear
-                            placeholder="默认保留视频原生电影对白与环境声"
-                            value={autoMusicNodeId || undefined}
-                            onChange={(v) => setAutoMusicNodeId(v || "")}
-                            options={autoAudioNodes.map((node) => ({ value: node.id, label: node.title || "音频节点" }))}
-                        />
-                        <Button size="small" className="shrink-0" onClick={() => setFreeBgmOpen(true)}>找配乐</Button>
-                    </div>
-                    <div className="flex items-center justify-between">
-                        <span className="text-xs text-stone-500" title="未手动指定配乐时，生成完视频后自动抽帧分析视频画面、氛围与时长，从免费配乐库智能选曲并在说话时自动闪避压低">智能看片配乐（根据生成的视频画面与时长自动选曲 · 说话自动闪避）</span>
-                        <Switch checked={autoMatchBgm} onChange={setAutoMatchBgm} disabled={Boolean(autoMusicNodeId)} />
-                    </div>
-                    {/* 独立配音模块（可与电影配乐三轨同混：原片环境声 + 清晰人声配音 + 自动闪避 BGM） */}
-                    <div className="space-y-2 rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
+                    {autoFilmMode !== "music" ? (
+                        <>
+                            <div className="flex items-center gap-2">
+                                <span className="w-14 shrink-0 text-xs text-stone-500">配乐</span>
+                                <Select
+                                    className="min-w-0 flex-1"
+                                    allowClear
+                                    placeholder="默认保留视频原生电影对白与环境声"
+                                    value={autoMusicNodeId || undefined}
+                                    onChange={(v) => setAutoMusicNodeId(v || "")}
+                                    options={autoAudioNodes.map((node) => ({ value: node.id, label: node.title || "音频节点" }))}
+                                />
+                                <Button size="small" className="shrink-0" onClick={() => setFreeBgmOpen(true)}>找配乐</Button>
+                            </div>
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs text-stone-500" title="未手动指定配乐时，生成完视频后自动抽帧分析视频画面、氛围与时长，从免费配乐库智能选曲并在说话时自动闪避压低">智能看片配乐（根据生成的视频画面与时长自动选曲 · 说话自动闪避）</span>
+                                <Switch checked={autoMatchBgm} onChange={setAutoMatchBgm} disabled={Boolean(autoMusicNodeId)} />
+                            </div>
+                            {/* 独立配音模块（可与电影配乐三轨同混：原片环境声 + 清晰人声配音 + 自动闪避 BGM） */}
+                            <div className="space-y-2 rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
                         <input
                             ref={autoVoiceFileRef}
                             type="file"
@@ -9001,6 +9103,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             </div>
                         ) : null}
                     </div>
+                        </>
+                    ) : null}
                     {/* 电影成片包装与精准字幕 */}
                     <div className="space-y-2 rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -9046,85 +9150,116 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             />
                         </div>
                     </div>
-                    <div className="space-y-1.5 pt-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-xs text-stone-500">电影主题 / 完整剧本</span>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                                {canvasTextNodes.length > 0 ? (
-                                    <Select
-                                        size="small"
-                                        placeholder="导入画布文字"
-                                        className="w-32"
-                                        value={undefined}
-                                        onChange={(nodeId: string) => {
-                                            const hit = canvasTextNodes.find((n) => n.id === nodeId);
-                                            const text = (hit?.metadata?.content || "").trim();
-                                            if (text) {
-                                                setAutoPremise(text);
-                                                setAutoDirectorPlan(null);
-                                                message.success("已从画布文字节点导入剧本");
-                                            }
-                                        }}
-                                        options={canvasTextNodes.map((n) => ({
-                                            value: n.id,
-                                            label: (n.title && n.title !== "文字" ? n.title : (n.metadata?.content || "").slice(0, 14)),
-                                        }))}
-                                    />
-                                ) : null}
-                                <Button size="small" onClick={() => autoScriptFileRef.current?.click()}>
-                                    导入剧本(.txt)
-                                </Button>
-                                <Button size="small" type="link" className="!px-1" loading={autoPlanning} onClick={() => void planAutoDirectorShots()}>
-                                    AI 导演写分镜
-                                </Button>
-                                <Button
-                                    size="small"
-                                    type="link"
-                                    className="!px-1"
-                                    onClick={() => {
-                                        if (!autoDraftOpen) {
-                                            setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, autoShotSeconds, autoCharacters.map((c) => c.name)));
-                                            setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
-                                        }
-                                        setAutoDraftOpen((value) => !value);
-                                    }}
-                                >
-                                    {autoDraftOpen ? "收起分镜表" : "预览/微调"}
-                                </Button>
+                    {autoFilmMode !== "product" ? (
+                        <>
+                            <div className="space-y-1.5 pt-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-xs text-stone-500">
+                                        {autoFilmMode === "music" ? "MV 视觉画面意象（选填，留空按歌曲/曲风自动生成）" : "电影主题 / 完整剧本"}
+                                    </span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        {autoFilmMode === "story" && canvasTextNodes.length > 0 ? (
+                                            <Select
+                                                size="small"
+                                                placeholder="导入画布文字"
+                                                className="w-32"
+                                                value={undefined}
+                                                onChange={(nodeId: string) => {
+                                                    const hit = canvasTextNodes.find((n) => n.id === nodeId);
+                                                    const text = (hit?.metadata?.content || "").trim();
+                                                    if (text) {
+                                                        setAutoPremise(text);
+                                                        setAutoDirectorPlan(null);
+                                                        message.success("已从画布文字节点导入剧本");
+                                                    }
+                                                }}
+                                                options={canvasTextNodes.map((n) => ({
+                                                    value: n.id,
+                                                    label: (n.title && n.title !== "文字" ? n.title : (n.metadata?.content || "").slice(0, 14)),
+                                                }))}
+                                            />
+                                        ) : null}
+                                        {autoFilmMode === "story" ? (
+                                            <Button size="small" onClick={() => autoScriptFileRef.current?.click()}>
+                                                导入剧本(.txt)
+                                            </Button>
+                                        ) : null}
+                                        <Button size="small" type="link" className="!px-1" loading={autoPlanning} onClick={() => void planAutoDirectorShots()}>
+                                            AI 导演写分镜
+                                        </Button>
+                                        {autoFilmMode === "story" ? (
+                                            <Button
+                                                size="small"
+                                                type="link"
+                                                className="!px-1"
+                                                onClick={() => {
+                                                    if (!autoDraftOpen) {
+                                                        setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, autoShotSeconds, autoCharacters.map((c) => c.name)));
+                                                        setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
+                                                    }
+                                                    setAutoDraftOpen((value) => !value);
+                                                }}
+                                            >
+                                                {autoDraftOpen ? "收起分镜表" : "预览/微调"}
+                                            </Button>
+                                        ) : null}
+                                    </div>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {autoFilmMode === "music"
+                                        ? RANDOM_MV_POOL.map((preset) => (
+                                              <button
+                                                  key={preset.label}
+                                                  type="button"
+                                                  onClick={() => {
+                                                      setAutoPremise(preset.premise);
+                                                      setAutoVisualStyle(preset.visualStyle);
+                                                      setMvMode(preset.mvMode);
+                                                      setAutoRatio(preset.ratio);
+                                                      setAutoDirectorPlan(null);
+                                                  }}
+                                                  className="cursor-pointer rounded-md border border-stone-200 px-2 py-0.5 text-[11px] text-stone-600 transition hover:border-blue-500 hover:text-blue-500 dark:border-white/15 dark:text-stone-300"
+                                              >
+                                                  {preset.label}
+                                              </button>
+                                          ))
+                                        : FILM_PREMISE_PRESETS.map((preset) => (
+                                              <button
+                                                  key={preset.label}
+                                                  type="button"
+                                                  onClick={() => {
+                                                      setAutoPremise(preset.premise);
+                                                      setAutoGenre(preset.genre);
+                                                      setAutoDirectorPlan(null);
+                                                      if (autoDraftOpen) {
+                                                          setAutoDraftShots(buildSegmentShots(preset.premise, autoSegments, preset.genre, autoShotSeconds));
+                                                      }
+                                                      if (autoDraftOpen || autoVoiceMode === "ai") {
+                                                          setAutoDraftNarration(buildFilmNarration(preset.premise, preset.genre));
+                                                      }
+                                                  }}
+                                                  className="cursor-pointer rounded-md border border-stone-200 px-2 py-0.5 text-[11px] text-stone-600 transition hover:border-blue-500 hover:text-blue-500 dark:border-white/15 dark:text-stone-300"
+                                              >
+                                                  {preset.label}
+                                              </button>
+                                          ))}
+                                </div>
                             </div>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                            {FILM_PREMISE_PRESETS.map((preset) => (
-                                <button
-                                    key={preset.label}
-                                    type="button"
-                                    onClick={() => {
-                                        setAutoPremise(preset.premise);
-                                        setAutoGenre(preset.genre);
-                                        setAutoDirectorPlan(null);
-                                        if (autoDraftOpen) {
-                                            setAutoDraftShots(buildSegmentShots(preset.premise, autoSegments, preset.genre, autoShotSeconds));
-                                        }
-                                        if (autoDraftOpen || autoVoiceMode === "ai") {
-                                            setAutoDraftNarration(buildFilmNarration(preset.premise, preset.genre));
-                                        }
-                                    }}
-                                    className="cursor-pointer rounded-md border border-stone-200 px-2 py-0.5 text-[11px] text-stone-600 transition hover:border-blue-500 hover:text-blue-500 dark:border-white/15 dark:text-stone-300"
-                                >
-                                    {preset.label}
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                    <Input.TextArea
-                        rows={3}
-                        value={autoPremise}
-                        onChange={(event) => {
-                            setAutoPremise(event.target.value);
-                            setAutoDirectorPlan(null);
-                        }}
-                        placeholder="输入一句话主题或直接粘贴完整剧本（也可用上方按钮从画布文字节点 / 本地 .txt 剧本导入）"
-                    />
+                            <Input.TextArea
+                                rows={3}
+                                value={autoPremise}
+                                onChange={(event) => {
+                                    setAutoPremise(event.target.value);
+                                    setAutoDirectorPlan(null);
+                                }}
+                                placeholder={
+                                    autoFilmMode === "music"
+                                        ? "例如：雨夜霓虹高架与便利店橱窗，主角逆着人流奔跑，鼓点炸裂时跃过水洼（选填，留空自动按歌词/曲风生成）"
+                                        : "输入一句话主题或直接粘贴完整剧本（也可用上方按钮从画布文字节点 / 本地 .txt 剧本导入）"
+                                }
+                            />
+                        </>
+                    ) : null}
                     {autoDraftOpen ? (
                         <div className="max-h-60 space-y-2 overflow-y-auto rounded-lg border border-stone-200/70 p-2.5 dark:border-white/10">
                             <div className="flex items-center justify-between text-[11px] text-stone-500">
@@ -9160,11 +9295,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
             </Modal>
             <DirectorStoryboardBoard
                 open={boardOpen}
-                title={autoDirectorPlan?.title || (autoFilmMode === "music" ? mvTrackName : autoPremise.slice(0, 16))}
+                title={
+                    autoDirectorPlan?.title ||
+                    (autoFilmMode === "product" ? tvcProductName : autoFilmMode === "music" ? mvTrackName : autoPremise.slice(0, 16))
+                }
                 subtitle={
-                    autoFilmMode === "music"
-                        ? "先看每段电影首帧图、微调景别/角度/运镜与脚本，满意后一键开机直出卡点 MV"
-                        : "导演审片室：每镜内置「开场钩子/动作/微表情/状态衔接」，先出首帧图审定再一键开机"
+                    autoFilmMode === "product"
+                        ? "单图绝对锁品审片室：每幕先出商品锁品首帧图确认不走样，满意后一键开机直出品牌广告大片"
+                        : autoFilmMode === "music"
+                          ? "先看每段电影首帧图、微调景别/角度/运镜与脚本，满意后一键开机直出卡点 MV"
+                          : "导演审片室：每镜内置「开场钩子/动作/微表情/状态衔接」，先出首帧图审定再一键开机"
                 }
                 ratio={autoRatio}
                 museReadyCount={museReadyCount}

@@ -341,6 +341,66 @@ export function buildMusicStitchPlan(
     return { segmentDurations, transition, transitionStyle, subtitleCues };
 }
 
+export type RandomMvPreset = {
+    label: string;
+    premise: string;
+    mvMode: MusicVideoMode;
+    visualStyle: FilmVisualStyle;
+    ratio: "16:9" | "9:16";
+    bgmQuery: string;
+};
+
+export const RANDOM_MV_POOL: RandomMvPreset[] = [
+    {
+        label: "雨夜霓虹奔跑",
+        premise: "暴雨夜霓虹闪烁的城市天桥与积水长街，主角迎风奔跑回眸，霓虹倒影与雨滴在重鼓点瞬间炸裂",
+        mvMode: "montage",
+        visualStyle: "cyberpunk",
+        ratio: "16:9",
+        bgmQuery: "cinematic electronic",
+    },
+    {
+        label: "海边破晓治愈",
+        premise: "黎明前的蔚蓝海岸与金色日出礁石，微风吹起发丝与白裙，海浪慢动作拍岸带来极致治愈重逢",
+        mvMode: "montage",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        bgmQuery: "emotional piano",
+    },
+    {
+        label: "雪原孤影慢镜",
+        premise: "无垠极光雪原与孤寂木屋，一袭红衣在飘雪逆光中缓缓转身，冷暖光影交织出诗意电影空镜",
+        mvMode: "montage",
+        visualStyle: "realistic",
+        ratio: "16:9",
+        bgmQuery: "ambient strings",
+    },
+    {
+        label: "古风烟雨竹林",
+        premise: "雾雨江南古桥与青翠竹林，白衣剑客执伞掠过水面激起涟漪，落叶与墨韵光影随鼓点切换",
+        mvMode: "story",
+        visualStyle: "ink",
+        ratio: "16:9",
+        bgmQuery: "chinese traditional",
+    },
+    {
+        label: "日漫夏日列车",
+        premise: "蝉鸣盛夏的海边高架电车与湛蓝积雨云，阳光穿透车窗洒在少年少女侧脸，充满剧场版青春律动",
+        mvMode: "story",
+        visualStyle: "anime2d",
+        ratio: "16:9",
+        bgmQuery: "happy acoustic",
+    },
+];
+
+/** 随机抽取一套听歌成片（AI MV）灵感全套（避免连续重复）。 */
+export function pickRandomMvPreset(excludePremise?: string): RandomMvPreset {
+    const pool = excludePremise ? RANDOM_MV_POOL.filter((item) => item.premise !== excludePremise) : RANDOM_MV_POOL;
+    const list = pool.length ? pool : RANDOM_MV_POOL;
+    return list[Math.floor(Math.random() * list.length)];
+}
+
+
 /**
  * 为 MV 的每一段生成单张干净的「首帧关键图」提示词（遵循 MusVideoPrompt 规范）：
  * - 只画单帧电影画面（严禁拼贴、分格、文字、水印）
