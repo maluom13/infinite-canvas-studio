@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+    buildProductBriefExtras,
     buildProductKeyframePrompt,
+    buildProductRecognizePrompt,
     buildProductTvcDirectorPrompt,
     buildProductTvcFallbackPlan,
     detectProductCategory,
+    parseProductRecognition,
     pickRandomTvcPreset,
     RANDOM_TVC_POOL,
+    randomizeProductBrief,
 } from "./product-tvc";
 import { pickRandomMvPreset, RANDOM_MV_POOL } from "./music-video";
 
@@ -74,4 +78,28 @@ test("随机全套：商品大片与听歌成片均能避开当前项返回完�
     const nextMv = pickRandomMvPreset(firstMv.premise);
     assert.notEqual(nextMv.premise, firstMv.premise);
     assert.ok(nextMv.bgmQuery.length > 2);
+});
+
+test("商品大片：AI 商品识别提示词/解析、随机卖点场景与补充信息拼接", () => {
+    const prompt = buildProductRecognizePrompt("mug.jpg");
+    assert.match(prompt, /productName/);
+    assert.match(prompt, /sellingPoints/);
+
+    const parsed = parseProductRecognition('```json\n{"productName":"青釉胡桃木马克杯","category":"drinkware","appearance":"磨砂青釉陶瓷配胡桃木手柄","sellingPoints":"防烫手柄、温润釉面","scene":"晨光窗边咖啡台","audience":"咖啡生活爱好者","slogan":"器物有光","tone":"luxury"}\n```');
+    assert.ok(parsed);
+    assert.equal(parsed.productName, "青釉胡桃木马克杯");
+    assert.equal(parsed.category, "drinkware");
+    assert.equal(parsed.scene, "晨光窗边咖啡台");
+    assert.equal(parsed.tone, "luxury");
+
+    const randCopy = randomizeProductBrief({ category: "drinkware", keepName: "青釉胡桃木马克杯", previous: parsed });
+    assert.equal(randCopy.productName, "青釉胡桃木马克杯");
+    assert.equal(randCopy.category, "drinkware");
+    assert.ok(randCopy.scene.length > 2);
+    assert.ok(randCopy.audience.length > 2);
+
+    const extras = buildProductBriefExtras({ scene: parsed.scene, audience: parsed.audience, slogan: parsed.slogan, appearance: parsed.appearance });
+    assert.match(extras, /主拍摄场景：晨光窗边咖啡台/);
+    assert.match(extras, /目标人群：咖啡生活爱好者/);
+    assert.match(extras, /外观要点：磨砂青釉陶瓷配胡桃木手柄/);
 });

@@ -16,34 +16,56 @@ type ImageNodeOption = {
 type ProductTvcPanelProps = {
     productName: string;
     sellingPoints: string;
+    scene: string;
+    audience: string;
+    slogan: string;
     category: ProductCategory;
     tone: ProductTvcTone;
     productNodeId: string;
     productPreviewUrl: string;
     imageNodes: ImageNodeOption[];
+    recognizing: boolean;
+    recognizeNote: string;
     onProductNameChange: (val: string) => void;
     onSellingPointsChange: (val: string) => void;
+    onSceneChange: (val: string) => void;
+    onAudienceChange: (val: string) => void;
+    onSloganChange: (val: string) => void;
     onCategoryChange: (val: ProductCategory) => void;
     onToneChange: (val: ProductTvcTone) => void;
     onSelectLocalImage: (file: File) => void;
     onSelectCanvasImage: (nodeId: string) => void;
+    onRecognize: () => void;
+    onRandomCopy: () => void;
+    onRandomProduct: () => void;
 };
 
 export function ProductTvcPanel(props: ProductTvcPanelProps) {
     const {
         productName,
         sellingPoints,
+        scene,
+        audience,
+        slogan,
         category,
         tone,
         productNodeId,
         productPreviewUrl,
         imageNodes,
+        recognizing,
+        recognizeNote,
         onProductNameChange,
         onSellingPointsChange,
+        onSceneChange,
+        onAudienceChange,
+        onSloganChange,
         onCategoryChange,
         onToneChange,
         onSelectLocalImage,
         onSelectCanvasImage,
+        onRecognize,
+        onRandomCopy,
+        onRandomProduct,
     } = props;
     const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -114,7 +136,21 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
                 </div>
             </div>
 
-            {/* 商品名 + 卖点 */}
+            {/* AI 识别 + 随机文案 */}
+            <div className="flex flex-wrap items-center gap-2">
+                <Button size="small" type="primary" ghost loading={recognizing} disabled={!productPreviewUrl} onClick={onRecognize}>
+                    🔍 AI 识别商品
+                </Button>
+                <Button size="small" disabled={recognizing} onClick={onRandomCopy} title="保留商品名，按品类随机换卖点 / 场景 / 人群 / 广告语 / 调性">
+                    🎲 随机卖点场景
+                </Button>
+                <Button size="small" disabled={recognizing} onClick={onRandomProduct} title="连商品名一起随机（未上传图时开拍会自动生成棚拍商品图）">
+                    🎲 随机商品
+                </Button>
+                {recognizeNote ? <span className="min-w-0 flex-1 truncate text-[11px] text-amber-600 dark:text-amber-400" title={recognizeNote}>{recognizeNote}</span> : null}
+            </div>
+
+            {/* 商品名 + 卖点 + 场景 + 人群 + 广告语 */}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <Input
                     size="small"
@@ -127,9 +163,28 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
                     className="sm:col-span-2"
                     value={sellingPoints}
                     onChange={(e) => onSellingPointsChange(e.target.value)}
-                    placeholder="核心卖点或想拍的场景（如：轻盈蓬松、晨光卧室、高级质感）"
+                    placeholder="核心卖点（如：轻盈蓬松、亲肤透气、高级质感）"
+                />
+                <Input
+                    size="small"
+                    value={scene}
+                    onChange={(e) => onSceneChange(e.target.value)}
+                    placeholder="拍摄场景（如：晨光原木卧室）"
+                />
+                <Input
+                    size="small"
+                    value={audience}
+                    onChange={(e) => onAudienceChange(e.target.value)}
+                    placeholder="目标人群（如：都市通勤女性）"
+                />
+                <Input
+                    size="small"
+                    value={slogan}
+                    onChange={(e) => onSloganChange(e.target.value)}
+                    placeholder="广告语（如：盖上一朵云）"
                 />
             </div>
+            <div className="text-[11px] text-stone-500">流程：上传商品图 → 自动识别填写 → 锁品生成商业首帧图 → <b>逐段生成商品视频</b> → 自动配乐合成大片</div>
         </div>
     );
 }

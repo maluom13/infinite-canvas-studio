@@ -69,7 +69,19 @@ import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, as
 import { DirectorStoryboardBoard, type StoryboardCardState } from "@/components/canvas/director-storyboard-board";
 import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicKeyframePrompt, buildMusicStitchPlan, pickRandomMvPreset, RANDOM_MV_POOL, type MusicAnalysisData, type MusicCue, type MusicVideoMode } from "@/lib/canvas/music-video";
 import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
-import { buildProductKeyframePrompt, buildProductTvcDirectorPrompt, buildProductTvcFallbackPlan, pickRandomTvcPreset, type ProductCategory, type ProductTvcTone } from "@/lib/canvas/product-tvc";
+import {
+    buildProductBriefExtras,
+    buildProductKeyframePrompt,
+    buildProductRecognizePrompt,
+    buildProductTvcDirectorPrompt,
+    buildProductTvcFallbackPlan,
+    detectProductCategory,
+    parseProductRecognition,
+    pickRandomTvcPreset,
+    randomizeProductBrief,
+    type ProductCategory,
+    type ProductTvcTone,
+} from "@/lib/canvas/product-tvc";
 import { ProductTvcPanel } from "@/components/canvas/product-tvc-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
@@ -395,11 +407,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoFilmMode, setAutoFilmMode] = useState<"story" | "music" | "product">("story");
     const [tvcProductName, setTvcProductName] = useState("");
     const [tvcSellingPoints, setTvcSellingPoints] = useState("");
+    const [tvcScene, setTvcScene] = useState("");
+    const [tvcAudience, setTvcAudience] = useState("");
+    const [tvcSlogan, setTvcSlogan] = useState("");
+    const [tvcAppearance, setTvcAppearance] = useState("");
     const [tvcCategory, setTvcCategory] = useState<ProductCategory>("auto");
     const [tvcTone, setTvcTone] = useState<ProductTvcTone>("luxury");
     const [tvcImageFile, setTvcImageFile] = useState<File | null>(null);
     const [tvcImageNodeId, setTvcImageNodeId] = useState("");
     const [tvcPreviewUrl, setTvcPreviewUrl] = useState("");
+    const [tvcRecognizing, setTvcRecognizing] = useState(false);
+    const [tvcRecognizeNote, setTvcRecognizeNote] = useState("");
     const [mvMode, setMvMode] = useState<MusicVideoMode>("story");
     const [mvTrackName, setMvTrackName] = useState("");
     const [mvTrackFile, setMvTrackFile] = useState<File | null>(null);
@@ -2876,20 +2894,171 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
     );
 
-    const autoShortFilm = useCallback(async (randomOverride?: RandomFilmPreset, boardOverride?: StoryboardCardState[]) => {
-        const isMusicRun = !randomOverride && autoFilmMode === "music";
-        const isProductRun = !randomOverride && autoFilmMode === "product";
-        if (isProductRun && !tvcImageFile && !tvcImageNodeId) {
+    const recognizeTvcProduct = useCallback(
+        async (source?: { file?: File | null; nodeId?: string; fileName?: string }) => {
+            const file = source?.file !== undefined ? source.file : tvcImageFile;
+            const nodeId = source?.nodeId !== undefined ? source.nodeId : tvcImageNodeId;
+            if (!file && !nodeId) {
+                message.warning("请先上传商品图或选择画布图片");
+                return;
+            }
+            setTvcRecognizing(true);
+            setTvcRecognizeNote("正在 AI 识别商品外观、品类与卖点…");
+            try {
+                let dataUrl = "";
+                let fileName = source?.fileName || "";
+                if (file) {
+                    fileName = fileName || file.name;
+                    dataUrl = await blobToRenderDataUrl(file, 960);
+                } else if (nodeId) {
+                    const node = nodesRef.current.find((n) => n.id === nodeId && n.type === CanvasNodeType.Image);
+                    fileName = fileName || node?.title || "";
+                    if (node?.metadata?.storageKey) {
+                        const blob = await getImageBlob(node.metadata.storageKey);
+                        if (blob) dataUrl = await blobToRenderDataUrl(blob, 960);
+                    }
+                    if (!dataUrl && node?.metadata?.content) {
+                        if (/^data:image\//.test(node.metadata.content)) {
+                            dataUrl = node.metadata.content;
+                        } else {
+                            const res = await fetch(node.metadata.content);
+                            if (res.ok) dataUrl = await blobToRenderDataUrl(await res.blob(), 960);
+                        }
+                    }
+                }
+                if (!dataUrl) throw new Error("未能读取商品图内容");
+                const prompt = buildProductRecognizePrompt(fileName);
+                let raw = "";
+                try {
+                    const res = await fetch("/local-product-recognize", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
+                        body: JSON.stringify({ image: dataUrl, prompt }),
+                    });
+                    if (res.ok) {
+                        const data = (await res.json()) as { text?: string };
+                        raw = String(data.text || "");
+                    }
+                } catch {
+                    // 本地视觉通道不可用时尝试外部视觉文本渠道
+                }
+                if (!raw) {
+                    const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+                    if (isAiConfigReady(textConfig, textConfig.model)) {
+                        try {
+                            await requestImageQuestion(
+                                textConfig,
+                                [
+                                    {
+                                        role: "user",
+                                        content: [
+                                            { type: "text", text: prompt },
+                                            { type: "image_url", image_url: { url: dataUrl } },
+                                        ],
+                                    },
+                                ],
+                                (delta) => {
+                                    raw += delta;
+                                },
+                            );
+                        } catch {
+                            // 降级本地品类兜底
+                        }
+                    }
+                }
+                const parsed = parseProductRecognition(raw);
+                if (parsed) {
+                    setTvcProductName(parsed.productName);
+                    setTvcCategory(parsed.category);
+                    setTvcSellingPoints(parsed.sellingPoints);
+                    setTvcScene(parsed.scene);
+                    setTvcAudience(parsed.audience);
+                    setTvcSlogan(parsed.slogan);
+                    setTvcAppearance(parsed.appearance || "");
+                    setTvcTone(parsed.tone);
+                    setAutoIntroTitle(parsed.slogan.slice(0, 10));
+                    setAutoDirectorPlan(null);
+                    setBoardCards([]);
+                    setTvcRecognizeNote(`✨ 已识别：${parsed.productName}（已自动填入卖点、场景与调性）`);
+                } else {
+                    const cleanBase = fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+                    const cat = detectProductCategory(cleanBase, tvcCategory);
+                    const fallback = randomizeProductBrief({ category: cat, keepName: cleanBase || undefined });
+                    setTvcProductName(fallback.productName);
+                    setTvcCategory(fallback.category);
+                    setTvcSellingPoints(fallback.sellingPoints);
+                    setTvcScene(fallback.scene);
+                    setTvcAudience(fallback.audience);
+                    setTvcSlogan(fallback.slogan);
+                    setTvcTone(fallback.tone);
+                    setTvcRecognizeNote(`已按品类智能推荐卖点与场景（可随时点随机换一批）`);
+                }
+            } catch (err) {
+                setTvcRecognizeNote(err instanceof Error ? `识别未完成：${err.message}` : "识别未完成，可手动填写或点随机");
+            } finally {
+                setTvcRecognizing(false);
+            }
+        },
+        [tvcImageFile, tvcImageNodeId, tvcCategory, effectiveConfig, message],
+    );
+
+    const autoShortFilm = useCallback(async (
+        randomOverride?: RandomFilmPreset,
+        boardOverride?: StoryboardCardState[],
+        productOverride?: {
+            file?: File;
+            productName?: string;
+            sellingPoints?: string;
+            scene?: string;
+            audience?: string;
+            slogan?: string;
+            appearance?: string;
+            category?: ProductCategory;
+            tone?: ProductTvcTone;
+            visualStyle?: FilmVisualStyle;
+            ratio?: "16:9" | "9:16" | "1:1";
+        },
+        musicOverride?: {
+            file: File;
+            name: string;
+            analysis: MusicAnalysisData;
+            premise: string;
+            mvMode: MusicVideoMode;
+            visualStyle: FilmVisualStyle;
+            ratio: "16:9" | "9:16" | "1:1";
+        },
+    ) => {
+        const isMusicRun = Boolean(musicOverride) || (!randomOverride && !productOverride && autoFilmMode === "music");
+        const isProductRun = Boolean(productOverride) || (!randomOverride && !musicOverride && autoFilmMode === "product");
+        const effTvcFile = productOverride?.file ?? tvcImageFile;
+        const effTvcNodeId = productOverride?.file ? "" : tvcImageNodeId;
+        const effTvcName = (productOverride?.productName ?? tvcProductName).trim();
+        const effTvcSelling = (productOverride?.sellingPoints ?? tvcSellingPoints).trim();
+        const effTvcScene = (productOverride?.scene ?? tvcScene).trim();
+        const effTvcAudience = (productOverride?.audience ?? tvcAudience).trim();
+        const effTvcSlogan = (productOverride?.slogan ?? tvcSlogan).trim();
+        const effTvcAppearance = (productOverride?.appearance ?? tvcAppearance).trim();
+        const effTvcCategory = productOverride?.category ?? tvcCategory;
+        const effTvcTone = productOverride?.tone ?? tvcTone;
+        const effTvcFullSelling = [
+            effTvcSelling,
+            buildProductBriefExtras({ scene: effTvcScene, audience: effTvcAudience, slogan: effTvcSlogan, appearance: effTvcAppearance }),
+        ].filter(Boolean).join("；");
+        if (isProductRun && !effTvcFile && !effTvcNodeId) {
             message.warning("请先上传一张商品图，或从画布选择已有商品图片");
             return;
         }
-        let activeMvAnalysis: MusicAnalysisData | null = isMusicRun ? mvAnalysis : null;
+        const effMvFile = musicOverride?.file ?? mvTrackFile;
+        const effMvNodeId = musicOverride ? "" : mvTrackNodeId;
+        const effMvName = musicOverride?.name ?? mvTrackName;
+        const effMvMode = musicOverride?.mvMode ?? mvMode;
+        let activeMvAnalysis: MusicAnalysisData | null = isMusicRun ? (musicOverride?.analysis ?? mvAnalysis) : null;
         if (isMusicRun && !activeMvAnalysis) {
-            if (!mvTrackFile && !mvTrackNodeId) {
+            if (!effMvFile && !effMvNodeId) {
                 message.warning("请先上传本地音乐、选择画布音频，或从内置免费音乐库挑一首歌");
                 return;
             }
-            activeMvAnalysis = await analyzeMvTrack({ file: mvTrackFile, nodeId: mvTrackNodeId, name: mvTrackName }, mvStartOffsetSec);
+            activeMvAnalysis = await analyzeMvTrack({ file: effMvFile, nodeId: effMvNodeId, name: effMvName }, mvStartOffsetSec);
             if (!activeMvAnalysis) return;
         }
         const customLyricRes = isMusicRun && activeMvAnalysis && mvCustomLyrics.trim()
@@ -2903,13 +3072,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                   }
                 : null;
         const premise = isProductRun
-            ? [tvcProductName.trim() || "精选单品", tvcSellingPoints.trim()].filter(Boolean).join("，")
-            : (randomOverride?.premise ?? autoPremise).trim() || (isMusicRun ? mvTrackName : "");
+            ? [effTvcName || "精选单品", effTvcFullSelling].filter(Boolean).join("，")
+            : (musicOverride?.premise ?? randomOverride?.premise ?? autoPremise).trim() || (isMusicRun ? effMvName : "");
         const runGenre: FilmGenreChoice = randomOverride?.genre ?? autoGenre;
-        const runVisualStyle: FilmVisualStyle = randomOverride?.visualStyle ?? autoVisualStyle;
-        const runRatio = randomOverride?.ratio ?? autoRatio;
+        const runVisualStyle: FilmVisualStyle = productOverride?.visualStyle ?? musicOverride?.visualStyle ?? randomOverride?.visualStyle ?? autoVisualStyle;
+        const runRatio = productOverride?.ratio ?? musicOverride?.ratio ?? randomOverride?.ratio ?? autoRatio;
         const boardHasAllKeyframes = Boolean(boardOverride?.length && boardOverride.every((c) => Boolean(c.keyframeUrl || c.keyframeStorageKey)));
-        const skipCharacters = isProductRun || (isMusicRun && mvMode === "montage") || boardHasAllKeyframes;
+        const skipCharacters = isProductRun || (isMusicRun && effMvMode === "montage") || boardHasAllKeyframes;
         const runChars = skipCharacters
             ? []
             : randomOverride
@@ -3000,10 +3169,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
             if (!directorPlan) {
                 const promptText = isProductRun
                     ? buildProductTvcDirectorPrompt({
-                          productName: tvcProductName,
-                          sellingPoints: tvcSellingPoints,
-                          category: tvcCategory,
-                          tone: tvcTone,
+                          productName: effTvcName,
+                          sellingPoints: effTvcFullSelling,
+                          category: effTvcCategory,
+                          tone: effTvcTone,
                           visualStyle: runVisualStyle,
                           ratio: runRatio,
                           segments: segmentCount,
@@ -3012,9 +3181,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     : isMusicRun && enrichedMvAnalysis
                       ? buildMusicDirectorPrompt({
                             premise,
-                            trackTitle: mvTrackName,
+                            trackTitle: effMvName,
                             analysis: enrichedMvAnalysis,
-                            mode: mvMode,
+                            mode: effMvMode,
                             genreChoice: runGenre,
                             visualStyle: runVisualStyle,
                             ratio: runRatio,
@@ -3051,10 +3220,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
                 if (!directorPlan && isProductRun) {
                     directorPlan = buildProductTvcFallbackPlan({
-                        productName: tvcProductName,
-                        sellingPoints: tvcSellingPoints,
-                        category: tvcCategory,
-                        tone: tvcTone,
+                        productName: effTvcName,
+                        sellingPoints: effTvcFullSelling,
+                        category: effTvcCategory,
+                        tone: effTvcTone,
                         visualStyle: runVisualStyle,
                         ratio: runRatio,
                         segments: segmentCount,
@@ -3193,19 +3362,19 @@ const loadedProjectIdRef = useRef<string | null>(null);
             // 商品大片模式：把上传/选中的商品图作为核心参考节点放在最左侧，强锁全程外观不走样
             let productRefNode: CanvasNodeData | undefined;
             if (isProductRun) {
-                if (tvcImageFile) {
-                    const uploadedProd = await uploadImage(tvcImageFile);
+                if (effTvcFile) {
+                    const uploadedProd = await uploadImage(effTvcFile);
                     productRefNode = {
                         id: nanoid(),
                         type: CanvasNodeType.Image,
-                        title: `🛍️ ${tvcProductName.trim() || "商品原图"}`,
+                        title: `🛍️ ${effTvcName || "商品原图"}`,
                         position: { x: startX, y: startY },
                         ...fitNodeSize(uploadedProd.width, uploadedProd.height, imgSpec.width, imgSpec.height),
                         metadata: imageMetadata(uploadedProd),
                     };
                     newNodesToPlace.push(productRefNode);
-                } else if (tvcImageNodeId) {
-                    productRefNode = nodesRef.current.find((item) => item.id === tvcImageNodeId && item.type === CanvasNodeType.Image);
+                } else if (effTvcNodeId) {
+                    productRefNode = nodesRef.current.find((item) => item.id === effTvcNodeId && item.type === CanvasNodeType.Image);
                 }
             }
 
@@ -3344,9 +3513,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         shot: shots[index],
                         index,
                         total: shots.length,
-                        productName: tvcProductName,
-                        sellingPoints: tvcSellingPoints,
-                        tone: tvcTone,
+                        productName: effTvcName,
+                        sellingPoints: effTvcFullSelling,
+                        tone: effTvcTone,
                         visualStyle: runVisualStyle,
                         ratio: runRatio,
                     });
@@ -3840,9 +4009,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
             let shots: DirectorShot[] = [];
             if (autoFilmMode === "product") {
                 const segCount = Math.max(1, Math.min(12, Math.round(autoSegments || 4)));
+                const fullSelling = [
+                    tvcSellingPoints.trim(),
+                    buildProductBriefExtras({ scene: tvcScene, audience: tvcAudience, slogan: tvcSlogan, appearance: tvcAppearance }),
+                ].filter(Boolean).join("；");
                 const promptText = buildProductTvcDirectorPrompt({
                     productName: tvcProductName,
-                    sellingPoints: tvcSellingPoints,
+                    sellingPoints: fullSelling,
                     category: tvcCategory,
                     tone: tvcTone,
                     visualStyle: autoVisualStyle,
@@ -3863,7 +4036,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
                 const plan = parseDirectorPlan(raw, segCount) || buildProductTvcFallbackPlan({
                     productName: tvcProductName,
-                    sellingPoints: tvcSellingPoints,
+                    sellingPoints: fullSelling,
                     category: tvcCategory,
                     tone: tvcTone,
                     visualStyle: autoVisualStyle,
@@ -3967,7 +4140,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                   index,
                   total: list.length,
                   productName: tvcProductName,
-                  sellingPoints: tvcSellingPoints,
+                  sellingPoints: [
+                      tvcSellingPoints.trim(),
+                      buildProductBriefExtras({ scene: tvcScene, audience: tvcAudience, slogan: tvcSlogan, appearance: tvcAppearance }),
+                  ].filter(Boolean).join("；"),
                   tone: tvcTone,
                   visualStyle: autoVisualStyle,
                   ratio: autoRatio,
@@ -4062,8 +4238,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const triggerRandomSmartFilm = useCallback(async (startImmediately: boolean) => {
         if (autoFilmMode === "product") {
             const pick = pickRandomTvcPreset(tvcProductName);
+            const extraBrief = randomizeProductBrief({ category: pick.category, keepName: pick.productName });
             setTvcProductName(pick.productName);
             setTvcSellingPoints(pick.sellingPoints);
+            setTvcScene(extraBrief.scene);
+            setTvcAudience(extraBrief.audience);
+            setTvcSlogan(extraBrief.slogan);
+            setTvcAppearance("");
             setTvcCategory(pick.category);
             setTvcTone(pick.tone);
             setAutoVisualStyle(pick.visualStyle);
@@ -4075,7 +4256,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setAutoDirectorPlan(null);
             setBoardCards([]);
             if (!startImmediately) {
-                message.success(`🎲 已随机填入商品大片《${pick.productName}》（品类 + 卖点 + 商业调性）`);
+                message.success(`🎲 已随机填入商品大片《${pick.productName}》（品类 + 卖点 + 场景 + 人群 + 调性）`);
                 return;
             }
             if (!tvcImageFile && !tvcImageNodeId) {
@@ -4085,7 +4266,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     message.warning("请先上传一张商品图，或先配置可用图片模型以自动生成随机商品图");
                     return;
                 }
-                const hideGen = message.loading(`🎲 随机抽中《${pick.productName}》，正在先生成棚拍商品原图…`, 0);
+                const hideGen = message.loading(`🎲 随机抽中《${pick.productName}》，正在先生成棚拍商品原图，随后自动生成商业视频大片…`, 0);
                 try {
                     const items = await requestGeneration(imgConfig, pick.studioImagePrompt);
                     const first = items[0];
@@ -4094,10 +4275,22 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const blob = await res.blob();
                     const prodFile = new File([blob], `${pick.productName}.png`, { type: blob.type || "image/png" });
                     setTvcImageFile(prodFile);
+                    setTvcImageNodeId("");
                     setTvcPreviewUrl(URL.createObjectURL(prodFile));
                     hideGen();
-                    message.success(`🎲 已生成《${pick.productName}》棚拍商品图，立即开拍商业大片！`);
-                    setTimeout(() => void autoShortFilm(), 80);
+                    message.success(`🎲 已生成《${pick.productName}》棚拍商品图，立即继续生成商业首帧与视频大片！`);
+                    void autoShortFilm(undefined, undefined, {
+                        file: prodFile,
+                        productName: pick.productName,
+                        sellingPoints: pick.sellingPoints,
+                        scene: extraBrief.scene,
+                        audience: extraBrief.audience,
+                        slogan: extraBrief.slogan,
+                        category: pick.category,
+                        tone: pick.tone,
+                        visualStyle: pick.visualStyle,
+                        ratio: pick.ratio,
+                    });
                 } catch (err) {
                     hideGen();
                     message.error(err instanceof Error ? err.message : "生成随机商品图失败，请手动上传商品图");
@@ -4105,7 +4298,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return;
             }
             message.success(`🎲 随机抽中商品大片《${pick.productName}》，立即开拍！`);
-            setTimeout(() => void autoShortFilm(), 80);
+            void autoShortFilm(undefined, undefined, {
+                productName: pick.productName,
+                sellingPoints: pick.sellingPoints,
+                scene: extraBrief.scene,
+                audience: extraBrief.audience,
+                slogan: extraBrief.slogan,
+                category: pick.category,
+                tone: pick.tone,
+                visualStyle: pick.visualStyle,
+                ratio: pick.ratio,
+            });
             return;
         }
 
@@ -4142,7 +4345,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const analyzed = await analyzeMvTrack({ file: trackFile, name: trackFile.name }, 0);
                     if (!analyzed) return;
                     message.success(`🎲 已匹配音乐《${chosen.title}》，立即开拍卡点 MV！`);
-                    setTimeout(() => void autoShortFilm(), 80);
+                    void autoShortFilm(undefined, undefined, undefined, {
+                        file: trackFile,
+                        name: chosen.title || pick.label,
+                        analysis: analyzed,
+                        premise: pick.premise,
+                        mvMode: pick.mvMode,
+                        visualStyle: pick.visualStyle,
+                        ratio: pick.ratio,
+                    });
                 } catch (err) {
                     hideTrack();
                     message.error(err instanceof Error ? err.message : "自动选曲失败，请手动上传一首歌");
@@ -4150,7 +4361,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return;
             }
             message.success(`🎲 随机抽中 MV 企划《${pick.label}》，立即开拍！`);
-            setTimeout(() => void autoShortFilm(), 80);
+            void autoShortFilm();
             return;
         }
 
@@ -8407,13 +8618,21 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <ProductTvcPanel
                             productName={tvcProductName}
                             sellingPoints={tvcSellingPoints}
+                            scene={tvcScene}
+                            audience={tvcAudience}
+                            slogan={tvcSlogan}
                             category={tvcCategory}
                             tone={tvcTone}
                             productNodeId={tvcImageNodeId}
                             productPreviewUrl={tvcPreviewUrl}
                             imageNodes={autoImageNodes.map((n) => ({ id: n.id, title: n.title || "图片节点" }))}
+                            recognizing={tvcRecognizing}
+                            recognizeNote={tvcRecognizeNote}
                             onProductNameChange={setTvcProductName}
                             onSellingPointsChange={setTvcSellingPoints}
+                            onSceneChange={setTvcScene}
+                            onAudienceChange={setTvcAudience}
+                            onSloganChange={setTvcSlogan}
                             onCategoryChange={setTvcCategory}
                             onToneChange={setTvcTone}
                             onSelectLocalImage={(file) => {
@@ -8423,6 +8642,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 setTvcPreviewUrl(URL.createObjectURL(file));
                                 setAutoDirectorPlan(null);
                                 setBoardCards([]);
+                                void recognizeTvcProduct({ file, fileName: file.name });
                             }}
                             onSelectCanvasImage={(nodeId) => {
                                 setTvcImageNodeId(nodeId);
@@ -8432,6 +8652,59 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 if (found?.title && !tvcProductName.trim()) setTvcProductName(found.title);
                                 setAutoDirectorPlan(null);
                                 setBoardCards([]);
+                                if (nodeId) void recognizeTvcProduct({ file: null, nodeId, fileName: found?.title || "" });
+                                else setTvcRecognizeNote("");
+                            }}
+                            onRecognize={() => void recognizeTvcProduct()}
+                            onRandomCopy={() => {
+                                const brief = randomizeProductBrief({
+                                    category: tvcCategory,
+                                    keepName: tvcProductName.trim() || undefined,
+                                    previous: {
+                                        productName: tvcProductName,
+                                        sellingPoints: tvcSellingPoints,
+                                        scene: tvcScene,
+                                        audience: tvcAudience,
+                                        slogan: tvcSlogan,
+                                        tone: tvcTone,
+                                    },
+                                });
+                                if (!tvcProductName.trim()) setTvcProductName(brief.productName);
+                                setTvcCategory(brief.category);
+                                setTvcSellingPoints(brief.sellingPoints);
+                                setTvcScene(brief.scene);
+                                setTvcAudience(brief.audience);
+                                setTvcSlogan(brief.slogan);
+                                setTvcTone(brief.tone);
+                                setAutoIntroTitle(brief.slogan.slice(0, 10));
+                                setAutoDirectorPlan(null);
+                                setBoardCards([]);
+                                message.success("🎲 已按品类随机刷新卖点、场景、人群与广告语");
+                            }}
+                            onRandomProduct={() => {
+                                const brief = randomizeProductBrief({
+                                    category: "auto",
+                                    previous: {
+                                        productName: tvcProductName,
+                                        sellingPoints: tvcSellingPoints,
+                                        scene: tvcScene,
+                                        audience: tvcAudience,
+                                        slogan: tvcSlogan,
+                                        tone: tvcTone,
+                                    },
+                                });
+                                setTvcProductName(brief.productName);
+                                setTvcCategory(brief.category);
+                                setTvcSellingPoints(brief.sellingPoints);
+                                setTvcScene(brief.scene);
+                                setTvcAudience(brief.audience);
+                                setTvcSlogan(brief.slogan);
+                                setTvcAppearance("");
+                                setTvcTone(brief.tone);
+                                setAutoIntroTitle(brief.slogan.slice(0, 10));
+                                setAutoDirectorPlan(null);
+                                setBoardCards([]);
+                                message.success(`🎲 已随机换品：《${brief.productName}》`);
                             }}
                         />
                     ) : null}
