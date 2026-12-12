@@ -13,12 +13,15 @@ export type CanvasJobItem = {
     finishedAt?: number;
     /** 任务产出节点 id，供「定位节点」按钮一键聚焦 */
     resultNodeId?: string;
+    /** 运行中允许用户手动跳过卡住的等待、用已完成素材直接进入下一步 */
+    onContinue?: () => void;
+    continueLabel?: string;
 };
 
 type CanvasJobsStore = {
     jobs: CanvasJobItem[];
     startJob: (id: string, title: string, detail: string, progress?: number) => void;
-    updateJob: (id: string, patch: Partial<Pick<CanvasJobItem, "title" | "detail" | "progress">>) => void;
+    updateJob: (id: string, patch: Partial<Pick<CanvasJobItem, "title" | "detail" | "progress" | "onContinue" | "continueLabel">>) => void;
     finishJob: (id: string, detail: string, resultNodeId?: string) => void;
     failJob: (id: string, detail: string) => void;
     dismissJob: (id: string) => void;
@@ -43,12 +46,12 @@ export const useCanvasJobsStore = create<CanvasJobsStore>((set) => ({
     finishJob: (id, detail, resultNodeId) =>
         set((state) => ({
             jobs: state.jobs.map((item) =>
-                item.id === id ? { ...item, status: "done", detail, progress: 100, finishedAt: Date.now(), resultNodeId } : item,
+                item.id === id ? { ...item, status: "done", detail, progress: 100, finishedAt: Date.now(), resultNodeId, onContinue: undefined, continueLabel: undefined } : item,
             ),
         })),
     failJob: (id, detail) =>
         set((state) => ({
-            jobs: state.jobs.map((item) => (item.id === id ? { ...item, status: "error", detail, finishedAt: Date.now() } : item)),
+            jobs: state.jobs.map((item) => (item.id === id ? { ...item, status: "error", detail, finishedAt: Date.now(), onContinue: undefined, continueLabel: undefined } : item)),
         })),
     dismissJob: (id) => set((state) => ({ jobs: state.jobs.filter((item) => item.id !== id) })),
     clearFinished: () => set((state) => ({ jobs: state.jobs.filter((item) => item.status === "running") })),

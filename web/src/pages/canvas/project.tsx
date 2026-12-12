@@ -3501,38 +3501,62 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const edgeIds = new Set(connectionsRef.current.filter((item) => item.fromNodeId === cfgId).map((item) => item.toNodeId));
                 return nodesRef.current.filter((node) => edgeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content);
             };
+            const activeConfigIds = new Set(configs.map((c) => c.id));
+            let continueRequested = false;
+            const handleSkipAndContinue = () => {
+                if (continueRequested) return;
+                continueRequested = true;
+                for (const [key, req] of generationRequestsRef.current.entries()) {
+                    if (activeConfigIds.has(req.originNodeId)) {
+                        req.controller.abort();
+                        generationRequestsRef.current.delete(key);
+                    }
+                }
+                jobsStore.updateJob(jobId, {
+                    detail: "已跳过卡住的等待，正在汇总已生成视频继续下一步…",
+                    onContinue: undefined,
+                    continueLabel: undefined,
+                });
+                message.info("已跳过当前等待，正在用已生成的视频继续下一步…");
+            };
+            jobsStore.updateJob(jobId, { onContinue: handleSkipAndContinue, continueLabel: "继续执行" });
 
             if (allHaveOwnKeyframe && videoConcurrency > 1) {
-                // 首帧先行 MV 模式：每段已有独立首帧图，不依赖前一段尾帧 → 全部分段与候选直接打平进多账号并发池！
+                // 首帧先行 MV / 商品大片模式：每段已有独立首帧图，不依赖前一段尾帧 → 全部分段与候选直接打平进多账号并发池！
                 const flatJobs = configs.flatMap((cfgItem, segIdx) =>
                     Array.from({ length: targetTakes }, (_, tIdx) => ({ cfgItem, segIdx, take: tIdx + 1 })),
                 );
                 let finishedJobs = 0;
                 jobsStore.updateJob(jobId, {
-                    detail: `⚡ ${Math.min(videoConcurrency, flatJobs.length)} 个账号并行生成 ${flatJobs.length} 条 MV 视频…`,
+                    detail: `⚡ ${Math.min(videoConcurrency, flatJobs.length)} 个账号并行生成 ${flatJobs.length} 条视频…`,
                     progress: 28,
                 });
                 await runWithConcurrency(
                     flatJobs,
                     videoConcurrency,
                     async ({ cfgItem, segIdx, take }) => {
+                        if (continueRequested) return;
                         const cfg = nodesRef.current.find((item) => item.id === cfgItem.id) || cfgItem;
                         const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
                         for (let attempt = 1; attempt <= 2; attempt += 1) {
+                            if (continueRequested) break;
                             const beforeIds = new Set(candidatesOf(cfg.id).map((n) => n.id));
                             if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
+                            if (continueRequested) break;
                             try {
                                 await gen(cfg.id, "video", prompt, { parallelSlot: `seg${segIdx}-take${take}-a${attempt}` });
                             } catch (attemptErr) {
-                                console.warn(`听歌成片：${cfg.title || `镜${segIdx + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
+                                console.warn(`智能成片：${cfg.title || `镜${segIdx + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
                             }
+                            if (continueRequested) break;
                             let produced = candidatesOf(cfg.id).some((n) => !beforeIds.has(n.id));
-                            for (let wait = 0; !produced && wait < 12; wait += 1) {
+                            for (let wait = 0; !produced && !continueRequested && wait < 12; wait += 1) {
                                 await new Promise((resolve) => setTimeout(resolve, 500));
                                 produced = candidatesOf(cfg.id).some((n) => !beforeIds.has(n.id));
                             }
                             if (produced) break;
                         }
+                        if (continueRequested) return;
                         finishedJobs += 1;
                         jobsStore.updateJob(jobId, {
                             detail: `⚡ 并发出片中：已完成 ${finishedJobs}/${flatJobs.length} 条视频…`,
@@ -3552,6 +3576,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
             } else {
                 for (let index = 0; index < configs.length; index += 1) {
+                    if (continueRequested) break;
                     const cfg = nodesRef.current.find((item) => item.id === configs[index].id) || configs[index];
                     const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
                     jobsStore.updateJob(jobId, {
@@ -3568,21 +3593,26 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 takeIndices,
                                 videoConcurrency,
                                 async (take) => {
+                                    if (continueRequested) return;
                                     for (let attempt = 1; attempt <= 2; attempt += 1) {
+                                        if (continueRequested) break;
                                         const beforeIds = new Set(candidatesOf(cfg.id).map((n) => n.id));
                                         if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
+                                        if (continueRequested) break;
                                         try {
                                             await gen(cfg.id, "video", prompt, { parallelSlot: `seg${index}-take${take}-a${attempt}` });
                                         } catch (attemptErr) {
                                             console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
                                         }
+                                        if (continueRequested) break;
                                         let produced = candidatesOf(cfg.id).some((n) => !beforeIds.has(n.id));
-                                        for (let wait = 0; !produced && wait < 12; wait += 1) {
+                                        for (let wait = 0; !produced && !continueRequested && wait < 12; wait += 1) {
                                             await new Promise((resolve) => setTimeout(resolve, 500));
                                             produced = candidatesOf(cfg.id).some((n) => !beforeIds.has(n.id));
                                         }
                                         if (produced) break;
                                     }
+                                    if (continueRequested) return;
                                     doneTakes += 1;
                                     jobsStore.updateJob(jobId, {
                                         detail: `⚡ ${cfg.title || `镜${index + 1}`}（第 ${index + 1}/${configs.length} 段 · 已出 ${doneTakes}/${targetTakes} 条候选）…`,
@@ -3595,9 +3625,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         } else {
                             let consecutiveFails = 0;
                             for (let take = 1; take <= targetTakes; take += 1) {
+                                if (continueRequested) break;
                                 const beforeCount = candidatesOf(cfg.id).length;
                                 let produced = false;
                                 for (let attempt = 1; attempt <= 2; attempt += 1) {
+                                    if (continueRequested) break;
                                     jobsStore.updateJob(jobId, {
                                         detail: attempt === 1
                                             ? `正在生成 ${cfg.title || `镜${index + 1}`}（第 ${index + 1}/${configs.length} 段${targetTakes > 1 ? ` · 候选 ${take}/${targetTakes}` : ""}）…`
@@ -3605,13 +3637,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         progress: Math.round(25 + ((index + (take - 1) / targetTakes) / configs.length) * 60),
                                     });
                                     if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
+                                    if (continueRequested) break;
                                     try {
                                         await gen(cfg.id, "video", prompt);
                                     } catch (attemptErr) {
                                         console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
                                     }
+                                    if (continueRequested) break;
                                     list = candidatesOf(cfg.id);
-                                    for (let wait = 0; list.length <= beforeCount && wait < 20; wait += 1) {
+                                    for (let wait = 0; list.length <= beforeCount && !continueRequested && wait < 20; wait += 1) {
                                         await new Promise((resolve) => setTimeout(resolve, 500));
                                         list = candidatesOf(cfg.id);
                                     }
@@ -3628,6 +3662,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     if (consecutiveFails >= 2 && list.length === 0) break;
                                 }
                             }
+                            list = candidatesOf(cfg.id);
                         }
                         if (list.length) {
                             const sortedTakes = [...list].sort((a, b) => (b.metadata?.durationMs || 0) - (a.metadata?.durationMs || 0));
@@ -3638,7 +3673,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             const nextKf = mvKeyframeNodes[index + 1];
                             const nextKfLive = nextKf ? nodesRef.current.find((n) => n.id === nextKf.id) : undefined;
                             const nextHasMvKeyframe = Boolean(nextKfLive?.metadata?.content || nextKfLive?.metadata?.storageKey);
-                            if (nextCfg && !nextHasMvKeyframe) {
+                            if (nextCfg && !nextHasMvKeyframe && !continueRequested) {
                                 try {
                                     const videoBlob = await readStoredBlob(best.metadata?.storageKey, best.metadata?.content);
                                     if (videoBlob) {
@@ -3701,7 +3736,27 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
             }
             hide2();
+            jobsStore.updateJob(jobId, { onContinue: undefined, continueLabel: undefined });
+            if (continueRequested) {
+                // 跳过等待后重新兜底扫一遍所有分段，确保被中断前刚出片的视频也被收入成片/挑片列表
+                const seenSeg = new Set(segmentTakes.map((s) => s.segmentIndex));
+                for (let index = 0; index < configs.length; index += 1) {
+                    if (seenSeg.has(index)) continue;
+                    const list = candidatesOf(configs[index].id);
+                    if (list.length) {
+                        const sortedTakes = [...list].sort((a, b) => (b.metadata?.durationMs || 0) - (a.metadata?.durationMs || 0));
+                        segmentTakes.push({ segmentIndex: index, title: configs[index].title || `镜${index + 1}`, takes: sortedTakes });
+                        results.push(sortedTakes[0]);
+                    }
+                }
+                segmentTakes.sort((a, b) => a.segmentIndex - b.segmentIndex);
+            }
             if (!results.length) {
+                if (continueRequested) {
+                    jobsStore.finishJob(jobId, "已手动结束等待（当前尚无已生成的视频片段）");
+                    message.info("已结束当前等待，目前还没有已生成的视频片段");
+                    return;
+                }
                 const err = "一段都没生成成功，检查图片/视频模型配置后重试";
                 jobsStore.failJob(jobId, err);
                 message.error(err);

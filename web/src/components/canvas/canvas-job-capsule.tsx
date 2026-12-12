@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Crosshair, Loader2, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Crosshair, FastForward, Loader2, X } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useCanvasJobsStore, type CanvasJobItem } from "@/stores/canvas/use-canvas-jobs-store";
@@ -34,7 +34,7 @@ export function CanvasJobCapsule({ onLocate }: { onLocate: (nodeId: string) => v
 
     return (
         <div
-            className="pointer-events-auto absolute bottom-22 right-5 z-40 w-[336px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border shadow-xl backdrop-blur-xl transition-all"
+            className="pointer-events-auto absolute bottom-22 right-5 z-40 w-[372px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border shadow-xl backdrop-blur-xl transition-all"
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
@@ -128,6 +128,17 @@ function JobRow({
                     </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
+                    {job.status === "running" && job.onContinue ? (
+                        <button
+                            type="button"
+                            onClick={job.onContinue}
+                            className="inline-flex h-6 items-center gap-1 rounded-md bg-amber-500/15 px-2 text-[11px] font-medium text-amber-600 transition hover:bg-amber-500/25 dark:text-amber-300"
+                            title="跳过当前卡住的等待，直接用已生成的视频继续下一步"
+                        >
+                            <FastForward className="size-3" />
+                            {job.continueLabel || "继续执行"}
+                        </button>
+                    ) : null}
                     {job.status === "done" && job.resultNodeId ? (
                         <button
                             type="button"
