@@ -34,7 +34,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
-import { App, Button, Input, InputNumber, Modal, Radio, Select, Slider, Switch } from "antd";
+import { App, Button, Input, InputNumber, Modal, Radio, Segmented, Select, Slider, Switch } from "antd";
 import { ModelPicker } from "@/components/model-picker";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { ActiveConnectionPath, ConnectionPath } from "@/components/canvas/canvas-connections";
@@ -66,6 +66,8 @@ import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } f
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
 import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle, type RandomFilmPreset } from "@/lib/canvas/auto-short-film";
+import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicStitchPlan, type MusicAnalysisData, type MusicCue, type MusicVideoMode } from "@/lib/canvas/music-video";
+import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
@@ -387,6 +389,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [voiceScriptOpen, setVoiceScriptOpen] = useState(false);
     const [captionDialogOpen, setCaptionDialogOpen] = useState(false);
     const [autoFilmOpen, setAutoFilmOpen] = useState(false);
+    const [autoFilmMode, setAutoFilmMode] = useState<"story" | "music">("story");
+    const [mvMode, setMvMode] = useState<MusicVideoMode>("story");
+    const [mvTrackName, setMvTrackName] = useState("");
+    const [mvTrackFile, setMvTrackFile] = useState<File | null>(null);
+    const [mvTrackNodeId, setMvTrackNodeId] = useState("");
+    const [mvAnalysis, setMvAnalysis] = useState<MusicAnalysisData | null>(null);
+    const [mvStartOffsetSec, setMvStartOffsetSec] = useState(0);
+    const [mvAnalyzing, setMvAnalyzing] = useState(false);
+    const [mvCustomLyrics, setMvCustomLyrics] = useState("");
+    const [mvBurnLyrics, setMvBurnLyrics] = useState(true);
     const [autoPremise, setAutoPremise] = useState("");
     const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
     const [autoVideoModel, setAutoVideoModel] = useState(effectiveConfig.videoModel || "");
@@ -419,6 +431,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
         imgWidth: number;
         jobId: string;
         directorPlan: DirectorPlan | null;
+        musicCtx?: {
+            trackFile: File | null;
+            trackNodeId: string;
+            trackName: string;
+            analysis: MusicAnalysisData;
+            startOffsetSec: number;
+            customCues: MusicCue[];
+            burnLyrics: boolean;
+            mvMode: MusicVideoMode;
+        };
     } | null>(null);
     const [autoMusicNodeId, setAutoMusicNodeId] = useState<string>("");
     const [autoMatchBgm, setAutoMatchBgm] = useState(true);
@@ -1896,6 +1918,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         form.append("originalVolume", String(music.originalVolume));
                         form.append("duck", music.duck ? "1" : "0");
                         form.append("duckDepth", String(music.duckDepth));
+                        if (music.offsetSec && music.offsetSec > 0) {
+                            form.append("musicOffsetSec", String(music.offsetSec));
+                        }
                     }
                 }
                 for (let index = 0; index < clips.length; index += 1) {
@@ -2318,8 +2343,118 @@ const loadedProjectIdRef = useRef<string | null>(null);
      *   ④ 全部出片后按从左到右拼成一条竖屏成片
      * 分镜提示词全程 ZeroBlood（Muse 会拒流血类描述）。
      */
+    const analyzeMvTrack = useCallback(
+        async (source: { file?: File | null; nodeId?: string; name?: string }, offsetOverride?: number) => {
+            setMvAnalyzing(true);
+            try {
+                let blob: Blob | null = source.file || null;
+                let fileName = source.name || source.file?.name || "music.mp3";
+                if (!blob && source.nodeId) {
+                    const audioNode = nodesRef.current.find((n) => n.id === source.nodeId && n.type === CanvasNodeType.Audio);
+                    if (audioNode) {
+                        fileName = audioNode.title || fileName;
+                        blob = await readStoredBlob(audioNode.metadata?.storageKey, audioNode.metadata?.content);
+                    }
+                }
+                if (!blob) {
+                    message.warning("请先选择或上传一首音乐文件");
+                    return null;
+                }
+                const form = new FormData();
+                const ext = blob.type.includes("wav") ? ".wav" : ".mp3";
+                const safeName = /\.[a-z0-9]{2,5}$/i.test(fileName) ? fileName : `${fileName}${ext}`;
+                form.append("audio", new File([blob], safeName, { type: blob.type || "audio/mpeg" }));
+                form.append("segments", String(Math.max(1, Math.min(20, Math.round(autoSegments || 6)))));
+                form.append("shotSeconds", String(autoShotSeconds));
+                const useOffset = offsetOverride !== undefined ? offsetOverride : mvStartOffsetSec;
+                form.append("startOffsetSec", String(Math.max(0, useOffset)));
+                form.append("detectLyrics", "1");
+
+                const res = await fetch("/local-music-analyze", { method: "POST", body: form });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({ error: "" }));
+                    throw new Error(err.error || `音乐分析失败（HTTP ${res.status}）`);
+                }
+                const data = (await res.json()) as MusicAnalysisData;
+                setMvAnalysis(data);
+                if (data.hasLyrics && data.lyrics.length > 0 && !mvCustomLyrics.trim()) {
+                    setMvCustomLyrics(data.lyrics.map((c) => c.text).join("\n"));
+                }
+                message.success(
+                    `分析完成：${data.bpm || "--"} BPM · ${data.segments.length} 段卡点${data.hasLyrics ? ` · 识别到 ${data.lyrics.length} 句歌词` : " · 纯音乐节拍模式"}`,
+                );
+                return data;
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "音乐分析失败");
+                return null;
+            } finally {
+                setMvAnalyzing(false);
+            }
+        },
+        [autoSegments, autoShotSeconds, mvStartOffsetSec, mvCustomLyrics, message],
+    );
+
     const planAutoDirectorShots = useCallback(async () => {
         const premise = autoPremise.trim();
+        if (autoFilmMode === "music") {
+            if (!mvAnalysis) {
+                message.warning("请先选择音乐并完成节拍分析");
+                return;
+            }
+            const effectiveSegs = mvCustomLyrics.trim()
+                ? applyCustomLyricsToSegments(mvAnalysis.segments, mvCustomLyrics).segments
+                : mvAnalysis.segments;
+            const enrichedAnalysis: MusicAnalysisData = { ...mvAnalysis, segments: effectiveSegs };
+            const promptText = buildMusicDirectorPrompt({
+                premise,
+                trackTitle: mvTrackName,
+                analysis: enrichedAnalysis,
+                mode: mvMode,
+                genreChoice: autoGenre,
+                visualStyle: autoVisualStyle,
+                ratio: autoRatio,
+                shotSeconds: autoShotSeconds,
+                characters: mvMode === "story" ? autoCharacters : [],
+            });
+            setAutoPlanning(true);
+            try {
+                let raw = "";
+                let sourceLabel = "WorkBuddy MV导演";
+                try {
+                    const res = await fetch("/local-director-plan", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
+                        body: JSON.stringify({ prompt: promptText }),
+                    });
+                    if (res.ok) {
+                        const data = (await res.json()) as { text?: string; source?: string };
+                        raw = String(data.text || "");
+                        if (data.source === "muse") sourceLabel = "Muse MV导演";
+                        else if (data.source === "codex") sourceLabel = "Codex MV导演";
+                    }
+                } catch {
+                    // 降级到本地 MV 分镜引擎
+                }
+                const plan = parseDirectorPlan(raw, enrichedAnalysis.segments.length) || buildMusicFallbackPlan({
+                    premise,
+                    trackTitle: mvTrackName,
+                    analysis: enrichedAnalysis,
+                    mode: mvMode,
+                    genreChoice: autoGenre,
+                    visualStyle: autoVisualStyle,
+                    ratio: autoRatio,
+                    shotSeconds: autoShotSeconds,
+                    characters: mvMode === "story" ? autoCharacters : [],
+                });
+                setAutoDirectorPlan(plan);
+                setAutoDraftShots(plan.shots);
+                setAutoDraftOpen(true);
+                message.success(`${raw ? sourceLabel : "MV 节奏引擎"}已按音乐节拍规划 ${plan.shots.length} 段 MV 分镜`);
+            } finally {
+                setAutoPlanning(false);
+            }
+            return;
+        }
         if (!premise) {
             message.warning("先输入一句电影主题，或点上方灵感标签一键填入");
             return;
@@ -2390,14 +2525,78 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 imgWidth: number;
                 jobId: string;
                 directorPlan: DirectorPlan | null;
+                musicCtx?: {
+                    trackFile: File | null;
+                    trackNodeId: string;
+                    trackName: string;
+                    analysis: MusicAnalysisData;
+                    startOffsetSec: number;
+                    customCues: MusicCue[];
+                    burnLyrics: boolean;
+                    mvMode: MusicVideoMode;
+                };
             },
         ) => {
             const jobsStore = useCanvasJobsStore.getState();
-            const clips: TimelineClip[] = ordered.map((node) => {
+            const mvStitch = ctx.musicCtx
+                ? buildMusicStitchPlan(ctx.musicCtx.analysis, ctx.musicCtx.startOffsetSec, ctx.musicCtx.customCues)
+                : null;
+            const clips: TimelineClip[] = ordered.map((node, index) => {
                 const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
                 const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : autoShotSeconds;
+                if (mvStitch && mvStitch.segmentDurations[index]) {
+                    const targetEnd = Math.min(duration, Math.max(1.2, mvStitch.segmentDurations[index]));
+                    return { id: node.id, title: node.title || `MV段${index + 1}`, url: node.metadata?.content || "", storageKey: node.metadata?.storageKey, thumb: "", duration, start: 0, end: targetEnd, keepFull: false };
+                }
                 return { id: node.id, title: node.title || "片段", url: node.metadata?.content || "", storageKey: node.metadata?.storageKey, thumb: "", duration, start: 0, end: duration, keepFull: !hasDuration };
             });
+
+            if (ctx.musicCtx && mvStitch) {
+                const mvAudioNode = ctx.musicCtx.trackNodeId
+                    ? nodesRef.current.find((node) => node.id === ctx.musicCtx!.trackNodeId)
+                    : undefined;
+                const mvMusic: TimelineMusic | null = ctx.musicCtx.trackFile
+                    ? {
+                          file: ctx.musicCtx.trackFile,
+                          name: ctx.musicCtx.trackName || ctx.musicCtx.trackFile.name,
+                          loop: false,
+                          musicVolume: 1,
+                          originalVolume: 0.06,
+                          duck: false,
+                          duckDepth: 0,
+                          offsetSec: ctx.musicCtx.startOffsetSec,
+                      }
+                    : mvAudioNode?.metadata?.content
+                      ? {
+                            url: mvAudioNode.metadata.content,
+                            storageKey: mvAudioNode.metadata.storageKey,
+                            name: ctx.musicCtx.trackName || mvAudioNode.title || "MV 主歌曲",
+                            loop: false,
+                            musicVolume: 1,
+                            originalVolume: 0.06,
+                            duck: false,
+                            duckDepth: 0,
+                            offsetSec: ctx.musicCtx.startOffsetSec,
+                        }
+                      : null;
+                const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
+                jobsStore.updateJob(ctx.jobId, { detail: "正在按音乐节拍精准裁切并合成 MV 成片…", progress: 94 });
+                await exportTimeline(clips, {
+                    ratio: autoRatio,
+                    transition: mvStitch.transition,
+                    transitionStyle: mvStitch.transitionStyle,
+                    music: mvMusic,
+                    burnSubtitles: ctx.musicCtx.burnLyrics && mvStitch.subtitleCues.length > 0,
+                    subtitleStyle: autoSubtitleStyle,
+                    subtitleCues: mvStitch.subtitleCues.length > 0 ? mvStitch.subtitleCues : undefined,
+                    // MV 模式遵循主歌曲母版法则：不插入片头黑幕卡，保证第 1 帧严格对齐音乐拍点
+                    outroFade: autoOutroFade,
+                    letterbox: autoLetterbox,
+                });
+                const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
+                jobsStore.finishJob(ctx.jobId, `已完成 ${ordered.length} 段卡点 MV 成片`, finalVideo?.id);
+                return;
+            }
 
             const musicNode = autoMusicNodeId ? nodesRef.current.find((node) => node.id === autoMusicNodeId) : undefined;
             let music: TimelineMusic | null = musicNode?.metadata?.content
@@ -2631,19 +2830,44 @@ const loadedProjectIdRef = useRef<string | null>(null);
     );
 
     const autoShortFilm = useCallback(async (randomOverride?: RandomFilmPreset) => {
-        const premise = (randomOverride?.premise ?? autoPremise).trim();
+        const isMusicRun = !randomOverride && autoFilmMode === "music";
+        let activeMvAnalysis: MusicAnalysisData | null = isMusicRun ? mvAnalysis : null;
+        if (isMusicRun && !activeMvAnalysis) {
+            if (!mvTrackFile && !mvTrackNodeId) {
+                message.warning("请先上传本地音乐、选择画布音频，或从内置免费音乐库挑一首歌");
+                return;
+            }
+            activeMvAnalysis = await analyzeMvTrack({ file: mvTrackFile, nodeId: mvTrackNodeId, name: mvTrackName }, mvStartOffsetSec);
+            if (!activeMvAnalysis) return;
+        }
+        const customLyricRes = isMusicRun && activeMvAnalysis && mvCustomLyrics.trim()
+            ? applyCustomLyricsToSegments(activeMvAnalysis.segments, mvCustomLyrics)
+            : null;
+        const enrichedMvAnalysis: MusicAnalysisData | null =
+            isMusicRun && activeMvAnalysis
+                ? {
+                      ...activeMvAnalysis,
+                      segments: customLyricRes ? customLyricRes.segments : activeMvAnalysis.segments,
+                  }
+                : null;
+        const premise = (randomOverride?.premise ?? autoPremise).trim() || (isMusicRun ? mvTrackName : "");
         const runGenre: FilmGenreChoice = randomOverride?.genre ?? autoGenre;
         const runVisualStyle: FilmVisualStyle = randomOverride?.visualStyle ?? autoVisualStyle;
         const runRatio = randomOverride?.ratio ?? autoRatio;
-        const runChars = randomOverride
-            ? randomOverride.characters.map((c, i) => ({ id: `char-${i + 1}`, name: c.name, desc: c.desc, nodeId: "", localFile: undefined as File | undefined }))
-            : autoCharacters;
+        const skipCharacters = isMusicRun && mvMode === "montage";
+        const runChars = skipCharacters
+            ? []
+            : randomOverride
+              ? randomOverride.characters.map((c, i) => ({ id: `char-${i + 1}`, name: c.name, desc: c.desc, nodeId: "", localFile: undefined as File | undefined }))
+              : autoCharacters;
         const gen = generateNodeRef.current;
         if (!gen) {
             message.warning("生成器还没准备好，请稍后重试");
             return;
         }
-        const segmentCount = Math.max(1, Math.min(50, Math.round(autoSegments || 6)));
+        const segmentCount = isMusicRun && enrichedMvAnalysis
+            ? enrichedMvAnalysis.segments.length
+            : Math.max(1, Math.min(50, Math.round(autoSegments || 6)));
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
         // Muse 原生仅支持 6s / 10s，若当前选中 Muse 但时长为 5s/8s，自动对齐到 6s/10s
@@ -2651,7 +2875,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
             /muse/i.test(videoModel) && (autoShotSeconds === 5 || autoShotSeconds === 8)
                 ? (autoShotSeconds === 5 ? 6 : 10)
                 : autoShotSeconds;
-        const activeChars = runChars.length > 0 ? runChars : [{ id: "char-1", name: "主角", desc: "", nodeId: "", localFile: undefined as File | undefined }];
+        const activeChars = skipCharacters
+            ? []
+            : runChars.length > 0
+              ? runChars
+              : [{ id: "char-1", name: "主角", desc: "", nodeId: "", localFile: undefined as File | undefined }];
         const needImageModel =
             autoSceneRefMode === "auto" ||
             activeChars.some((c) => !c.localFile && (!c.nodeId || (!c.nodeId.startsWith("charlib:") && !nodesRef.current.some((n) => n.id === c.nodeId && n.type === CanvasNodeType.Image))));
@@ -2662,12 +2890,29 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoFilmOpen(false);
         const jobId = `autofilm-${Date.now()}`;
         const jobsStore = useCanvasJobsStore.getState();
-        jobsStore.startJob(jobId, `智能成片 · ${segmentCount} 段×${autoShotSeconds}s`, "正在规划电影分镜与多角色设定…", 5);
-        const hide = message.loading("智能成片：正在规划电影分镜与角色设定…", 0);
+        jobsStore.startJob(
+            jobId,
+            isMusicRun ? `听歌成片 MV · ${segmentCount} 段卡点` : `智能成片 · ${segmentCount} 段×${autoShotSeconds}s`,
+            isMusicRun ? "正在按音乐节拍与情绪曲线规划 MV 分镜…" : "正在规划电影分镜与多角色设定…",
+            5,
+        );
+        const hide = message.loading(isMusicRun ? "听歌成片：正在按音乐节拍与歌词规划 MV 分镜…" : "智能成片：正在规划电影分镜与角色设定…", 0);
         try {
             let directorPlan: DirectorPlan | null = !randomOverride && autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
             if (!directorPlan) {
-                const promptText = buildDirectorPlanPrompt(premise, segmentCount, runGenre, effectiveShotSeconds, runVisualStyle, activeChars);
+                const promptText = isMusicRun && enrichedMvAnalysis
+                    ? buildMusicDirectorPrompt({
+                          premise,
+                          trackTitle: mvTrackName,
+                          analysis: enrichedMvAnalysis,
+                          mode: mvMode,
+                          genreChoice: runGenre,
+                          visualStyle: runVisualStyle,
+                          ratio: runRatio,
+                          shotSeconds: effectiveShotSeconds,
+                          characters: activeChars,
+                      })
+                    : buildDirectorPlanPrompt(premise, segmentCount, runGenre, effectiveShotSeconds, runVisualStyle, activeChars);
                 try {
                     let raw = "";
                     try {
@@ -2694,6 +2939,19 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     directorPlan = parseDirectorPlan(raw, segmentCount);
                 } catch (error) {
                     console.warn("智能成片：导演分镜规划降级到主题动态分镜", error);
+                }
+                if (!directorPlan && isMusicRun && enrichedMvAnalysis) {
+                    directorPlan = buildMusicFallbackPlan({
+                        premise,
+                        trackTitle: mvTrackName,
+                        analysis: enrichedMvAnalysis,
+                        mode: mvMode,
+                        genreChoice: runGenre,
+                        visualStyle: runVisualStyle,
+                        ratio: runRatio,
+                        shotSeconds: effectiveShotSeconds,
+                        characters: activeChars,
+                    });
                 }
             }
 
@@ -2815,16 +3073,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 await new Promise((resolve) => setTimeout(resolve, 400));
             }
 
-            const anyCharReady = resolvedChars.some(({ node }) => {
-                const live = nodesRef.current.find((item) => item.id === node.id);
-                return Boolean(live?.metadata?.content || live?.metadata?.storageKey);
-            });
-            if (!anyCharReady) {
-                hide();
-                const err = "角色三视图均未生成成功，已停止后续分镜生成；请检查图片模型配置后重试";
-                jobsStore.failJob(jobId, err);
-                message.error(err);
-                return;
+            if (!skipCharacters) {
+                const anyCharReady = resolvedChars.some(({ node }) => {
+                    const live = nodesRef.current.find((item) => item.id === node.id);
+                    return Boolean(live?.metadata?.content || live?.metadata?.storageKey);
+                });
+                if (!anyCharReady) {
+                    hide();
+                    const err = "角色三视图均未生成成功，已停止后续分镜生成；请检查图片模型配置后重试";
+                    jobsStore.failJob(jobId, err);
+                    message.error(err);
+                    return;
+                }
             }
 
             const characterRefs = resolvedChars.map(({ name, node }) => ({ name, nodeId: node.id }));
@@ -3018,7 +3278,30 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return;
             }
 
-            const filmCtx = { sceneText, shots, genre, startX, startY, imgWidth: imgSpec.width, jobId, directorPlan };
+            const filmCtx = {
+                sceneText,
+                shots,
+                genre,
+                startX,
+                startY,
+                imgWidth: imgSpec.width,
+                jobId,
+                directorPlan,
+                ...(isMusicRun && enrichedMvAnalysis
+                    ? {
+                          musicCtx: {
+                              trackFile: mvTrackFile,
+                              trackNodeId: mvTrackNodeId,
+                              trackName: mvTrackName,
+                              analysis: enrichedMvAnalysis,
+                              startOffsetSec: mvStartOffsetSec,
+                              customCues: customLyricRes ? customLyricRes.cues : [],
+                              burnLyrics: mvBurnLyrics,
+                              mvMode,
+                          },
+                      }
+                    : {}),
+            };
             const hasMultiTakes = segmentTakes.some((seg) => seg.takes.length > 1);
             if (autoPickBeforeStitch && hasMultiTakes) {
                 filmSelectContextRef.current = filmCtx;
@@ -3035,7 +3318,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [autoPremise, autoFilmMode, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const triggerRandomSmartFilm = useCallback((startImmediately: boolean) => {
@@ -7135,6 +7418,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         ]);
                         setSelectedNodeIds(new Set([id]));
                         setSelectedConnectionId(null);
+                        if (autoFilmOpen && autoFilmMode === "music") {
+                            setMvTrackNodeId(id);
+                            setMvTrackFile(file);
+                            setMvTrackName(track.title);
+                            setMvStartOffsetSec(0);
+                            setMvCustomLyrics("");
+                            setFreeBgmOpen(false);
+                            void analyzeMvTrack({ file, nodeId: id, name: track.title }, 0);
+                        }
                     }}
                 />
                 <PromoFilmDialog
@@ -7243,6 +7535,74 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }}
                 />
                 <div className="max-h-[68vh] space-y-2.5 overflow-y-auto pr-1 text-sm">
+                    {/* 顶部创作模式切换：剧情成片 vs 听歌成片 (AI MV) */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Segmented
+                            value={autoFilmMode}
+                            onChange={(val) => {
+                                const next = val as "story" | "music";
+                                setAutoFilmMode(next);
+                                setAutoDirectorPlan(null);
+                            }}
+                            options={[
+                                { label: "🎬 剧情成片", value: "story" },
+                                { label: "🎵 听歌成片 (AI MV)", value: "music" },
+                            ]}
+                        />
+                        {autoFilmMode === "music" ? (
+                            <span className="text-[11px] text-blue-500">音乐母版直出 · 自动卡点切镜</span>
+                        ) : null}
+                    </div>
+
+                    {autoFilmMode === "music" ? (
+                        <MusicVideoPanel
+                            mvMode={mvMode}
+                            onMvModeChange={(mode) => {
+                                setMvMode(mode);
+                                setAutoDirectorPlan(null);
+                            }}
+                            trackName={mvTrackName}
+                            trackNodeId={mvTrackNodeId}
+                            audioNodes={autoAudioNodes.map((n) => ({ id: n.id, title: n.title || "音频节点" }))}
+                            analyzing={mvAnalyzing}
+                            analysis={mvAnalysis}
+                            startOffsetSec={mvStartOffsetSec}
+                            customLyrics={mvCustomLyrics}
+                            burnLyrics={mvBurnLyrics}
+                            onSelectLocalFile={(file) => {
+                                setMvTrackFile(file);
+                                setMvTrackNodeId("");
+                                setMvTrackName(file.name.replace(/\.[^.]+$/, ""));
+                                setMvStartOffsetSec(0);
+                                setMvCustomLyrics("");
+                                setAutoDirectorPlan(null);
+                                void analyzeMvTrack({ file, name: file.name }, 0);
+                            }}
+                            onSelectAudioNode={(nodeId) => {
+                                setMvTrackNodeId(nodeId);
+                                setMvTrackFile(null);
+                                const found = autoAudioNodes.find((n) => n.id === nodeId);
+                                const title = found?.title || "";
+                                setMvTrackName(title);
+                                setMvStartOffsetSec(0);
+                                setMvCustomLyrics("");
+                                setAutoDirectorPlan(null);
+                                if (nodeId) {
+                                    void analyzeMvTrack({ nodeId, name: title }, 0);
+                                } else {
+                                    setMvAnalysis(null);
+                                }
+                            }}
+                            onOpenBgmLibrary={() => setFreeBgmOpen(true)}
+                            onReanalyze={(offsetSec) => {
+                                void analyzeMvTrack({ file: mvTrackFile, nodeId: mvTrackNodeId, name: mvTrackName }, offsetSec);
+                            }}
+                            onStartOffsetChange={(sec) => setMvStartOffsetSec(sec)}
+                            onCustomLyricsChange={(text) => setMvCustomLyrics(text)}
+                            onBurnLyricsChange={(checked) => setMvBurnLyrics(checked)}
+                        />
+                    ) : null}
+
                     {/* 系列剧模板栏：一键保存/套用全套画风、多角色、场景与配音设置 */}
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200/70 px-2.5 py-1.5 dark:border-white/10">
                         <div className="flex min-w-0 flex-1 items-center gap-2">

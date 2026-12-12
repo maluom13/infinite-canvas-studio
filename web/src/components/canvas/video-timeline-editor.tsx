@@ -61,6 +61,8 @@ export type TimelineMusic = {
     /** 说话时自动把音乐压下去 */
     duck: boolean;
     duckDepth: number;
+    /** 音乐起播偏移（秒，供听歌成片截取高潮段对齐原曲） */
+    offsetSec?: number;
 };
 
 const fmt = (seconds: number) => {

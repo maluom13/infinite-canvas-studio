@@ -8,7 +8,8 @@
  *   3. 可选：竖屏 9:16 居中裁切、响度归一到 -14 LUFS（平台交付常见参数）
  *   4. 直接回 mp4，前端存成新的视频节点
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -17,9 +18,11 @@ import type { Plugin } from "vite";
 
 import { runFfmpeg } from "./ffmpeg-run";
 import { computeDuckGains, detectBeats, encodeWav, mixWithDuck, parseWav } from "./mix-audio";
+import { analyzeMusicWav } from "./music-analyze";
 import { parseMultipart } from "./multipart-video";
-import { FFMPEG as RESOLVED_FFMPEG, FFPROBE as RESOLVED_FFPROBE } from "./runtime-paths";
+import { dataPath, FFMPEG as RESOLVED_FFMPEG, FFPROBE as RESOLVED_FFPROBE, PYTHON } from "./runtime-paths";
 import { burnSubtitles, renderIntroTitleCard } from "./subtitle-render";
+import { parseSrt, type Cue } from "./subtitle-text";
 
 const run = promisify(execFile);
 const FFMPEG = process.env.FFMPEG_PATH || RESOLVED_FFMPEG;
@@ -51,9 +54,48 @@ async function hasAudio(file: string) {
     }
 }
 
-/** 任意音频/视频文件解成 48k 单声道 16bit wav，供节拍检测用 */
+/** 任意音频/视频文件解成 22.05k 单声道 16bit wav，供节拍与能量分析用 */
 async function decodeToMonoWav(input: string, output: string) {
     await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-vn", "-ac", "1", "-ar", "22050", "-c:a", "pcm_s16le", output], { maxBuffer: 1024 * 1024 * 64 });
+}
+
+/** 尝试用离线 Vosk 识别歌曲人声歌词与时间戳（纯音乐或无模型时静默返回空数组，不阻断流程）。 */
+async function tryTranscribeMusicLyrics(input: string, dir: string): Promise<Cue[]> {
+    const modelDir = dataPath("asr", "vosk-model-small-cn-0.22");
+    const script = path.join(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1"), "asr_srt.py");
+    if (!existsSync(modelDir) || !existsSync(PYTHON) || !existsSync(script)) return [];
+    const wav16k = path.join(dir, "lyrics16k.wav");
+    try {
+        await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav16k], { maxBuffer: 1024 * 1024 * 32 });
+        const srtText = await new Promise<string>((resolve) => {
+            const child = spawn(PYTHON, [script, modelDir, wav16k, "18"], {
+                windowsHide: true,
+                stdio: ["ignore", "pipe", "ignore"],
+                env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+            });
+            const chunks: Buffer[] = [];
+            child.stdout.on("data", (c: Buffer) => chunks.push(Buffer.from(c)));
+            const timer = setTimeout(() => {
+                try { child.kill(); } catch { /* ignore */ }
+                resolve("");
+            }, 45_000);
+            child.once("error", () => { clearTimeout(timer); resolve(""); });
+            child.once("close", (code) => {
+                clearTimeout(timer);
+                if (code !== 0) return resolve("");
+                resolve(Buffer.concat(chunks).toString("utf8").replace(/\uFFFD/g, "").trim());
+            });
+        });
+        if (!srtText) return [];
+        return parseSrt(srtText)
+            .map((cue) => ({
+                ...cue,
+                text: cue.text.replace(/(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, "").replace(/\s{2,}/g, " ").trim(),
+            }))
+            .filter((cue) => cue.text.length >= 2 && !/^[嗯啊呃哦哼哈喂呀嘛呢吧]$/.test(cue.text));
+    } catch {
+        return [];
+    }
 }
 
 /** 把一段归一成 720x1280@24（或保留原比例），统一 aac，方便 concat 直接 copy。 */
@@ -140,6 +182,46 @@ export function stitchBridge(): Plugin {
                             res.statusCode = 500;
                             res.setHeader("Content-Type", "application/json; charset=utf-8");
                             res.end(JSON.stringify({ error: error instanceof Error ? error.message : "节拍检测失败" }));
+                        } finally {
+                            void rm(dir, { recursive: true, force: true });
+                        }
+                    })();
+                    return;
+                }
+                // 听歌成片：全维度分析音频（BPM、拍点、能量曲线、副歌高潮起点、可选离线歌词时间轴、卡点分段）
+                if (url.pathname === "/local-music-analyze") {
+                    if (req.method !== "POST") {
+                        res.statusCode = 405;
+                        res.end();
+                        return;
+                    }
+                    void (async () => {
+                        const dir = await mkdtemp(path.join(os.tmpdir(), "canvas-music-"));
+                        try {
+                            const body = await readBody(req);
+                            const parts = parseMultipart(body, String(req.headers["content-type"] || ""));
+                            const audioPart = parts.find((part) => part.filename && part.data.length > 0) || parts.find((part) => part.name === "audio" && part.data.length > 0);
+                            const field = (name: string) => parts.find((part) => part.name === name && !part.filename)?.data.toString("utf8") ?? "";
+                            if (!audioPart) throw new Error("没有收到音乐文件");
+                            const source = path.join(dir, `music${path.extname(audioPart.filename || "") || ".mp3"}`);
+                            const wav = path.join(dir, "mono.wav");
+                            await writeFile(source, audioPart.data);
+                            await decodeToMonoWav(source, wav);
+                            const parsed = parseWav(await readFile(wav));
+                            const segmentCount = Math.max(1, Math.min(20, Number(field("segments")) || 4));
+                            const shotSeconds = Math.max(2, Math.min(12, Number(field("shotSeconds")) || 6));
+                            const rawOffset = field("startOffsetSec");
+                            const startOffsetSec = rawOffset !== "" && Number.isFinite(Number(rawOffset)) ? Math.max(0, Number(rawOffset)) : undefined;
+                            const detectLyrics = field("detectLyrics") !== "0";
+                            const lyrics = detectLyrics ? await tryTranscribeMusicLyrics(source, dir) : [];
+                            const result = analyzeMusicWav(parsed, { segmentCount, shotSeconds, startOffsetSec, lyrics });
+                            res.statusCode = 200;
+                            res.setHeader("Content-Type", "application/json; charset=utf-8");
+                            res.end(JSON.stringify(result));
+                        } catch (error) {
+                            res.statusCode = 500;
+                            res.setHeader("Content-Type", "application/json; charset=utf-8");
+                            res.end(JSON.stringify({ error: error instanceof Error ? error.message : "音乐分析失败" }));
                         } finally {
                             void rm(dir, { recursive: true, force: true });
                         }
@@ -287,6 +369,8 @@ export function stitchBridge(): Plugin {
                             // 注意：不能用 `Number(x) || 默认值` —— 用户把音量拉到 0 时会被当成没填，回落到默认值
                             const musicVolume = Number.isFinite(Number(field("musicVolume"))) && field("musicVolume") !== "" ? Number(field("musicVolume")) : 0.35;
                             const originalVolume = Number.isFinite(Number(field("originalVolume"))) && field("originalVolume") !== "" ? Number(field("originalVolume")) : 1;
+                            const musicOffsetSec = Math.max(0, Number(field("musicOffsetSec")) || 0);
+                            const musicSeekArgs = musicOffsetSec > 0 ? ["-ss", musicOffsetSec.toFixed(3)] : [];
                             const fade = Math.min(1.5, Math.max(0, Number(field("musicFade")) || 0.6));
                             const duck = field("duck") !== "0";
                             const duckDepth = Number.isFinite(Number(field("duckDepth"))) && field("duckDepth") !== "" ? Number(field("duckDepth")) : 12;
@@ -297,7 +381,7 @@ export function stitchBridge(): Plugin {
                                 const voiceWav = path.join(dir, "voice.wav");
                                 const musicWav = path.join(dir, "bgm.wav");
                                 await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", output, "-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", voiceWav], { maxBuffer: 1024 * 1024 * 32 });
-                                await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", ...(loop ? ["-stream_loop", "-1"] : []), "-i", musicFile, "-t", total.toFixed(3), "-af", `afade=t=in:st=0:d=${fade},afade=t=out:st=${Math.max(0, total - fade).toFixed(2)}:d=${fade}`, "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", musicWav], { maxBuffer: 1024 * 1024 * 32 });
+                                await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", ...(loop ? ["-stream_loop", "-1"] : []), ...musicSeekArgs, "-i", musicFile, "-t", total.toFixed(3), "-af", `afade=t=in:st=0:d=${fade},afade=t=out:st=${Math.max(0, total - fade).toFixed(2)}:d=${fade}`, "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", musicWav], { maxBuffer: 1024 * 1024 * 32 });
 
                                 const voice = parseWav(await readFile(voiceWav));
                                 const background = parseWav(await readFile(musicWav));
@@ -328,10 +412,12 @@ export function stitchBridge(): Plugin {
                                 await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", output, "-i", mixedWav, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", mixed], { maxBuffer: 1024 * 1024 * 16 });
                             } else {
                                 const outAt = Math.max(0, total - fade);
-                                const filter = `[0:a]volume=${originalVolume}[a0];[1:a]volume=${musicVolume},afade=t=in:st=0:d=${fade},afade=t=out:st=${outAt.toFixed(2)}:d=${fade}[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=0[aout]`;
+                                const filter = originalVolume <= 0.001
+                                    ? `[1:a]volume=${musicVolume},afade=t=in:st=0:d=${fade},afade=t=out:st=${outAt.toFixed(2)}:d=${fade}[aout]`
+                                    : `[0:a]volume=${originalVolume}[a0];[1:a]volume=${musicVolume},afade=t=in:st=0:d=${fade},afade=t=out:st=${outAt.toFixed(2)}:d=${fade}[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[aout]`;
                                 await runFfmpeg(
                                     FFMPEG,
-                                    ["-y", "-loglevel", "error", "-i", output, ...(loop ? ["-stream_loop", "-1"] : []), "-i", musicFile, "-t", total.toFixed(3), "-filter_complex", filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", mixed],
+                                    ["-y", "-loglevel", "error", "-i", output, ...(loop ? ["-stream_loop", "-1"] : []), ...musicSeekArgs, "-i", musicFile, "-t", total.toFixed(3), "-filter_complex", filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", mixed],
                                     { maxBuffer: 1024 * 1024 * 16 },
                                 );
                             }
