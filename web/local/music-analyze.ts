@@ -140,13 +140,14 @@ export function buildMusicSegments(options: {
         const prev = cutPoints[i - 1];
         const remainingSegs = count - i;
         const ideal = startOffset + i * avgLen;
-        // 允许每段在 shotSec 上下微调，既卡准节拍又不超过单段生成视频长度
-        const minCut = prev + Math.max(1.8, avgLen * 0.65);
-        const maxCut = Math.min(startOffset + totalSpan - remainingSegs * 1.5, prev + Math.min(shotSec, avgLen * 1.25));
-        const snapped = maxCut > minCut ? snapCutToBeat(ideal, options.beats, minCut, maxCut) : Number(ideal.toFixed(2));
+        // 允许每段在 shotSec 内微调：既卡准节拍，又保证剩余段不会超出单段视频长度
+        const minCut = Math.max(prev + Math.max(1.8, avgLen * 0.65), startOffset + totalSpan - remainingSegs * shotSec);
+        const maxCut = Math.min(startOffset + totalSpan - remainingSegs * 1.5, prev + Math.min(shotSec, avgLen * 1.15));
+        const snapped = maxCut > minCut ? snapCutToBeat(ideal, options.beats, minCut, maxCut) : Number(Math.min(prev + shotSec, ideal).toFixed(2));
         cutPoints.push(snapped);
     }
-    cutPoints.push(Number(Math.min(durationSec, startOffset + totalSpan).toFixed(2)));
+    const finalEnd = Math.min(durationSec, cutPoints[count - 1] + shotSec, startOffset + totalSpan);
+    cutPoints.push(Number(Math.max(cutPoints[count - 1] + 0.5, finalEnd).toFixed(2)));
 
     const energies: number[] = [];
     for (let i = 0; i < count; i += 1) {

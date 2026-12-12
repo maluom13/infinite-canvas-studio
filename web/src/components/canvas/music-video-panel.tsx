@@ -65,7 +65,7 @@ export function MusicVideoPanel(props: MusicVideoPanelProps) {
             <input
                 ref={fileInputRef}
                 type="file"
-                accept="audio/*,.mp3,.wav,.m4a,.flac,.ogg,.aac"
+                accept="audio/*,video/mp4,video/quicktime,.mp3,.wav,.m4a,.flac,.ogg,.aac,.mp4,.mov"
                 className="hidden"
                 onChange={(e) => {
                     const f = e.target.files?.[0];
@@ -94,7 +94,7 @@ export function MusicVideoPanel(props: MusicVideoPanelProps) {
             {/* 音源选择：本地上传 / 画布节点 / 内置免费音乐库 */}
             <div className="flex flex-wrap items-center gap-2">
                 <Button size="small" type={trackName && !trackNodeId ? "primary" : "default"} onClick={() => fileInputRef.current?.click()}>
-                    上传本地音乐
+                    上传本地音乐/视频
                 </Button>
                 <Select
                     size="small"

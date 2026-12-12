@@ -358,8 +358,8 @@ export function stitchBridge(): Plugin {
                         // 记下混入 BGM 之前的纯净人声/原声版本：稍后自动烧字幕时只对它做 ASR，避免 BGM 音乐把语音识别带偏成乱码
                         const preBgmOutput = output;
 
-                        // 背景音乐：循环铺满整条 + 双轨音量 + 自动闪避（说话时把音乐压下去）
-                        const music = parts.find((part) => part.name === "music" && part.filename && /\.(mp3|wav|m4a|aac|flac|ogg|opus)$/i.test(part.filename));
+                        // 背景音乐：循环铺满整条 + 双轨音量 + 自动闪避（说话时把音乐压下去）；亦支持直接上传 MP4/MOV 自动抽音轨
+                        const music = parts.find((part) => part.name === "music" && part.filename && /\.(mp3|wav|m4a|aac|flac|ogg|opus|mp4|mov|webm)$/i.test(part.filename));
                         if (music) {
                             const mixed = path.join(dir, "mixed.mp4");
                             const musicFile = path.join(dir, `music${path.extname(music.filename) || ".mp3"}`);
