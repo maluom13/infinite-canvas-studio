@@ -1,0 +1,506 @@
+/**
+ * 商品宣传大片（TVC）商业导演分镜引擎。
+ *
+ * 针对单张商品图（衣服 / 被子家纺 / 杯子水杯 / 潮玩玩具 / 美妆 / 数码 / 美食 / 通用好物），
+ * 通过强参考图锁定商品外观不变形，按商业广告四幕语法（光影唤醒 → 材质微距 → 动态场景体验 → 英雄定格）
+ * 自动生成高质感商业大片分镜与图生图首帧提示词。
+ */
+
+import { type DirectorPlan, type DirectorShot, type FilmVisualStyle, visualStyleMeta } from "./auto-short-film";
+
+export type ProductCategory =
+    | "auto"
+    | "apparel"
+    | "bedding"
+    | "drinkware"
+    | "toy"
+    | "beauty"
+    | "electronics"
+    | "food"
+    | "general";
+
+export type ProductTvcTone = "luxury" | "fresh" | "kinetic" | "studio3d";
+
+export const PRODUCT_CATEGORY_OPTIONS: Array<{ value: ProductCategory; label: string }> = [
+    { value: "auto", label: "自动识别品类" },
+    { value: "apparel", label: "👗 服装 / 服饰（上身穿搭 · 面料垂坠）" },
+    { value: "bedding", label: "🛏️ 被子 / 家纺（蓬松落床 · 晨光柔感）" },
+    { value: "drinkware", label: "☕ 杯子 / 茶具（水流慢镜 · 器物反光）" },
+    { value: "toy", label: "🧸 玩具 / 潮玩（微距涂装 · 梦幻光影）" },
+    { value: "beauty", label: "✨ 美妆 / 护肤（水珠丝绸 · 高奢光晕）" },
+    { value: "electronics", label: "🎧 数码 / 家电（暗场勾边 · 精密结构）" },
+    { value: "food", label: "🍰 美食 / 饮品（热气飞溅 · 食欲微距）" },
+    { value: "general", label: "🛍️ 通用好物（棚拍大片 · 质感场景）" },
+];
+
+export const PRODUCT_TONE_OPTIONS: Array<{ value: ProductTvcTone; label: string; lighting: string }> = [
+    {
+        value: "luxury",
+        label: "高奢暗调棚拍（杂志级光影）",
+        lighting: "高级暗调影棚单侧轮廓硬光 + 柔光箱渐变补光，1:6 高反差立体光影，85mm 浅景深，杂志级电影质感",
+    },
+    {
+        value: "fresh",
+        label: "自然暖光生活（治愈种草感）",
+        lighting: "清晨或午后斜射自然窗光，柔和漫反射与空气微尘光束，35~85mm 自然肤色与真实生活质感",
+    },
+    {
+        value: "kinetic",
+        label: "高燃动感慢镜（视觉冲击力）",
+        lighting: "高速快门凝结微粒/水流/织物飘动瞬间，高反差冷暖轮廓光，流畅推拉与动态环绕运镜",
+    },
+    {
+        value: "studio3d",
+        label: "极简苹果风白棚（纯净结构美学）",
+        lighting: "纯净浅灰/柔白无影棚，精准渐变高光勾勒产品边缘与材质肌理，克制稳态滑轨运镜",
+    },
+];
+
+export function detectProductCategory(text: string, choice: ProductCategory = "auto"): Exclude<ProductCategory, "auto"> {
+    if (choice !== "auto") return choice;
+    const raw = String(text || "");
+    if (/衣服|外套|卫衣|风衣|连衣裙|衬衫|毛衣|大衣|羽绒服|T恤|裤|鞋|包|穿搭|汉服|旗袍/.test(raw)) return "apparel";
+    if (/被子|羽绒被|蚕丝被|四件套|枕头|床单|毛毯|家纺|床垫|被套/.test(raw)) return "bedding";
+    if (/杯子|水杯|保温杯|马克杯|咖啡杯|茶杯|玻璃杯|茶壶|水壶/.test(raw)) return "drinkware";
+    if (/玩具|潮玩|盲盒|手办|积木|毛绒|玩偶|公仔|模型|乐高/.test(raw)) return "toy";
+    if (/护肤|面霜|精华|口红|香水|美妆|面膜|洁面|气垫|粉底/.test(raw)) return "beauty";
+    if (/耳机|手机|手表|键盘|相机|音响|咖啡机|吹风机|家电|数码|电脑|台灯/.test(raw)) return "electronics";
+    if (/咖啡|奶茶|蛋糕|零食|水果|茶叶|蜂蜜|酒|饼干|巧克力|美食|饮品/.test(raw)) return "food";
+    return "general";
+}
+
+type CategoryShotBlueprint = {
+    title: string;
+    beatRole: string;
+    shotScale: string;
+    cameraAngle: string;
+    cameraMove: string;
+    action: string;
+    sound: string;
+};
+
+const CATEGORY_BLUEPRINTS: Record<Exclude<ProductCategory, "auto">, CategoryShotBlueprint[]> = {
+    apparel: [
+        {
+            title: "镜1·廓形光影唤醒",
+            beatRole: "开场钩子",
+            shotScale: "中近景",
+            cameraAngle: "侧面逆光",
+            cameraMove: "稳态缓推",
+            action: "高质感秀场/暗调影棚内，一道斜射主光缓缓扫过参考图同款服装的立体剪裁与肩线轮廓，衣摆在微风中轻盈扬起，面料光泽清晰流动",
+            sound: "低沉轻柔的丝绸/布料拂风沙沙声、极简空间氛围音",
+        },
+        {
+            title: "镜2·面料针脚微距",
+            beatRole: "铺陈推进",
+            shotScale: "微距细节",
+            cameraAngle: "侧45°",
+            cameraMove: "缓慢横移",
+            action: "85mm 浅景深微距贴近参考图同款服装的织物肌理、走线针脚、纽扣/拉链细节，指尖轻抚过柔软面料带起细腻褶皱回弹",
+            sound: "指尖轻滑织物的清脆细腻摩擦声",
+        },
+        {
+            title: "镜3·模特上身动态",
+            beatRole: "反转高潮",
+            shotScale: "全景",
+            cameraAngle: "低机位仰拍",
+            cameraMove: "低机位跟拍",
+            action: "气质模特身着参考图完全同款服装，在充满电影光影的都市街角或极简建筑廊道中自信迈步转身，衣袂随步伐自然飘动展现绝佳版型与垂坠感",
+            sound: "稳健轻快的脚步声、衣料摆动风声与节拍鼓点",
+        },
+        {
+            title: "镜4·品牌大片定格",
+            beatRole: "余韵留白",
+            shotScale: "中景",
+            cameraAngle: "侧45°",
+            cameraMove: "缓慢后拉",
+            action: "模特侧身回眸定格在柔光轮廓中，参考图同款服装完整呈现高级质感与色彩层次，背景虚化柔和，留出高级商业广告收尾构图",
+            sound: "氛围音缓缓收束留白",
+        },
+    ],
+    bedding: [
+        {
+            title: "镜1·云朵慢镜落床",
+            beatRole: "开场钩子",
+            shotScale: "中景",
+            cameraAngle: "侧45°",
+            cameraMove: "稳态缓推",
+            action: "阳光通透的极简原木卧室中，参考图同款被子/家纺在 120fps 慢动作中轻盈飘落铺展在床面，波浪般起伏定格出如云朵般的蓬松空气感",
+            sound: "极其柔和的空气涌动与棉柔织物轻落声",
+        },
+        {
+            title: "镜2·织物柔感微距",
+            beatRole: "铺陈推进",
+            shotScale: "微距细节",
+            cameraAngle: "高机位俯拍",
+            cameraMove: "缓慢横移",
+            action: "温暖晨光斜照在参考图同款被面纹理与绗缝走线上，一只纤细手掌轻轻按压被面，羽绒/棉芯立刻柔和回弹，空气中漂浮细碎金色微尘",
+            sound: "轻柔按压蓬松被面的治愈沙沙声、清晨微风",
+        },
+        {
+            title: "镜3·晨光沉浸体验",
+            beatRole: "反转高潮",
+            shotScale: "中近景",
+            cameraAngle: "侧面逆光",
+            cameraMove: "弧形环绕",
+            action: "柔和晨光穿透纱帘洒满床榻，主角裹着参考图完全同款被子慵懒伸展、脸颊轻贴柔软被角露出惬意微笑，尽显亲肤保暖与松弛睡眠氛围",
+            sound: "窗外极轻的清晨鸟鸣与舒适呼吸氛围",
+        },
+        {
+            title: "镜4·质感卧室全景",
+            beatRole: "余韵留白",
+            shotScale: "全景",
+            cameraAngle: "侧45°",
+            cameraMove: "缓慢后拉",
+            action: "镜头缓缓拉远展现整洁高雅的卧室空间，参考图同款被子蓬松平整占据画面视觉中心，暖阳斜影勾勒出酒店级质感生活画面",
+            sound: "温暖治愈弦乐尾音渐弱",
+        },
+    ],
+    drinkware: [
+        {
+            title: "镜1·器物轮廓扫光",
+            beatRole: "开场钩子",
+            shotScale: "近景",
+            cameraAngle: "侧面逆光",
+            cameraMove: "弧形环绕",
+            action: "极简石材台面上，一道柔和电影光束缓缓滑过参考图同款杯子的流畅杯身弧线与材质光泽，细节严丝合缝，呈现高端工业设计美感",
+            sound: "安静空间内清脆的一声器物轻置桌面声",
+        },
+        {
+            title: "镜2·水流倾注慢镜",
+            beatRole: "反转高潮",
+            shotScale: "特写",
+            cameraAngle: "侧45°",
+            cameraMove: "稳态缓推",
+            action: "高速升格慢动作中，清澈热茶/冰美式水流呈琥珀光弧稳稳注入参考图同款杯子，杯口升腾起细腻热气或飞溅起晶莹冰爽水珠，光影通透迷人",
+            sound: "清脆悦耳的倒水声、冰块轻碰杯壁声",
+        },
+        {
+            title: "镜3·握持场景交互",
+            beatRole: "铺陈推进",
+            shotScale: "中近景",
+            cameraAngle: "过肩",
+            cameraMove: "缓慢横移",
+            action: "晨光窗边办公桌或户外微风露营桌旁，修长双手自然握起参考图完全同款杯子轻啜一口，杯身贴合掌心比例真实，生活氛围感拉满",
+            sound: "温暖生活环境音与轻轻放下杯子的脆响",
+        },
+        {
+            title: "镜4·英雄单品定格",
+            beatRole: "余韵留白",
+            shotScale: "中景",
+            cameraAngle: "低机位仰拍",
+            cameraMove: "缓慢后拉",
+            action: "参考图同款杯子稳立于光影交错的桌面视觉中心，旁缀少许水雾/绿植虚化前景，极简高级商业海报级构图稳帧定格",
+            sound: "轻盈音乐尾音收束",
+        },
+    ],
+    toy: [
+        {
+            title: "镜1·光影奇幻苏醒",
+            beatRole: "开场钩子",
+            shotScale: "微距细节",
+            cameraAngle: "低机位仰拍",
+            cameraMove: "稳态缓推",
+            action: "梦幻微缩光影舞台上，彩色轮廓光点亮参考图同款玩具/潮玩的精致表情、涂装高光与表面材质肌理，空气中漂浮细小发光星尘颗粒",
+            sound: "清脆灵动的八音盒/科幻轻音效",
+        },
+        {
+            title: "镜2·360°英雄环绕",
+            beatRole: "反转高潮",
+            shotScale: "近景",
+            cameraAngle: "侧45°",
+            cameraMove: "弧形环绕",
+            action: "镜头以电影级丝滑轨道绕参考图完全同款玩具半周，多角度展示立体造型、配色细节与灵动姿态，背景虚化光斑如梦似幻",
+            sound: "轻快富有弹性的节奏鼓点与光效扫频",
+        },
+        {
+            title: "镜3·趣味互动瞬间",
+            beatRole: "铺陈推进",
+            shotScale: "中近景",
+            cameraAngle: "侧45°",
+            cameraMove: "缓慢横移",
+            action: "温馨潮玩展示柜/阳光书桌场景中，一双手轻柔托起或轻点参考图同款玩具，摆放在精致桌面角落，展现超高陪伴感与收藏颜值",
+            sound: "轻快俏皮的桌面互动声与温暖背景氛围",
+        },
+        {
+            title: "镜4·收藏级大片定格",
+            beatRole: "余韵留白",
+            shotScale: "中景",
+            cameraAngle: "低机位仰拍",
+            cameraMove: "缓慢后拉",
+            action: "参考图同款玩具稳居舞台聚光中心，立体阴影与柔美霓虹/暖光交织，呈现潮玩品牌官方宣传片级高光定格",
+            sound: "清脆收尾和弦定格",
+        },
+    ],
+    beauty: [
+        {
+            title: "镜1·光晕水波唤醒",
+            beatRole: "开场钩子",
+            shotScale: "近景",
+            cameraAngle: "侧面逆光",
+            cameraMove: "稳态缓推",
+            action: "纯净水面/丝绸光影台上，柔美丁达尔光束穿过参考图同款美妆瓶身折射出晶莹光晕，水波微澜映出高级倒影",
+            sound: "清澈晶莹的水滴落声与空灵氛围音",
+        },
+        {
+            title: "镜2·质地丝滑微距",
+            beatRole: "铺陈推进",
+            shotScale: "微距细节",
+            cameraAngle: "侧45°",
+            cameraMove: "缓慢横移",
+            action: "85mm 微距镜头捕捉参考图同款产品精致瓶口、膏体/精华水珠流光质感与高级金属/玻璃反光，水润丝滑触感扑面而来",
+            sound: "细腻柔润的水珠流动声",
+        },
+        {
+            title: "镜3·优雅使用氛围",
+            beatRole: "反转高潮",
+            shotScale: "中近景",
+            cameraAngle: "侧45°",
+            cameraMove: "弧形环绕",
+            action: "柔和自然窗光下，模特优雅拿起参考图完全同款美妆单品，肌肤透亮自然，举手投足尽显法式高级精致感",
+            sound: "柔和丝绸轻拂与清雅琴音",
+        },
+        {
+            title: "镜4·高奢海报定格",
+            beatRole: "余韵留白",
+            shotScale: "中景",
+            cameraAngle: "平视",
+            cameraMove: "缓慢后拉",
+            action: "参考图同款美妆产品静立于大理石与花影光斑中央，构图极简克制，呈现一线高奢品牌 TVC 级大片收尾",
+            sound: "高级极简尾音渐隐",
+        },
+    ],
+    electronics: [
+        {
+            title: "镜1·暗场轮廓勾边",
+            beatRole: "开场钩子",
+            shotScale: "近景",
+            cameraAngle: "侧面逆光",
+            cameraMove: "缓慢横移",
+            action: "极简深空暗场影棚内，一道冷白精准轮廓光缓缓扫过参考图同款数码产品的金属/哑光机身倒角，质感锋利克制",
+            sound: "深沉科技低频脉冲与金属光泽扫频音效",
+        },
+        {
+            title: "镜2·精密结构微距",
+            beatRole: "铺陈推进",
+            shotScale: "微距细节",
+            cameraAngle: "侧45°",
+            cameraMove: "稳态缓推",
+            action: "85mm 浅景深微距掠过参考图同款产品的按键、接口、织物网罩或屏幕微光细节，展现毫米级精密工业工艺",
+            sound: "清脆利落的阻尼按键机械声",
+        },
+        {
+            title: "镜3·桌面交互体验",
+            beatRole: "反转高潮",
+            shotScale: "中景",
+            cameraAngle: "过肩",
+            cameraMove: "弧形环绕",
+            action: "现代极简设计师桌面上，使用者自然操作/佩戴参考图完全同款数码设备，环境暖光与屏幕冷光交织，流畅展现高效科技生活",
+            sound: "轻快精准的科技节拍与环境氛围",
+        },
+        {
+            title: "镜4·发布会英雄镜头",
+            beatRole: "余韵留白",
+            shotScale: "中景",
+            cameraAngle: "低机位仰拍",
+            cameraMove: "缓慢后拉",
+            action: "参考图同款产品悬浮/稳立于极简纯净渐变背景正中，高光锐利干净，宛如旗舰新品发布会官方压轴大片",
+            sound: "干净利落的科技和弦收束",
+        },
+    ],
+    food: [
+        {
+            title: "镜1·热气光泽微距",
+            beatRole: "开场钩子",
+            shotScale: "微距细节",
+            cameraAngle: "侧45°",
+            cameraMove: "稳态缓推",
+            action: "暖调逆光下，参考图同款美食/饮品表面光泽诱人，细腻热气或晶莹露珠在慢动作中缓缓升腾流动，瞬间勾起极致食欲",
+            sound: "诱人的酥脆/热气嘶嘶或倾倒声",
+        },
+        {
+            title: "镜2·风味瞬间爆发",
+            beatRole: "反转高潮",
+            shotScale: "特写",
+            cameraAngle: "低机位仰拍",
+            cameraMove: "手持呼吸感",
+            action: "高速慢镜捕捉参考图同款美食切开/拉丝/酱汁淋落或饮品冰块落杯激起水花的瞬间，色彩浓郁饱满，光影层次极佳",
+            sound: "清脆饱满的食材交互音效",
+        },
+        {
+            title: "镜3·温暖餐桌分享",
+            beatRole: "铺陈推进",
+            shotScale: "中近景",
+            cameraAngle: "过肩",
+            cameraMove: "缓慢横移",
+            action: "阳光木质餐桌上，精致餐具旁摆放参考图完全同款美食/饮品，双手自然端起品尝，暖光氛围治愈高级",
+            sound: "轻松愉悦的餐桌环境声",
+        },
+        {
+            title: "镜4·食欲海报定格",
+            beatRole: "余韵留白",
+            shotScale: "中景",
+            cameraAngle: "高机位俯拍",
+            cameraMove: "缓慢后拉",
+            action: "俯拍微斜视角呈现参考图同款美食与精致配饰摆盘，主光通透洁净，美食广告大片定格收尾",
+            sound: "轻快温暖尾音渐隐",
+        },
+    ],
+    general: [
+        {
+            title: "镜1·棚拍光影唤醒",
+            beatRole: "开场钩子",
+            shotScale: "近景",
+            cameraAngle: "侧面逆光",
+            cameraMove: "稳态缓推",
+            action: "高级商业影棚台面上，一道柔和电影光束缓缓扫过参考图同款商品的立体轮廓与主材质，质感瞬间拉满",
+            sound: "极简低频氛围音与轻柔光影声效",
+        },
+        {
+            title: "镜2·核心材质微距",
+            beatRole: "铺陈推进",
+            shotScale: "微距细节",
+            cameraAngle: "侧45°",
+            cameraMove: "缓慢横移",
+            action: "85mm 浅景深微距贴近参考图同款商品的表面纹理、边缘工艺与色彩细节，光斑自然流转，细节锐利逼真",
+            sound: "细腻真实的材质触碰声",
+        },
+        {
+            title: "镜3·真实场景交互",
+            beatRole: "反转高潮",
+            shotScale: "中近景",
+            cameraAngle: "过肩",
+            cameraMove: "弧形环绕",
+            action: "高颜值真实生活空间中，人物自然拿起或使用参考图完全同款商品，动作流畅舒展，展示绝佳实用体验与氛围美学",
+            sound: "自然生活环境音与轻快商业节奏",
+        },
+        {
+            title: "镜4·品牌英雄定格",
+            beatRole: "余韵留白",
+            shotScale: "中景",
+            cameraAngle: "低机位仰拍",
+            cameraMove: "缓慢后拉",
+            action: "参考图同款商品稳居黄金视觉中心，前后景虚化层次高级，呈现一线品牌官方宣传大片级收尾定格",
+            sound: "高级大气音乐尾音收束",
+        },
+    ],
+};
+
+/** 构造发给 AI 导演（WorkBuddy / Muse / Codex）的商业商品大片分镜规划提示词。 */
+export function buildProductTvcDirectorPrompt(options: {
+    productName: string;
+    sellingPoints: string;
+    category: ProductCategory;
+    tone: ProductTvcTone;
+    visualStyle: FilmVisualStyle;
+    ratio: string;
+    segments: number;
+    shotSeconds: number;
+}): string {
+    const { productName, sellingPoints, category, tone, visualStyle, ratio, segments, shotSeconds } = options;
+    const resolvedCat = detectProductCategory(`${productName} ${sellingPoints}`, category);
+    const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
+    const styleMeta = visualStyleMeta(visualStyle);
+    const beatSpec = shotSeconds <= 6 ? "0-3秒：...\\n3-6秒：..." : "0-3秒：...\\n3-6秒：...\\n6-10秒：...";
+
+    return [
+        `你是一位一线品牌商业广告（TVC）总导演兼摄影指导（擅长 Apple / Nike / Lululemon / Dyson / 高奢时尚大片）。`,
+        `请根据下方单件商品信息，策划共 ${segments} 段连续商业宣传大片分镜（每段 ${shotSeconds} 秒），要求镜头高级克制、材质细节逼真、具备强种草欲与大牌广告质感。`,
+        ``,
+        `【商品名称】${productName || "精选好物"}（品类：${resolvedCat}）`,
+        `【核心卖点/场景需求】${sellingPoints || "突出高级材质肌理、真实使用体验与品牌大片质感"}`,
+        `【视觉调性】${toneMeta.label}（${toneMeta.lighting}）`,
+        `【画风基底】${ratio} · ${styleMeta.badge}（${styleMeta.prompt}）`,
+        ``,
+        `只输出合法 JSON，不要输出多余解释：`,
+        `{"title":"4~10字广告片名","style":"≤40字商业摄影光影与色调契约","hero":"","rival":"","narration":"2~3句高级克制的品牌广告旁白，每行「旁白（沉稳温柔）：...」","shots":[{"title":"镜1·简名","beatRole":"开场钩子/铺陈推进/反转高潮/余韵留白","shotScale":"微距细节/特写/近景/中近景/中景/全景","cameraAngle":"侧45°/侧面逆光/过肩/低机位仰拍/高机位俯拍","cameraMove":"稳态缓推/缓慢横移/弧形环绕/低机位跟拍/缓慢后拉","prompt":"【商品外观锁】严格保持参考图中商品的造型、颜色、材质、纹理与比例完全一致，严禁变形篡改。\\n【场景与光影】...\\n【时间轴分镜】\\n${beatSpec}\\n【声音设计】..."}]}`,
+        ``,
+        `【商业大片硬性法则（融合 SLCT 商业广告框架 + 防变形防幻觉铁律）】`,
+        `1. 绝对锁品：每段首行必须强声明「严格保持参考图中商品的造型、颜色、材质、纹理与比例完全不变」。`,
+        `2. SLCT 空间显式定位：每镜主体不超过 2~3 个，明确商品在画面的位置（居中/三分线），仅配 1~2 件呼应质感的虚化道具，正向描述洁净高级背景。`,
+        `3. 规避畸变：微距与英雄镜头让商品稳立于台面/床面/光影舞台上展示材质光影；人物交互镜只做一个清晰自然的动作，避免复杂手指缠绕。`,
+        `4. 严格遵循四幕广告结构：开场光影钩子 → 85mm 材质工艺微距 → 真实高颜值动态使用/上身场景 → 品牌英雄镜头定格；相邻两镜景别与运镜必须拉开反差。`,
+        `5. 画面全程纯净无任何乱码文字、无贴片标语、无水印 UI，零血腥暴力。`,
+    ].join("\n");
+}
+
+/** 本地离线高质量商业大片分镜兜底（不依赖外部 API Key 也能直接生成大牌级广告分镜）。 */
+export function buildProductTvcFallbackPlan(options: {
+    productName: string;
+    sellingPoints: string;
+    category: ProductCategory;
+    tone: ProductTvcTone;
+    visualStyle: FilmVisualStyle;
+    ratio: string;
+    segments: number;
+    shotSeconds: number;
+}): DirectorPlan {
+    const { productName, sellingPoints, category, tone, visualStyle, ratio, segments, shotSeconds } = options;
+    const name = (productName || "精选单品").trim();
+    const sell = (sellingPoints || "极致材质质感与高级生活美学").trim();
+    const resolvedCat = detectProductCategory(`${name} ${sell}`, category);
+    const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
+    const styleMeta = visualStyleMeta(visualStyle);
+    const pool = CATEGORY_BLUEPRINTS[resolvedCat];
+    const count = Math.max(1, Math.min(12, Math.round(segments || 4)));
+    const tMid = Math.max(2, Math.round(shotSeconds * 0.5));
+
+    const shots: DirectorShot[] = Array.from({ length: count }, (_, idx) => {
+        const bp = pool[idx % pool.length];
+        const prompt = [
+            `${ratio} ${styleMeta.badge} 品牌商业宣传大片，第${idx + 1}/${count}段（${bp.beatRole}）`,
+            `【商品外观锁】严格保持参考图中「${name}」的造型、颜色、材质、花纹与比例完全不变，严禁变形、增删配件或篡改配色。`,
+            `【场景与光影】${toneMeta.lighting}；结合卖点「${sell}」，机位规格：${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}。`,
+            `【时间轴分镜】`,
+            `0-${tMid}秒：[${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}] ${bp.action}。`,
+            `${tMid}-${shotSeconds}秒：光线与焦点自然流转强化「${name}」的高级质感与卖点「${sell}」，末0.5秒稳帧定格，画面纯净无任何文字水印。`,
+            `【声音设计】${bp.sound}。`,
+        ].join("\n");
+        return {
+            title: bp.title.replace(/^镜\d+/, `镜${idx + 1}`),
+            beatRole: bp.beatRole,
+            shotScale: bp.shotScale,
+            cameraAngle: bp.cameraAngle,
+            cameraMove: bp.cameraMove,
+            prompt,
+        };
+    });
+
+    return {
+        title: `${name.slice(0, 8)}·品牌大片`,
+        style: `${ratio} ${styleMeta.badge} · ${toneMeta.lighting}`,
+        hero: "",
+        rival: "",
+        narration: `旁白（沉稳克制）：真正的好设计，从触碰的那一刻便与众不同。\n旁白（温柔有力）：${name}，${sell.slice(0, 24)}。`,
+        shots,
+    };
+}
+
+/** 为商品大片的每一段生成「图生图首帧分镜提示词」（保留参考图商品原貌，仅重构商业场景与光影机位）。 */
+export function buildProductKeyframePrompt(options: {
+    shot: DirectorShot;
+    index: number;
+    total: number;
+    productName: string;
+    sellingPoints: string;
+    tone: ProductTvcTone;
+    visualStyle: FilmVisualStyle;
+    ratio: string;
+}): string {
+    const { shot, index, total, productName, sellingPoints, tone, visualStyle, ratio } = options;
+    const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
+    const styleMeta = visualStyleMeta(visualStyle);
+    const cam = [shot.shotScale, shot.cameraAngle, shot.cameraMove].filter(Boolean).join(" · ") || "侧45°近景";
+    const core = shot.prompt
+        .replace(/【声音设计】[^\n]*/g, "")
+        .replace(/【商品外观锁】[^\n]*/g, "")
+        .replace(/\n+/g, " ")
+        .trim()
+        .slice(0, 260);
+    return [
+        `${ratio} 商业品牌广告单帧大片剧照（第${index + 1}/${total}镜 · ${shot.beatRole || "质感呈现"}），严禁分格拼贴、严禁任何文字标语与水印。`,
+        `【绝对锁品】必须原样保留参考图中商品「${productName || "主商品"}」的完整外观、配色、纹理、细节与比例，只更换电影级商业场景、构图与光影！`,
+        `【商业光影】${styleMeta.badge} · ${toneMeta.lighting}；机位：${cam}。`,
+        `【画面内容】${core || `${productName}，${sellingPoints}`}`,
+    ].join("\n");
+}

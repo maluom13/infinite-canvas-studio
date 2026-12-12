@@ -69,6 +69,8 @@ import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, as
 import { DirectorStoryboardBoard, type StoryboardCardState } from "@/components/canvas/director-storyboard-board";
 import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicKeyframePrompt, buildMusicStitchPlan, type MusicAnalysisData, type MusicCue, type MusicVideoMode } from "@/lib/canvas/music-video";
 import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
+import { buildProductKeyframePrompt, buildProductTvcDirectorPrompt, buildProductTvcFallbackPlan, type ProductCategory, type ProductTvcTone } from "@/lib/canvas/product-tvc";
+import { ProductTvcPanel } from "@/components/canvas/product-tvc-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
@@ -390,7 +392,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [voiceScriptOpen, setVoiceScriptOpen] = useState(false);
     const [captionDialogOpen, setCaptionDialogOpen] = useState(false);
     const [autoFilmOpen, setAutoFilmOpen] = useState(false);
-    const [autoFilmMode, setAutoFilmMode] = useState<"story" | "music">("story");
+    const [autoFilmMode, setAutoFilmMode] = useState<"story" | "music" | "product">("story");
+    const [tvcProductName, setTvcProductName] = useState("");
+    const [tvcSellingPoints, setTvcSellingPoints] = useState("");
+    const [tvcCategory, setTvcCategory] = useState<ProductCategory>("auto");
+    const [tvcTone, setTvcTone] = useState<ProductTvcTone>("luxury");
+    const [tvcImageFile, setTvcImageFile] = useState<File | null>(null);
+    const [tvcImageNodeId, setTvcImageNodeId] = useState("");
+    const [tvcPreviewUrl, setTvcPreviewUrl] = useState("");
     const [mvMode, setMvMode] = useState<MusicVideoMode>("story");
     const [mvTrackName, setMvTrackName] = useState("");
     const [mvTrackFile, setMvTrackFile] = useState<File | null>(null);
@@ -2867,6 +2876,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     const autoShortFilm = useCallback(async (randomOverride?: RandomFilmPreset, boardOverride?: StoryboardCardState[]) => {
         const isMusicRun = !randomOverride && autoFilmMode === "music";
+        const isProductRun = !randomOverride && autoFilmMode === "product";
+        if (isProductRun && !tvcImageFile && !tvcImageNodeId) {
+            message.warning("请先上传一张商品图，或从画布选择已有商品图片");
+            return;
+        }
         let activeMvAnalysis: MusicAnalysisData | null = isMusicRun ? mvAnalysis : null;
         if (isMusicRun && !activeMvAnalysis) {
             if (!mvTrackFile && !mvTrackNodeId) {
@@ -2886,12 +2900,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                       segments: customLyricRes ? customLyricRes.segments : activeMvAnalysis.segments,
                   }
                 : null;
-        const premise = (randomOverride?.premise ?? autoPremise).trim() || (isMusicRun ? mvTrackName : "");
+        const premise = isProductRun
+            ? [tvcProductName.trim() || "精选单品", tvcSellingPoints.trim()].filter(Boolean).join("，")
+            : (randomOverride?.premise ?? autoPremise).trim() || (isMusicRun ? mvTrackName : "");
         const runGenre: FilmGenreChoice = randomOverride?.genre ?? autoGenre;
         const runVisualStyle: FilmVisualStyle = randomOverride?.visualStyle ?? autoVisualStyle;
         const runRatio = randomOverride?.ratio ?? autoRatio;
         const boardHasAllKeyframes = Boolean(boardOverride?.length && boardOverride.every((c) => Boolean(c.keyframeUrl || c.keyframeStorageKey)));
-        const skipCharacters = (isMusicRun && mvMode === "montage") || boardHasAllKeyframes;
+        const skipCharacters = isProductRun || (isMusicRun && mvMode === "montage") || boardHasAllKeyframes;
         const runChars = skipCharacters
             ? []
             : randomOverride
@@ -2906,7 +2922,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             ? boardOverride.length
             : isMusicRun && enrichedMvAnalysis
               ? enrichedMvAnalysis.segments.length
-              : Math.max(1, Math.min(50, Math.round(autoSegments || 6)));
+              : Math.max(1, Math.min(50, Math.round(autoSegments || (isProductRun ? 4 : 6))));
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
         // Muse 原生仅支持 6s / 10s，若当前选中 Muse 但时长为 5s/8s，自动对齐到 6s/10s
@@ -2921,6 +2937,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
               : [{ id: "char-1", name: "主角", desc: "", nodeId: "", localFile: undefined as File | undefined }];
         const needImageModel =
             (isMusicRun && mvGenerateKeyframes) ||
+            (isProductRun && !boardHasAllKeyframes) ||
             autoSceneRefMode === "auto" ||
             activeChars.some((c) => !c.localFile && (!c.nodeId || (!c.nodeId.startsWith("charlib:") && !nodesRef.current.some((n) => n.id === c.nodeId && n.type === CanvasNodeType.Image))));
         if ((needImageModel && !imageModel) || !videoModel) {
@@ -2954,27 +2971,53 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const speedTag = videoConcurrency > 1 ? ` · ⚡${videoConcurrency}路并发` : "";
         jobsStore.startJob(
             jobId,
-            isMusicRun ? `听歌成片 MV · ${segmentCount} 段卡点${speedTag}` : `智能成片 · ${segmentCount} 段×${autoShotSeconds}s${speedTag}`,
-            isMusicRun ? "正在按音乐节拍与情绪曲线规划 MV 分镜…" : "正在规划电影分镜与多角色设定…",
+            isProductRun
+                ? `商品大片 TVC · ${segmentCount} 段${speedTag}`
+                : isMusicRun
+                  ? `听歌成片 MV · ${segmentCount} 段卡点${speedTag}`
+                  : `智能成片 · ${segmentCount} 段×${autoShotSeconds}s${speedTag}`,
+            isProductRun
+                ? "正在规划品牌商业大片分镜并锁定商品外观…"
+                : isMusicRun
+                  ? "正在按音乐节拍与情绪曲线规划 MV 分镜…"
+                  : "正在规划电影分镜与多角色设定…",
             5,
         );
-        const hide = message.loading(isMusicRun ? "听歌成片：正在按音乐节拍与歌词规划 MV 分镜…" : "智能成片：正在规划电影分镜与角色设定…", 0);
+        const hide = message.loading(
+            isProductRun
+                ? "商品大片：正在规划品牌级商业分镜与光影方案…"
+                : isMusicRun
+                  ? "听歌成片：正在按音乐节拍与歌词规划 MV 分镜…"
+                  : "智能成片：正在规划电影分镜与角色设定…",
+            0,
+        );
         try {
             let directorPlan: DirectorPlan | null = !randomOverride && autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
             if (!directorPlan) {
-                const promptText = isMusicRun && enrichedMvAnalysis
-                    ? buildMusicDirectorPrompt({
-                          premise,
-                          trackTitle: mvTrackName,
-                          analysis: enrichedMvAnalysis,
-                          mode: mvMode,
-                          genreChoice: runGenre,
+                const promptText = isProductRun
+                    ? buildProductTvcDirectorPrompt({
+                          productName: tvcProductName,
+                          sellingPoints: tvcSellingPoints,
+                          category: tvcCategory,
+                          tone: tvcTone,
                           visualStyle: runVisualStyle,
                           ratio: runRatio,
+                          segments: segmentCount,
                           shotSeconds: effectiveShotSeconds,
-                          characters: activeChars,
                       })
-                    : buildDirectorPlanPrompt(premise, segmentCount, runGenre, effectiveShotSeconds, runVisualStyle, activeChars);
+                    : isMusicRun && enrichedMvAnalysis
+                      ? buildMusicDirectorPrompt({
+                            premise,
+                            trackTitle: mvTrackName,
+                            analysis: enrichedMvAnalysis,
+                            mode: mvMode,
+                            genreChoice: runGenre,
+                            visualStyle: runVisualStyle,
+                            ratio: runRatio,
+                            shotSeconds: effectiveShotSeconds,
+                            characters: activeChars,
+                        })
+                      : buildDirectorPlanPrompt(premise, segmentCount, runGenre, effectiveShotSeconds, runVisualStyle, activeChars);
                 try {
                     let raw = "";
                     try {
@@ -3001,6 +3044,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     directorPlan = parseDirectorPlan(raw, segmentCount);
                 } catch (error) {
                     console.warn("智能成片：导演分镜规划降级到主题动态分镜", error);
+                }
+                if (!directorPlan && isProductRun) {
+                    directorPlan = buildProductTvcFallbackPlan({
+                        productName: tvcProductName,
+                        sellingPoints: tvcSellingPoints,
+                        category: tvcCategory,
+                        tone: tvcTone,
+                        visualStyle: runVisualStyle,
+                        ratio: runRatio,
+                        segments: segmentCount,
+                        shotSeconds: effectiveShotSeconds,
+                    });
                 }
                 if (!directorPlan && isMusicRun && enrichedMvAnalysis) {
                     directorPlan = buildMusicFallbackPlan({
@@ -3131,6 +3186,25 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 resolvedChars.push({ name: roleName, node: created });
             }
 
+            // 商品大片模式：把上传/选中的商品图作为核心参考节点放在最左侧，强锁全程外观不走样
+            let productRefNode: CanvasNodeData | undefined;
+            if (isProductRun) {
+                if (tvcImageFile) {
+                    const uploadedProd = await uploadImage(tvcImageFile);
+                    productRefNode = {
+                        id: nanoid(),
+                        type: CanvasNodeType.Image,
+                        title: `🛍️ ${tvcProductName.trim() || "商品原图"}`,
+                        position: { x: startX, y: startY },
+                        ...fitNodeSize(uploadedProd.width, uploadedProd.height, imgSpec.width, imgSpec.height),
+                        metadata: imageMetadata(uploadedProd),
+                    };
+                    newNodesToPlace.push(productRefNode);
+                } else if (tvcImageNodeId) {
+                    productRefNode = nodesRef.current.find((item) => item.id === tvcImageNodeId && item.type === CanvasNodeType.Image);
+                }
+            }
+
             // 可选：主场景参考图（本地上传 / 复用画布图 / 自动生成空镜场景图）
             let sceneRefNode: CanvasNodeData | undefined;
             if (autoSceneLocalFile) {
@@ -3218,7 +3292,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
             const hasBoardKeyframes = Boolean(boardOverride?.some((c) => Boolean(c.keyframeUrl || c.keyframeStorageKey)));
-            const useMvKeyframes = Boolean(hasBoardKeyframes || (isMusicRun && mvGenerateKeyframes && enrichedMvAnalysis && imageModel));
+            const useProductKeyframes = Boolean(isProductRun && !hasBoardKeyframes && imageModel && productRefNode);
+            const useMvKeyframes = Boolean(hasBoardKeyframes || useProductKeyframes || (isMusicRun && mvGenerateKeyframes && enrichedMvAnalysis && imageModel));
             const keyframeColX = startX + imgSpec.width + 200;
             const baseX = useMvKeyframes ? keyframeColX + imgSpec.width + 200 : startX + imgSpec.width + 260;
             const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", autoRatio) || "720x1280";
@@ -3227,7 +3302,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ? sceneRefNode.id
                 : undefined;
 
-            // Keyframe-First：复用导演分镜看板已审定的首帧图（零重复生图），或为听歌成片自动并发生成每段首帧关键图
+            // Keyframe-First：复用导演分镜看板已审定的首帧图（零重复生图），或为商品大片 / 听歌成片自动并发生成每段首帧关键图
             const mvKeyframeNodes: CanvasNodeData[] = [];
             if (hasBoardKeyframes && boardOverride) {
                 for (let index = 0; index < shots.length; index += 1) {
@@ -3252,7 +3327,59 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
                 if (mvKeyframeNodes.length > 0) {
                     setNodes((prev) => [...prev, ...mvKeyframeNodes]);
+                    if (productRefNode) {
+                        setConnections((prev) => [
+                            ...prev,
+                            ...mvKeyframeNodes.map((kf) => ({ id: nanoid(), fromNodeId: productRefNode!.id, toNodeId: kf.id })),
+                        ]);
+                    }
                 }
+            } else if (useProductKeyframes && productRefNode) {
+                for (let index = 0; index < shots.length; index += 1) {
+                    const kfPrompt = buildProductKeyframePrompt({
+                        shot: shots[index],
+                        index,
+                        total: shots.length,
+                        productName: tvcProductName,
+                        sellingPoints: tvcSellingPoints,
+                        tone: tvcTone,
+                        visualStyle: runVisualStyle,
+                        ratio: runRatio,
+                    });
+                    const kfNode = createCanvasNode(
+                        CanvasNodeType.Image,
+                        { x: keyframeColX, y: startY + index * rowGap },
+                        { prompt: kfPrompt, model: imageModel },
+                    );
+                    kfNode.title = `镜${index + 1}·大片首帧`;
+                    mvKeyframeNodes.push(kfNode);
+                }
+                setNodes((prev) => [...prev, ...mvKeyframeNodes]);
+                setConnections((prev) => [
+                    ...prev,
+                    ...mvKeyframeNodes.map((kf) => ({ id: nanoid(), fromNodeId: productRefNode!.id, toNodeId: kf.id })),
+                ]);
+                await new Promise((resolve) => setTimeout(resolve, 250));
+                let kfDone = 0;
+                const kfWorkers = Math.min(imageConcurrency, mvKeyframeNodes.length);
+                jobsStore.updateJob(jobId, {
+                    detail: `正在${kfWorkers > 1 ? ` ${kfWorkers} 路并发` : ""}生成 ${mvKeyframeNodes.length} 张锁品商业首帧图…`,
+                    progress: 16,
+                });
+                await runWithConcurrency(
+                    mvKeyframeNodes,
+                    imageConcurrency,
+                    async (kf) => {
+                        await gen(kf.id, "image", kf.metadata?.prompt || "");
+                        kfDone += 1;
+                        jobsStore.updateJob(jobId, {
+                            detail: `已完成 ${kfDone}/${mvKeyframeNodes.length} 张商业大片首帧图…`,
+                            progress: Math.round(16 + (kfDone / Math.max(1, mvKeyframeNodes.length)) * 12),
+                        });
+                    },
+                    150,
+                );
+                await new Promise((resolve) => setTimeout(resolve, 350));
             } else if (useMvKeyframes && enrichedMvAnalysis) {
                 for (let index = 0; index < shots.length; index += 1) {
                     const seg = enrichedMvAnalysis.segments[index] || enrichedMvAnalysis.segments[enrichedMvAnalysis.segments.length - 1];
@@ -3347,6 +3474,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const kfReady = Boolean(kfLive?.metadata?.content || kfLive?.metadata?.storageKey);
                     return [
                         ...(kfNode && kfReady ? [{ id: nanoid(), fromNodeId: kfNode.id, toNodeId: cfg.id }] : []),
+                        ...(productRefNode ? [{ id: nanoid(), fromNodeId: productRefNode.id, toNodeId: cfg.id }] : []),
                         ...resolvedChars.map(({ node }) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: cfg.id })),
                         ...(sceneRefNodeId ? [{ id: nanoid(), fromNodeId: sceneRefNodeId, toNodeId: cfg.id }] : []),
                     ];
@@ -3620,11 +3748,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoFilmMode, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const openDirectorBoard = useCallback(async (forceReplan = false) => {
-        const premise = autoPremise.trim() || (autoFilmMode === "music" ? mvTrackName : "");
+        const premise = autoFilmMode === "product"
+            ? [tvcProductName.trim() || "精选单品", tvcSellingPoints.trim()].filter(Boolean).join("，")
+            : autoPremise.trim() || (autoFilmMode === "music" ? mvTrackName : "");
+        if (autoFilmMode === "product" && !tvcImageFile && !tvcImageNodeId) {
+            message.warning("请先上传一张商品图，或从画布选择已有商品图片");
+            return;
+        }
         if (autoFilmMode === "music" && !mvAnalysis) {
             if (!mvTrackFile && !mvTrackNodeId) {
                 message.warning("请先上传音乐或选择音频节点，再打开导演分镜看板");
@@ -3633,7 +3767,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const analyzed = await analyzeMvTrack({ file: mvTrackFile, nodeId: mvTrackNodeId, name: mvTrackName }, mvStartOffsetSec);
             if (!analyzed) return;
         }
-        if (autoFilmMode !== "music" && !premise) {
+        if (autoFilmMode === "story" && !premise) {
             message.warning("先输入一句电影主题，或点灵感标签一键填入");
             return;
         }
@@ -3645,7 +3779,42 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setBoardOpen(true);
         try {
             let shots: DirectorShot[] = [];
-            if (autoFilmMode === "music" && mvAnalysis) {
+            if (autoFilmMode === "product") {
+                const segCount = Math.max(1, Math.min(12, Math.round(autoSegments || 4)));
+                const promptText = buildProductTvcDirectorPrompt({
+                    productName: tvcProductName,
+                    sellingPoints: tvcSellingPoints,
+                    category: tvcCategory,
+                    tone: tvcTone,
+                    visualStyle: autoVisualStyle,
+                    ratio: autoRatio,
+                    segments: segCount,
+                    shotSeconds: autoShotSeconds,
+                });
+                let raw = "";
+                try {
+                    const res = await fetch("/local-director-plan", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
+                        body: JSON.stringify({ prompt: promptText }),
+                    });
+                    if (res.ok) raw = String(((await res.json()) as { text?: string }).text || "");
+                } catch {
+                    // 降级本地商业分镜引擎
+                }
+                const plan = parseDirectorPlan(raw, segCount) || buildProductTvcFallbackPlan({
+                    productName: tvcProductName,
+                    sellingPoints: tvcSellingPoints,
+                    category: tvcCategory,
+                    tone: tvcTone,
+                    visualStyle: autoVisualStyle,
+                    ratio: autoRatio,
+                    segments: segCount,
+                    shotSeconds: autoShotSeconds,
+                });
+                setAutoDirectorPlan(plan);
+                shots = plan.shots;
+            } else if (autoFilmMode === "music" && mvAnalysis) {
                 const effectiveSegs = mvCustomLyrics.trim()
                     ? applyCustomLyricsToSegments(mvAnalysis.segments, mvCustomLyrics).segments
                     : mvAnalysis.segments;
@@ -3713,7 +3882,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         } finally {
             setAutoPlanning(false);
         }
-    }, [autoPremise, autoFilmMode, mvTrackName, mvAnalysis, mvTrackFile, mvTrackNodeId, mvStartOffsetSec, mvCustomLyrics, mvMode, autoGenre, autoVisualStyle, autoRatio, autoShotSeconds, autoCharacters, autoSegments, boardCards.length, analyzeMvTrack, message]);
+    }, [autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, mvAnalysis, mvTrackFile, mvTrackNodeId, mvStartOffsetSec, mvCustomLyrics, mvMode, autoGenre, autoVisualStyle, autoRatio, autoShotSeconds, autoCharacters, autoSegments, boardCards.length, analyzeMvTrack, message]);
 
     const generateBoardKeyframe = useCallback(async (cardId: string, snapshot?: StoryboardCardState[]) => {
         const list = snapshot || boardCards;
@@ -3730,20 +3899,60 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("当前图片模型尚未配置就绪");
             return;
         }
-        const premise = autoPremise.trim() || (autoFilmMode === "music" ? mvTrackName : "");
-        const kfPrompt = buildStoryKeyframePrompt({
-            shot: card,
-            index,
-            total: list.length,
-            premise,
-            genreChoice: autoGenre,
-            visualStyle: autoVisualStyle,
-            ratio: autoRatio,
-            characterNames: autoFilmMode === "music" && mvMode === "montage" ? [] : autoCharacters.map((c) => c.name.trim()).filter(Boolean),
-        });
+        const premise = autoFilmMode === "product"
+            ? [tvcProductName.trim() || "精选单品", tvcSellingPoints.trim()].filter(Boolean).join("，")
+            : autoPremise.trim() || (autoFilmMode === "music" ? mvTrackName : "");
+        const kfPrompt = autoFilmMode === "product"
+            ? buildProductKeyframePrompt({
+                  shot: card,
+                  index,
+                  total: list.length,
+                  productName: tvcProductName,
+                  sellingPoints: tvcSellingPoints,
+                  tone: tvcTone,
+                  visualStyle: autoVisualStyle,
+                  ratio: autoRatio,
+              })
+            : buildStoryKeyframePrompt({
+                  shot: card,
+                  index,
+                  total: list.length,
+                  premise,
+                  genreChoice: autoGenre,
+                  visualStyle: autoVisualStyle,
+                  ratio: autoRatio,
+                  characterNames: autoFilmMode === "music" && mvMode === "montage" ? [] : autoCharacters.map((c) => c.name.trim()).filter(Boolean),
+              });
         setBoardCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, generating: true, error: undefined } : c)));
         try {
-            const items = await requestGeneration(imgConfig, kfPrompt);
+            let items: Array<{ dataUrl: string }> = [];
+            if (autoFilmMode === "product") {
+                // 商品大片模式：把商品原图作为参考图走图生图（requestEdit），强锁商品外观不走样！
+                let refDataUrl = "";
+                let refName = "product.png";
+                let refType = "image/png";
+                if (tvcImageFile) {
+                    refName = tvcImageFile.name || refName;
+                    refType = tvcImageFile.type || refType;
+                    refDataUrl = await blobToRenderDataUrl(tvcImageFile, 1280);
+                } else if (tvcImageNodeId) {
+                    const prodNode = nodesRef.current.find((n) => n.id === tvcImageNodeId && n.type === CanvasNodeType.Image);
+                    if (prodNode) {
+                        const blob = await getImageBlob(prodNode.metadata?.storageKey || "");
+                        if (blob) {
+                            refType = blob.type || refType;
+                            refDataUrl = await blobToRenderDataUrl(blob, 1280);
+                        } else if (prodNode.metadata?.content) {
+                            refDataUrl = prodNode.metadata.content;
+                        }
+                    }
+                }
+                items = refDataUrl
+                    ? await requestEdit(imgConfig, kfPrompt, [{ id: "product-ref", name: refName, type: refType, dataUrl: refDataUrl }])
+                    : await requestGeneration(imgConfig, kfPrompt);
+            } else {
+                items = await requestGeneration(imgConfig, kfPrompt);
+            }
             const first = items[0];
             if (!first?.dataUrl) throw new Error("未返回首帧图");
             const uploaded = await uploadImage(first.dataUrl);
@@ -3766,7 +3975,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const err = error instanceof Error ? error.message : "首帧图生成失败";
             setBoardCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, generating: false, error: err } : c)));
         }
-    }, [boardCards, autoImageModel, effectiveConfig, autoRatio, autoPremise, autoFilmMode, mvTrackName, autoGenre, autoVisualStyle, mvMode, autoCharacters, isAiConfigReady, message]);
+    }, [boardCards, autoImageModel, effectiveConfig, autoRatio, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, autoGenre, autoVisualStyle, mvMode, autoCharacters, isAiConfigReady, message]);
 
     const generateAllBoardKeyframes = useCallback(async () => {
         if (!boardCards.length) return;
@@ -8008,18 +8217,21 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }}
                 />
                 <div className="max-h-[68vh] space-y-2.5 overflow-y-auto pr-1 text-sm">
-                    {/* 顶部创作模式切换：剧情成片 vs 听歌成片 (AI MV) */}
+                    {/* 顶部创作模式切换：剧情成片 vs 听歌成片 (AI MV) vs 商品大片 (TVC) */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <Segmented
                             value={autoFilmMode}
                             onChange={(val) => {
-                                const next = val as "story" | "music";
+                                const next = val as "story" | "music" | "product";
                                 setAutoFilmMode(next);
                                 setAutoDirectorPlan(null);
+                                setBoardCards([]);
+                                if (next === "product" && autoSegments > 6) setAutoSegments(4);
                             }}
                             options={[
                                 { label: "🎬 剧情成片", value: "story" },
                                 { label: "🎵 听歌成片 (AI MV)", value: "music" },
+                                { label: "🛍️ 商品大片 (TVC)", value: "product" },
                             ]}
                         />
                         <div className="flex flex-wrap items-center gap-2">
@@ -8032,9 +8244,44 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             ) : null}
                             {autoFilmMode === "music" ? (
                                 <span className="text-[11px] text-blue-500">音乐母版直出 · 自动卡点切镜</span>
+                            ) : autoFilmMode === "product" ? (
+                                <span className="text-[11px] text-amber-500">单图绝对锁品 · 品牌广告四幕</span>
                             ) : null}
                         </div>
                     </div>
+
+                    {autoFilmMode === "product" ? (
+                        <ProductTvcPanel
+                            productName={tvcProductName}
+                            sellingPoints={tvcSellingPoints}
+                            category={tvcCategory}
+                            tone={tvcTone}
+                            productNodeId={tvcImageNodeId}
+                            productPreviewUrl={tvcPreviewUrl}
+                            imageNodes={autoImageNodes.map((n) => ({ id: n.id, title: n.title || "图片节点" }))}
+                            onProductNameChange={setTvcProductName}
+                            onSellingPointsChange={setTvcSellingPoints}
+                            onCategoryChange={setTvcCategory}
+                            onToneChange={setTvcTone}
+                            onSelectLocalImage={(file) => {
+                                setTvcImageFile(file);
+                                setTvcImageNodeId("");
+                                if (!tvcProductName.trim()) setTvcProductName(file.name.replace(/\.[^.]+$/, ""));
+                                setTvcPreviewUrl(URL.createObjectURL(file));
+                                setAutoDirectorPlan(null);
+                                setBoardCards([]);
+                            }}
+                            onSelectCanvasImage={(nodeId) => {
+                                setTvcImageNodeId(nodeId);
+                                setTvcImageFile(null);
+                                const found = autoImageNodes.find((n) => n.id === nodeId);
+                                setTvcPreviewUrl(found?.metadata?.content || "");
+                                if (found?.title && !tvcProductName.trim()) setTvcProductName(found.title);
+                                setAutoDirectorPlan(null);
+                                setBoardCards([]);
+                            }}
+                        />
+                    ) : null}
 
                     {autoFilmMode === "music" ? (
                         <MusicVideoPanel
