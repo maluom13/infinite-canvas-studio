@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
-import { assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmProfile, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset } from "./auto-short-film";
+import { assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmProfile, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, resolvePoolConcurrency, runWithConcurrency } from "./auto-short-film";
 
 if (typeof globalThis.localStorage === "undefined") {
     const store = new Map<string, string>();
@@ -241,4 +241,24 @@ test("智能成片：随机灵感一键成片配置完整且避免连续重复",
     assert.ok(first.characters.length >= 2);
     const second = pickRandomFilmPreset(first.premise);
     assert.notEqual(second.premise, first.premise);
+});
+
+test("多 Muse 账号并发调度：按就绪账号数自动扩缩容并严格控制并发上限", async () => {
+    assert.equal(resolvePoolConcurrency(1, "muse-video"), 1);
+    assert.equal(resolvePoolConcurrency(4, "muse-video"), 4);
+    assert.equal(resolvePoolConcurrency(12, "muse-image"), 8);
+    assert.equal(resolvePoolConcurrency(4, "doubao-video"), 2);
+
+    let active = 0;
+    let maxActive = 0;
+    const seen: number[] = [];
+    await runWithConcurrency([1, 2, 3, 4, 5, 6], 3, async (item) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 15));
+        seen.push(item);
+        active -= 1;
+    });
+    assert.equal(seen.length, 6);
+    assert.ok(maxActive >= 2 && maxActive <= 3);
 });

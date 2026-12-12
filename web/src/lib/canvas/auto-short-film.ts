@@ -1091,3 +1091,35 @@ export function pickRandomFilmPreset(excludePremise?: string): RandomFilmPreset 
     const list = candidates.length ? candidates : RANDOM_FILM_POOL;
     return list[Math.floor(Math.random() * list.length)];
 }
+
+/** 根据已就绪的 Muse 账号数量决定安全并发度（最多 8 路，单账号或非 Muse 模型保底 1~2 路）。 */
+export function resolvePoolConcurrency(readyMuseAccounts: number, modelName: string): number {
+    if (/muse/i.test(modelName || "")) {
+        return Math.max(1, Math.min(8, Math.floor(readyMuseAccounts || 1)));
+    }
+    return 2;
+}
+
+/** 固定并发上限的异步任务池（保持稳定槽位，单个任务异常不拖垮整批）。 */
+export async function runWithConcurrency<T>(
+    items: T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<void>,
+    staggerMs = 0,
+): Promise<void> {
+    if (!items.length) return;
+    const limit = Math.max(1, Math.min(items.length, Math.floor(concurrency || 1)));
+    let cursor = 0;
+    const runners = Array.from({ length: limit }, async (_, slot) => {
+        if (staggerMs > 0 && slot > 0) {
+            await new Promise((resolve) => setTimeout(resolve, slot * staggerMs));
+        }
+        while (true) {
+            const index = cursor;
+            cursor += 1;
+            if (index >= items.length) break;
+            await worker(items[index], index);
+        }
+    });
+    await Promise.all(runners);
+}

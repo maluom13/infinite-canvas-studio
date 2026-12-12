@@ -65,7 +65,7 @@ import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
-import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle, type RandomFilmPreset } from "@/lib/canvas/auto-short-film";
+import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, resolvePoolConcurrency, runWithConcurrency, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle, type RandomFilmPreset } from "@/lib/canvas/auto-short-film";
 import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicKeyframePrompt, buildMusicStitchPlan, type MusicAnalysisData, type MusicCue, type MusicVideoMode } from "@/lib/canvas/music-video";
 import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
@@ -400,6 +400,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [mvCustomLyrics, setMvCustomLyrics] = useState("");
     const [mvBurnLyrics, setMvBurnLyrics] = useState(false);
     const [mvGenerateKeyframes, setMvGenerateKeyframes] = useState(true);
+    const [museReadyCount, setMuseReadyCount] = useState(0);
     const [autoPremise, setAutoPremise] = useState("");
     const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
     const [autoVideoModel, setAutoVideoModel] = useState(effectiveConfig.videoModel || "");
@@ -745,7 +746,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const viewportRef = useRef(viewport);
     const focusAnimRef = useRef<number | null>(null);
-    const generateNodeRef = useRef<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => Promise<void>) | null>(null);
+    const generateNodeRef = useRef<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, options?: { parallelSlot?: string }) => Promise<void>) | null>(null);
     const connectingParamsRef = useRef(connectingParams);
     const connectionTargetNodeIdRef = useRef(connectionTargetNodeId);
     const selectionBoxRef = useRef(selectionBox);
@@ -2344,6 +2345,24 @@ const loadedProjectIdRef = useRef<string | null>(null);
      *   ④ 全部出片后按从左到右拼成一条竖屏成片
      * 分镜提示词全程 ZeroBlood（Muse 会拒流血类描述）。
      */
+    useEffect(() => {
+        if (!autoFilmOpen) return;
+        let cancelled = false;
+        void fetch("/muse2api/accounts", { cache: "no-store" })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data: { stats?: { ready?: number }; accounts?: Array<{ enabled?: boolean; ready?: boolean }> } | null) => {
+                if (cancelled || !data) return;
+                const ready = typeof data.stats?.ready === "number"
+                    ? data.stats.ready
+                    : (data.accounts || []).filter((a) => a.enabled && a.ready).length;
+                setMuseReadyCount(ready);
+            })
+            .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
+    }, [autoFilmOpen]);
+
     const analyzeMvTrack = useCallback(
         async (source: { file?: File | null; nodeId?: string; name?: string }, offsetOverride?: number) => {
             setMvAnalyzing(true);
@@ -2900,9 +2919,31 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoFilmOpen(false);
         const jobId = `autofilm-${Date.now()}`;
         const jobsStore = useCanvasJobsStore.getState();
+        // 实时探测本机 Muse 就绪账号数：账号越多，并发槽位越高（最高 8 路），自动倍速出片
+        let liveReadyMuseAccounts = museReadyCount;
+        if (/muse/i.test(videoModel) || /muse/i.test(imageModel || "")) {
+            try {
+                const accRes = await fetch("/muse2api/accounts", { cache: "no-store" });
+                if (accRes.ok) {
+                    const accData = (await accRes.json()) as { stats?: { ready?: number }; accounts?: Array<{ enabled?: boolean; ready?: boolean }> };
+                    const detected = typeof accData.stats?.ready === "number"
+                        ? accData.stats.ready
+                        : (accData.accounts || []).filter((a) => a.enabled && a.ready).length;
+                    if (detected > 0) {
+                        liveReadyMuseAccounts = detected;
+                        setMuseReadyCount(detected);
+                    }
+                }
+            } catch {
+                // 探测失败时回退单路串行
+            }
+        }
+        const imageConcurrency = resolvePoolConcurrency(liveReadyMuseAccounts, imageModel || "");
+        const videoConcurrency = resolvePoolConcurrency(liveReadyMuseAccounts, videoModel);
+        const speedTag = videoConcurrency > 1 ? ` · ⚡${videoConcurrency}路并发` : "";
         jobsStore.startJob(
             jobId,
-            isMusicRun ? `听歌成片 MV · ${segmentCount} 段卡点` : `智能成片 · ${segmentCount} 段×${autoShotSeconds}s`,
+            isMusicRun ? `听歌成片 MV · ${segmentCount} 段卡点${speedTag}` : `智能成片 · ${segmentCount} 段×${autoShotSeconds}s${speedTag}`,
             isMusicRun ? "正在按音乐节拍与情绪曲线规划 MV 分镜…" : "正在规划电影分镜与多角色设定…",
             5,
         );
@@ -3098,11 +3139,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setSelectedNodeIds(new Set(newNodesToPlace.map((n) => n.id)));
             }
             if (nodesToGenerate.length > 0) {
-                jobsStore.updateJob(jobId, { detail: `正在生成 ${nodesToGenerate.length} 张设定图（角色/场景）…`, progress: 15 });
+                const imgWorkers = Math.min(imageConcurrency, nodesToGenerate.length);
+                jobsStore.updateJob(jobId, { detail: `正在${imgWorkers > 1 ? ` ${imgWorkers} 路并发` : ""}生成 ${nodesToGenerate.length} 张设定图（角色/场景）…`, progress: 15 });
                 await new Promise((resolve) => setTimeout(resolve, 200));
-                for (const genNode of nodesToGenerate) {
-                    await gen(genNode.id, "image", genNode.metadata?.prompt || "");
-                }
+                await runWithConcurrency(
+                    nodesToGenerate,
+                    imageConcurrency,
+                    async (genNode) => {
+                        await gen(genNode.id, "image", genNode.metadata?.prompt || "");
+                    },
+                    120,
+                );
                 await new Promise((resolve) => setTimeout(resolve, 400));
             }
 
@@ -3179,14 +3226,25 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     ]);
                 }
                 await new Promise((resolve) => setTimeout(resolve, 250));
-                for (let index = 0; index < mvKeyframeNodes.length; index += 1) {
-                    const kf = mvKeyframeNodes[index];
-                    jobsStore.updateJob(jobId, {
-                        detail: `正在生成 ${kf.title}（${index + 1}/${mvKeyframeNodes.length}）…`,
-                        progress: Math.round(16 + (index / Math.max(1, mvKeyframeNodes.length)) * 12),
-                    });
-                    await gen(kf.id, "image", kf.metadata?.prompt || "");
-                }
+                let kfDone = 0;
+                const kfWorkers = Math.min(imageConcurrency, mvKeyframeNodes.length);
+                jobsStore.updateJob(jobId, {
+                    detail: `正在${kfWorkers > 1 ? ` ${kfWorkers} 路并发` : ""}生成 ${mvKeyframeNodes.length} 张首帧关键图…`,
+                    progress: 16,
+                });
+                await runWithConcurrency(
+                    mvKeyframeNodes,
+                    imageConcurrency,
+                    async (kf) => {
+                        await gen(kf.id, "image", kf.metadata?.prompt || "");
+                        kfDone += 1;
+                        jobsStore.updateJob(jobId, {
+                            detail: `已完成 ${kfDone}/${mvKeyframeNodes.length} 张首帧关键图…`,
+                            progress: Math.round(16 + (kfDone / Math.max(1, mvKeyframeNodes.length)) * 12),
+                        });
+                    },
+                    150,
+                );
                 await new Promise((resolve) => setTimeout(resolve, 350));
             }
 
@@ -3240,124 +3298,219 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
             const results: CanvasNodeData[] = [];
             const segmentTakes: FilmSegmentCandidates[] = [];
-            const hide2 = message.loading(`智能成片：正在逐段生成 ${configs.length} 段（每段 ${autoShotSeconds}s${autoTakes > 1 ? ` × ${autoTakes} 条候选` : ""}）…`, 0);
-            for (let index = 0; index < configs.length; index += 1) {
-                const cfg = nodesRef.current.find((item) => item.id === configs[index].id) || configs[index];
-                const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
-                jobsStore.updateJob(jobId, {
-                    detail: `正在生成 ${cfg.title || `镜${index + 1}`}（${index + 1}/${configs.length} · ${autoShotSeconds}s×${autoTakes}）…`,
-                    progress: Math.round(25 + (index / configs.length) * 60),
+            const targetTakes = Math.max(1, Math.min(4, autoTakes || 1));
+            const allHaveOwnKeyframe =
+                useMvKeyframes &&
+                mvKeyframeNodes.length === configs.length &&
+                mvKeyframeNodes.every((kf) => {
+                    const live = nodesRef.current.find((n) => n.id === kf.id);
+                    return Boolean(live?.metadata?.content || live?.metadata?.storageKey);
                 });
-                try {
-                    const candidates = () => {
-                        const edgeIds = new Set(connectionsRef.current.filter((item) => item.fromNodeId === cfg.id).map((item) => item.toNodeId));
-                        return nodesRef.current.filter((node) => edgeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content);
-                    };
-                    let list: CanvasNodeData[] = [];
-                    const targetTakes = Math.max(1, Math.min(4, autoTakes || 1));
-                    let consecutiveFails = 0;
-                    for (let take = 1; take <= targetTakes; take += 1) {
-                        const beforeCount = candidates().length;
-                        let produced = false;
+            const hide2 = message.loading(
+                `智能成片：正在${videoConcurrency > 1 ? ` ${videoConcurrency} 路并发` : "逐段"}生成 ${configs.length} 段（每段 ${autoShotSeconds}s${targetTakes > 1 ? ` × ${targetTakes} 条候选` : ""}）…`,
+                0,
+            );
+            const candidatesOf = (cfgId: string) => {
+                const edgeIds = new Set(connectionsRef.current.filter((item) => item.fromNodeId === cfgId).map((item) => item.toNodeId));
+                return nodesRef.current.filter((node) => edgeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content);
+            };
+
+            if (allHaveOwnKeyframe && videoConcurrency > 1) {
+                // 首帧先行 MV 模式：每段已有独立首帧图，不依赖前一段尾帧 → 全部分段与候选直接打平进多账号并发池！
+                const flatJobs = configs.flatMap((cfgItem, segIdx) =>
+                    Array.from({ length: targetTakes }, (_, tIdx) => ({ cfgItem, segIdx, take: tIdx + 1 })),
+                );
+                let finishedJobs = 0;
+                jobsStore.updateJob(jobId, {
+                    detail: `⚡ ${Math.min(videoConcurrency, flatJobs.length)} 个账号并行生成 ${flatJobs.length} 条 MV 视频…`,
+                    progress: 28,
+                });
+                await runWithConcurrency(
+                    flatJobs,
+                    videoConcurrency,
+                    async ({ cfgItem, segIdx, take }) => {
+                        const cfg = nodesRef.current.find((item) => item.id === cfgItem.id) || cfgItem;
+                        const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
                         for (let attempt = 1; attempt <= 2; attempt += 1) {
-                            jobsStore.updateJob(jobId, {
-                                detail: attempt === 1
-                                    ? `正在生成 ${cfg.title || `镜${index + 1}`}（第 ${index + 1}/${configs.length} 段${targetTakes > 1 ? ` · 候选 ${take}/${targetTakes}` : ""}）…`
-                                    : `${cfg.title || `镜${index + 1}`}${targetTakes > 1 ? ` 候选 ${take}` : ""} 首次未出片，自动重试中…`,
-                                progress: Math.round(25 + ((index + (take - 1) / targetTakes) / configs.length) * 60),
-                            });
+                            const beforeIds = new Set(candidatesOf(cfg.id).map((n) => n.id));
                             if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
                             try {
-                                await gen(cfg.id, "video", prompt);
+                                await gen(cfg.id, "video", prompt, { parallelSlot: `seg${segIdx}-take${take}-a${attempt}` });
                             } catch (attemptErr) {
-                                console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
+                                console.warn(`听歌成片：${cfg.title || `镜${segIdx + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
                             }
-                            list = candidates();
-                            for (let wait = 0; list.length <= beforeCount && wait < 20; wait += 1) {
+                            let produced = candidatesOf(cfg.id).some((n) => !beforeIds.has(n.id));
+                            for (let wait = 0; !produced && wait < 12; wait += 1) {
                                 await new Promise((resolve) => setTimeout(resolve, 500));
-                                list = candidates();
+                                produced = candidatesOf(cfg.id).some((n) => !beforeIds.has(n.id));
                             }
-                            if (list.length > beforeCount) {
-                                produced = true;
-                                break;
-                            }
+                            if (produced) break;
                         }
-                        if (produced) {
-                            consecutiveFails = 0;
-                        } else {
-                            consecutiveFails += 1;
-                            // 若连续 2 条候选都彻底失败且当前段 0 成功，提前止损跳过本段，避免白等
-                            if (consecutiveFails >= 2 && list.length === 0) break;
-                        }
-                    }
+                        finishedJobs += 1;
+                        jobsStore.updateJob(jobId, {
+                            detail: `⚡ 并发出片中：已完成 ${finishedJobs}/${flatJobs.length} 条视频…`,
+                            progress: Math.round(28 + (finishedJobs / Math.max(1, flatJobs.length)) * 57),
+                        });
+                    },
+                    220,
+                );
+                for (let index = 0; index < configs.length; index += 1) {
+                    const cfg = configs[index];
+                    const list = candidatesOf(cfg.id);
                     if (list.length) {
                         const sortedTakes = [...list].sort((a, b) => (b.metadata?.durationMs || 0) - (a.metadata?.durationMs || 0));
                         segmentTakes.push({ segmentIndex: index, title: cfg.title || `镜${index + 1}`, takes: sortedTakes });
-                        const best = sortedTakes[0];
-                        results.push(best);
-                        const nextCfg = configs[index + 1];
-                        const nextKf = mvKeyframeNodes[index + 1];
-                        const nextKfLive = nextKf ? nodesRef.current.find((n) => n.id === nextKf.id) : undefined;
-                        const nextHasMvKeyframe = Boolean(nextKfLive?.metadata?.content || nextKfLive?.metadata?.storageKey);
-                        if (nextCfg && !nextHasMvKeyframe) {
-                            try {
-                                const videoBlob = await readStoredBlob(best.metadata?.storageKey, best.metadata?.content);
-                                if (videoBlob) {
-                                    const tempUrl = URL.createObjectURL(videoBlob);
+                        results.push(sortedTakes[0]);
+                    }
+                }
+            } else {
+                for (let index = 0; index < configs.length; index += 1) {
+                    const cfg = nodesRef.current.find((item) => item.id === configs[index].id) || configs[index];
+                    const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
+                    jobsStore.updateJob(jobId, {
+                        detail: `正在生成 ${cfg.title || `镜${index + 1}`}（${index + 1}/${configs.length} · ${autoShotSeconds}s×${targetTakes}${videoConcurrency > 1 && targetTakes > 1 ? ` · ⚡${Math.min(videoConcurrency, targetTakes)}路并发` : ""}）…`,
+                        progress: Math.round(25 + (index / configs.length) * 60),
+                    });
+                    try {
+                        let list: CanvasNodeData[] = [];
+                        if (targetTakes > 1 && videoConcurrency > 1) {
+                            // 同段多候选：多账号并行生成 2~4 条候选视频，速度成倍提升
+                            let doneTakes = 0;
+                            const takeIndices = Array.from({ length: targetTakes }, (_, t) => t + 1);
+                            await runWithConcurrency(
+                                takeIndices,
+                                videoConcurrency,
+                                async (take) => {
+                                    for (let attempt = 1; attempt <= 2; attempt += 1) {
+                                        const beforeIds = new Set(candidatesOf(cfg.id).map((n) => n.id));
+                                        if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
+                                        try {
+                                            await gen(cfg.id, "video", prompt, { parallelSlot: `seg${index}-take${take}-a${attempt}` });
+                                        } catch (attemptErr) {
+                                            console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
+                                        }
+                                        let produced = candidatesOf(cfg.id).some((n) => !beforeIds.has(n.id));
+                                        for (let wait = 0; !produced && wait < 12; wait += 1) {
+                                            await new Promise((resolve) => setTimeout(resolve, 500));
+                                            produced = candidatesOf(cfg.id).some((n) => !beforeIds.has(n.id));
+                                        }
+                                        if (produced) break;
+                                    }
+                                    doneTakes += 1;
+                                    jobsStore.updateJob(jobId, {
+                                        detail: `⚡ ${cfg.title || `镜${index + 1}`}（第 ${index + 1}/${configs.length} 段 · 已出 ${doneTakes}/${targetTakes} 条候选）…`,
+                                        progress: Math.round(25 + ((index + doneTakes / targetTakes) / configs.length) * 60),
+                                    });
+                                },
+                                220,
+                            );
+                            list = candidatesOf(cfg.id);
+                        } else {
+                            let consecutiveFails = 0;
+                            for (let take = 1; take <= targetTakes; take += 1) {
+                                const beforeCount = candidatesOf(cfg.id).length;
+                                let produced = false;
+                                for (let attempt = 1; attempt <= 2; attempt += 1) {
+                                    jobsStore.updateJob(jobId, {
+                                        detail: attempt === 1
+                                            ? `正在生成 ${cfg.title || `镜${index + 1}`}（第 ${index + 1}/${configs.length} 段${targetTakes > 1 ? ` · 候选 ${take}/${targetTakes}` : ""}）…`
+                                            : `${cfg.title || `镜${index + 1}`}${targetTakes > 1 ? ` 候选 ${take}` : ""} 首次未出片，自动重试中…`,
+                                        progress: Math.round(25 + ((index + (take - 1) / targetTakes) / configs.length) * 60),
+                                    });
+                                    if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
                                     try {
-                                        const frameBlob = await captureVideoFrame(tempUrl, "last", 0);
-                                        const uploadedFrame = await uploadImage(frameBlob);
-                                        const tailNode = createCanvasNode(
-                                            CanvasNodeType.Image,
-                                            { x: baseX - 220, y: nextCfg.position.y + 40 },
-                                            imageMetadata(uploadedFrame),
-                                        );
-                                        tailNode.title = `第 ${index + 1} 段·尾帧`;
-                                        tailNode.width = 160;
-                                        tailNode.height = Math.max(90, Math.round(160 * ((uploadedFrame.height || 16) / (uploadedFrame.width || 9))));
-                                        const nextShot = shots[index + 1];
-                                        const rebuilt = assembleCinemaPrompt({
-                                            shotPrompt: nextShot?.prompt || "",
-                                            scene: sceneText,
-                                            genre,
-                                            ratio: runRatio,
-                                            visualStyle: runVisualStyle,
-                                            segmentIndex: index + 1,
-                                            totalSegments: shots.length,
-                                            shotSeconds: autoShotSeconds,
-                                            styleOverride: directorPlan?.style,
-                                            characterRefs,
-                                            sceneRefNodeId,
-                                            tailFrameNodeId: tailNode.id,
-                                        });
-                                        setNodes((prev) => [
-                                            ...prev.map((item) =>
-                                                item.id === nextCfg.id
-                                                    ? {
-                                                          ...item,
-                                                          metadata: {
-                                                              ...item.metadata,
-                                                              prompt: rebuilt,
-                                                              composerContent: rebuilt,
-                                                          },
-                                                      }
-                                                    : item,
-                                            ),
-                                            tailNode,
-                                        ]);
-                                        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: tailNode.id, toNodeId: nextCfg.id }]);
-                                        await new Promise((resolve) => setTimeout(resolve, 200));
-                                    } finally {
-                                        URL.revokeObjectURL(tempUrl);
+                                        await gen(cfg.id, "video", prompt);
+                                    } catch (attemptErr) {
+                                        console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
+                                    }
+                                    list = candidatesOf(cfg.id);
+                                    for (let wait = 0; list.length <= beforeCount && wait < 20; wait += 1) {
+                                        await new Promise((resolve) => setTimeout(resolve, 500));
+                                        list = candidatesOf(cfg.id);
+                                    }
+                                    if (list.length > beforeCount) {
+                                        produced = true;
+                                        break;
                                     }
                                 }
-                            } catch (error) {
-                                console.warn("智能成片：提取尾帧衔接失败，跳过继续", error);
+                                if (produced) {
+                                    consecutiveFails = 0;
+                                } else {
+                                    consecutiveFails += 1;
+                                    // 若连续 2 条候选都彻底失败且当前段 0 成功，提前止损跳过本段，避免白等
+                                    if (consecutiveFails >= 2 && list.length === 0) break;
+                                }
                             }
                         }
+                        if (list.length) {
+                            const sortedTakes = [...list].sort((a, b) => (b.metadata?.durationMs || 0) - (a.metadata?.durationMs || 0));
+                            segmentTakes.push({ segmentIndex: index, title: cfg.title || `镜${index + 1}`, takes: sortedTakes });
+                            const best = sortedTakes[0];
+                            results.push(best);
+                            const nextCfg = configs[index + 1];
+                            const nextKf = mvKeyframeNodes[index + 1];
+                            const nextKfLive = nextKf ? nodesRef.current.find((n) => n.id === nextKf.id) : undefined;
+                            const nextHasMvKeyframe = Boolean(nextKfLive?.metadata?.content || nextKfLive?.metadata?.storageKey);
+                            if (nextCfg && !nextHasMvKeyframe) {
+                                try {
+                                    const videoBlob = await readStoredBlob(best.metadata?.storageKey, best.metadata?.content);
+                                    if (videoBlob) {
+                                        const tempUrl = URL.createObjectURL(videoBlob);
+                                        try {
+                                            const frameBlob = await captureVideoFrame(tempUrl, "last", 0);
+                                            const uploadedFrame = await uploadImage(frameBlob);
+                                            const tailNode = createCanvasNode(
+                                                CanvasNodeType.Image,
+                                                { x: baseX - 220, y: nextCfg.position.y + 40 },
+                                                imageMetadata(uploadedFrame),
+                                            );
+                                            tailNode.title = `第 ${index + 1} 段·尾帧`;
+                                            tailNode.width = 160;
+                                            tailNode.height = Math.max(90, Math.round(160 * ((uploadedFrame.height || 16) / (uploadedFrame.width || 9))));
+                                            const nextShot = shots[index + 1];
+                                            const rebuilt = assembleCinemaPrompt({
+                                                shotPrompt: nextShot?.prompt || "",
+                                                scene: sceneText,
+                                                genre,
+                                                ratio: runRatio,
+                                                visualStyle: runVisualStyle,
+                                                segmentIndex: index + 1,
+                                                totalSegments: shots.length,
+                                                shotSeconds: autoShotSeconds,
+                                                styleOverride: directorPlan?.style,
+                                                characterRefs,
+                                                sceneRefNodeId,
+                                                tailFrameNodeId: tailNode.id,
+                                            });
+                                            setNodes((prev) => [
+                                                ...prev.map((item) =>
+                                                    item.id === nextCfg.id
+                                                        ? {
+                                                              ...item,
+                                                              metadata: {
+                                                                  ...item.metadata,
+                                                                  prompt: rebuilt,
+                                                                  composerContent: rebuilt,
+                                                              },
+                                                          }
+                                                        : item,
+                                                ),
+                                                tailNode,
+                                            ]);
+                                            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: tailNode.id, toNodeId: nextCfg.id }]);
+                                            await new Promise((resolve) => setTimeout(resolve, 200));
+                                        } finally {
+                                            URL.revokeObjectURL(tempUrl);
+                                        }
+                                    }
+                                } catch (error) {
+                                    console.warn("智能成片：提取尾帧衔接失败，跳过继续", error);
+                                }
+                            }
+                        }
+                    } catch (error) {
+                        console.warn("智能成片某段生成失败", error);
                     }
-                } catch (error) {
-                    console.warn("智能成片某段生成失败", error);
                 }
             }
             hide2();
@@ -3408,7 +3561,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoFilmMode, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [autoPremise, autoFilmMode, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const triggerRandomSmartFilm = useCallback((startImmediately: boolean) => {
@@ -4994,15 +5147,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
 
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, options?: { parallelSlot?: string }) => {
+            const parallelSlot = options?.parallelSlot;
+            const reqKey = parallelSlot ? `${nodeId}:${parallelSlot}` : nodeId;
             // 提示词里写 @角色名，就在这里展开成角色锁定段（角色库里有同名卡才生效）
             const characterMentions = expandCharacterMentions(prompt, characterAssets.map((asset) => ({ name: asset.title, description: asset.note || "" })));
             if (characterMentions.matched.length) prompt = characterMentions.prompt;
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
-            // 同一节点已在生成中就直接忽略：Muse 是串行处理的，重复提交会让后面所有任务多等一轮
-            // （前端 abort 只停掉本次请求，Muse 已经接单的任务照样会跑完，白白占一个槽位）。
-            // 用请求登记表判断而不是节点状态：状态可能因为中断残留成 loading，登记表在 finally 里必定清掉。
-            const busy = [...generationRequestsRef.current.values()].some((item) => item.originNodeId === nodeId);
+            // 同一节点已在生成中就直接忽略（除非显式传入 parallelSlot 用于多账号并发出多条候选）。
+            const busy = !parallelSlot && [...generationRequestsRef.current.values()].some((item) => item.originNodeId === nodeId);
             if (busy) {
                 message.info(t("canvas.projectPage.generationInProgress"));
                 return;
@@ -5081,7 +5234,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
             setRunningNodeId(nodeId);
             const overwriteExisting = effectiveConfig.nodeRegenerateBehavior === "overwrite";
-            const runController = startGenerationRequest(nodeId, nodeId, nodeId);
+            const runController = startGenerationRequest(reqKey, nodeId, nodeId);
             const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
             const generationContext = await hydrateNodeGenerationContext(
@@ -5089,13 +5242,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
             );
             const effectivePrompt = generationContext.prompt.trim();
             if (runController.signal.aborted) {
-                finishGenerationRequest(nodeId, runController);
+                finishGenerationRequest(reqKey, runController);
                 setRunningNodeId(null);
                 return;
             }
             const markSourceStatus = sourceNode?.type !== CanvasNodeType.Image && !editingTextNode;
             if (!effectivePrompt && (mode === "text" || mode === "audio")) {
-                finishGenerationRequest(nodeId, runController);
+                finishGenerationRequest(reqKey, runController);
                 setRunningNodeId(null);
                 return;
             }
@@ -5513,7 +5666,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     ),
                 );
             } finally {
-                finishGenerationRequest(nodeId, runController);
+                finishGenerationRequest(reqKey, runController);
                 // 只清掉本次请求占用的运行态，避免并发时把其它节点的「停止」按钮一起清掉。
                 setRunningNodeId((current) => (current === nodeId ? null : current));
             }
@@ -7639,9 +7792,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 { label: "🎵 听歌成片 (AI MV)", value: "music" },
                             ]}
                         />
-                        {autoFilmMode === "music" ? (
-                            <span className="text-[11px] text-blue-500">音乐母版直出 · 自动卡点切镜</span>
-                        ) : null}
+                        <div className="flex flex-wrap items-center gap-2">
+                            {museReadyCount >= 2 ? (
+                                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                    ⚡ {museReadyCount} 个 Muse 账号并发加速（约 {museReadyCount}× 提速）
+                                </span>
+                            ) : museReadyCount === 1 ? (
+                                <span className="text-[11px] text-stone-400">当前 1 个 Muse 账号（多登录账号可自动并发提速）</span>
+                            ) : null}
+                            {autoFilmMode === "music" ? (
+                                <span className="text-[11px] text-blue-500">音乐母版直出 · 自动卡点切镜</span>
+                            ) : null}
+                        </div>
                     </div>
 
                     {autoFilmMode === "music" ? (
