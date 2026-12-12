@@ -65,7 +65,8 @@ import { organizeLayout } from "@/lib/canvas/organize-layout";
 import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } from "@/lib/canvas/remake-prompt-template";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
-import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, resolvePoolConcurrency, runWithConcurrency, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle, type RandomFilmPreset } from "@/lib/canvas/auto-short-film";
+import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildStoryKeyframePrompt, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, enrichDirectorShots, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, resolvePoolConcurrency, runWithConcurrency, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle, type RandomFilmPreset } from "@/lib/canvas/auto-short-film";
+import { DirectorStoryboardBoard, type StoryboardCardState } from "@/components/canvas/director-storyboard-board";
 import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicKeyframePrompt, buildMusicStitchPlan, type MusicAnalysisData, type MusicCue, type MusicVideoMode } from "@/lib/canvas/music-video";
 import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
@@ -401,6 +402,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [mvBurnLyrics, setMvBurnLyrics] = useState(false);
     const [mvGenerateKeyframes, setMvGenerateKeyframes] = useState(true);
     const [museReadyCount, setMuseReadyCount] = useState(0);
+    const [boardOpen, setBoardOpen] = useState(false);
+    const [boardCards, setBoardCards] = useState<StoryboardCardState[]>([]);
+    const [boardBatchGenerating, setBoardBatchGenerating] = useState(false);
     const [autoPremise, setAutoPremise] = useState("");
     const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
     const [autoVideoModel, setAutoVideoModel] = useState(effectiveConfig.videoModel || "");
@@ -2857,7 +2861,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
     );
 
-    const autoShortFilm = useCallback(async (randomOverride?: RandomFilmPreset) => {
+    const autoShortFilm = useCallback(async (randomOverride?: RandomFilmPreset, boardOverride?: StoryboardCardState[]) => {
         const isMusicRun = !randomOverride && autoFilmMode === "music";
         let activeMvAnalysis: MusicAnalysisData | null = isMusicRun ? mvAnalysis : null;
         if (isMusicRun && !activeMvAnalysis) {
@@ -2882,7 +2886,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const runGenre: FilmGenreChoice = randomOverride?.genre ?? autoGenre;
         const runVisualStyle: FilmVisualStyle = randomOverride?.visualStyle ?? autoVisualStyle;
         const runRatio = randomOverride?.ratio ?? autoRatio;
-        const skipCharacters = isMusicRun && mvMode === "montage";
+        const boardHasAllKeyframes = Boolean(boardOverride?.length && boardOverride.every((c) => Boolean(c.keyframeUrl || c.keyframeStorageKey)));
+        const skipCharacters = (isMusicRun && mvMode === "montage") || boardHasAllKeyframes;
         const runChars = skipCharacters
             ? []
             : randomOverride
@@ -2893,9 +2898,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("生成器还没准备好，请稍后重试");
             return;
         }
-        const segmentCount = isMusicRun && enrichedMvAnalysis
-            ? enrichedMvAnalysis.segments.length
-            : Math.max(1, Math.min(50, Math.round(autoSegments || 6)));
+        const segmentCount = boardOverride?.length
+            ? boardOverride.length
+            : isMusicRun && enrichedMvAnalysis
+              ? enrichedMvAnalysis.segments.length
+              : Math.max(1, Math.min(50, Math.round(autoSegments || 6)));
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
         // Muse 原生仅支持 6s / 10s，若当前选中 Muse 但时长为 5s/8s，自动对齐到 6s/10s
@@ -3187,16 +3194,27 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     ? text.replace(/，?台词：[^。\n]+[。]?/g, "，无对白，纯写实环境与动作声效。")
                     : text;
             const userEditedShots = !randomOverride && autoDraftOpen && autoDraftShots.length === segmentCount && autoDraftShots.every((item) => item.prompt.trim().length > 0);
-            const rawShots = userEditedShots
-                ? autoDraftShots.map((shot, index) => ({ title: shot.title || `镜${index + 1}`, prompt: shot.prompt.trim() }))
-                : directorPlan
-                  ? directorPlan.shots
-                  : buildSegmentShots(premise, segmentCount, runGenre, effectiveShotSeconds, activeChars.map((c) => c.name));
+            const rawShots = boardOverride?.length
+                ? boardOverride.map((card, index) => {
+                      const camTag = [card.shotScale, card.cameraAngle, card.cameraMove].filter(Boolean).join(" · ");
+                      const promptBody = card.prompt.trim();
+                      return {
+                          ...card,
+                          title: card.title || `镜${index + 1}`,
+                          prompt: camTag && !promptBody.includes(camTag) ? `【机位规格】${camTag}\n${promptBody}` : promptBody,
+                      };
+                  })
+                : userEditedShots
+                  ? autoDraftShots.map((shot, index) => ({ title: shot.title || `镜${index + 1}`, prompt: shot.prompt.trim() }))
+                  : directorPlan
+                    ? directorPlan.shots
+                    : buildSegmentShots(premise, segmentCount, runGenre, effectiveShotSeconds, activeChars.map((c) => c.name));
             const shots = rawShots.map((shot) => ({ ...shot, prompt: stripNativeDialogue(shot.prompt) }));
             const genre = detectFilmGenre(premise, runGenre);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
-            const useMvKeyframes = Boolean(isMusicRun && mvGenerateKeyframes && enrichedMvAnalysis && imageModel);
+            const hasBoardKeyframes = Boolean(boardOverride?.some((c) => Boolean(c.keyframeUrl || c.keyframeStorageKey)));
+            const useMvKeyframes = Boolean(hasBoardKeyframes || (isMusicRun && mvGenerateKeyframes && enrichedMvAnalysis && imageModel));
             const keyframeColX = startX + imgSpec.width + 200;
             const baseX = useMvKeyframes ? keyframeColX + imgSpec.width + 200 : startX + imgSpec.width + 260;
             const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", autoRatio) || "720x1280";
@@ -3205,9 +3223,33 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ? sceneRefNode.id
                 : undefined;
 
-            // Keyframe-First：听歌成片开启首帧关键图时，先为每段生成单张电影首帧图，再连到对应视频配置做图生视频
+            // Keyframe-First：复用导演分镜看板已审定的首帧图（零重复生图），或为听歌成片自动并发生成每段首帧关键图
             const mvKeyframeNodes: CanvasNodeData[] = [];
-            if (useMvKeyframes && enrichedMvAnalysis) {
+            if (hasBoardKeyframes && boardOverride) {
+                for (let index = 0; index < shots.length; index += 1) {
+                    const card = boardOverride[index];
+                    if (card?.keyframeUrl || card?.keyframeStorageKey) {
+                        const kfNode: CanvasNodeData = {
+                            id: nanoid(),
+                            type: CanvasNodeType.Image,
+                            title: `镜${index + 1}·审定首帧图`,
+                            position: { x: keyframeColX, y: startY + index * rowGap },
+                            ...fitNodeSize(card.keyframeWidth || imgSpec.width, card.keyframeHeight || imgSpec.height, imgSpec.width, imgSpec.height),
+                            metadata: {
+                                content: card.keyframeUrl || "",
+                                storageKey: card.keyframeStorageKey,
+                                naturalWidth: card.keyframeWidth,
+                                naturalHeight: card.keyframeHeight,
+                                status: NODE_STATUS_SUCCESS,
+                            },
+                        };
+                        mvKeyframeNodes.push(kfNode);
+                    }
+                }
+                if (mvKeyframeNodes.length > 0) {
+                    setNodes((prev) => [...prev, ...mvKeyframeNodes]);
+                }
+            } else if (useMvKeyframes && enrichedMvAnalysis) {
                 for (let index = 0; index < shots.length; index += 1) {
                     const seg = enrichedMvAnalysis.segments[index] || enrichedMvAnalysis.segments[enrichedMvAnalysis.segments.length - 1];
                     const kfPrompt = buildMusicKeyframePrompt({
@@ -3576,6 +3618,174 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
     }, [autoPremise, autoFilmMode, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
+
+    const openDirectorBoard = useCallback(async (forceReplan = false) => {
+        const premise = autoPremise.trim() || (autoFilmMode === "music" ? mvTrackName : "");
+        if (autoFilmMode === "music" && !mvAnalysis) {
+            if (!mvTrackFile && !mvTrackNodeId) {
+                message.warning("请先上传音乐或选择音频节点，再打开导演分镜看板");
+                return;
+            }
+            const analyzed = await analyzeMvTrack({ file: mvTrackFile, nodeId: mvTrackNodeId, name: mvTrackName }, mvStartOffsetSec);
+            if (!analyzed) return;
+        }
+        if (autoFilmMode !== "music" && !premise) {
+            message.warning("先输入一句电影主题，或点灵感标签一键填入");
+            return;
+        }
+        if (!forceReplan && boardCards.length > 0 && boardCards.length === (autoFilmMode === "music" && mvAnalysis ? mvAnalysis.segments.length : autoSegments)) {
+            setBoardOpen(true);
+            return;
+        }
+        setAutoPlanning(true);
+        setBoardOpen(true);
+        try {
+            let shots: DirectorShot[] = [];
+            if (autoFilmMode === "music" && mvAnalysis) {
+                const effectiveSegs = mvCustomLyrics.trim()
+                    ? applyCustomLyricsToSegments(mvAnalysis.segments, mvCustomLyrics).segments
+                    : mvAnalysis.segments;
+                const enriched = { ...mvAnalysis, segments: effectiveSegs };
+                const promptText = buildMusicDirectorPrompt({
+                    premise,
+                    trackTitle: mvTrackName,
+                    analysis: enriched,
+                    mode: mvMode,
+                    genreChoice: autoGenre,
+                    visualStyle: autoVisualStyle,
+                    ratio: autoRatio,
+                    shotSeconds: autoShotSeconds,
+                    characters: mvMode === "story" ? autoCharacters : [],
+                });
+                let raw = "";
+                try {
+                    const res = await fetch("/local-director-plan", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
+                        body: JSON.stringify({ prompt: promptText }),
+                    });
+                    if (res.ok) raw = String(((await res.json()) as { text?: string }).text || "");
+                } catch {
+                    // 降级本地引擎
+                }
+                const plan = parseDirectorPlan(raw, enriched.segments.length) || buildMusicFallbackPlan({
+                    premise,
+                    trackTitle: mvTrackName,
+                    analysis: enriched,
+                    mode: mvMode,
+                    genreChoice: autoGenre,
+                    visualStyle: autoVisualStyle,
+                    ratio: autoRatio,
+                    shotSeconds: autoShotSeconds,
+                    characters: mvMode === "story" ? autoCharacters : [],
+                });
+                setAutoDirectorPlan(plan);
+                shots = plan.shots;
+            } else {
+                const segCount = Math.max(1, Math.min(20, Math.round(autoSegments || 6)));
+                const charNames = autoCharacters.map((c) => c.name.trim()).filter(Boolean);
+                const promptText = buildDirectorPlanPrompt(premise, segCount, autoGenre, autoShotSeconds, autoVisualStyle, autoCharacters);
+                let raw = "";
+                try {
+                    const res = await fetch("/local-director-plan", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
+                        body: JSON.stringify({ prompt: promptText }),
+                    });
+                    if (res.ok) raw = String(((await res.json()) as { text?: string }).text || "");
+                } catch {
+                    // 降级本地引擎
+                }
+                const plan = parseDirectorPlan(raw, segCount);
+                if (plan) {
+                    setAutoDirectorPlan(plan);
+                    shots = plan.shots;
+                } else {
+                    shots = buildSegmentShots(premise, segCount, autoGenre, autoShotSeconds, charNames);
+                }
+            }
+            const enrichedShots = enrichDirectorShots(shots);
+            setBoardCards(enrichedShots.map((shot) => ({ ...shot, id: nanoid() })));
+        } finally {
+            setAutoPlanning(false);
+        }
+    }, [autoPremise, autoFilmMode, mvTrackName, mvAnalysis, mvTrackFile, mvTrackNodeId, mvStartOffsetSec, mvCustomLyrics, mvMode, autoGenre, autoVisualStyle, autoRatio, autoShotSeconds, autoCharacters, autoSegments, boardCards.length, analyzeMvTrack, message]);
+
+    const generateBoardKeyframe = useCallback(async (cardId: string, snapshot?: StoryboardCardState[]) => {
+        const list = snapshot || boardCards;
+        const index = list.findIndex((c) => c.id === cardId);
+        if (index < 0) return;
+        const card = list[index];
+        const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
+        if (!imageModel) {
+            message.warning("请先选择可用的图片模型");
+            return;
+        }
+        const imgConfig = { ...buildGenerationConfig(effectiveConfig, undefined, "image"), model: imageModel, aspectRatio: autoRatio, count: "1" };
+        if (!isAiConfigReady(imgConfig, imgConfig.model)) {
+            message.warning("当前图片模型尚未配置就绪");
+            return;
+        }
+        const premise = autoPremise.trim() || (autoFilmMode === "music" ? mvTrackName : "");
+        const kfPrompt = buildStoryKeyframePrompt({
+            shot: card,
+            index,
+            total: list.length,
+            premise,
+            genreChoice: autoGenre,
+            visualStyle: autoVisualStyle,
+            ratio: autoRatio,
+            characterNames: autoFilmMode === "music" && mvMode === "montage" ? [] : autoCharacters.map((c) => c.name.trim()).filter(Boolean),
+        });
+        setBoardCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, generating: true, error: undefined } : c)));
+        try {
+            const items = await requestGeneration(imgConfig, kfPrompt);
+            const first = items[0];
+            if (!first?.dataUrl) throw new Error("未返回首帧图");
+            const uploaded = await uploadImage(first.dataUrl);
+            setBoardCards((prev) =>
+                prev.map((c) =>
+                    c.id === cardId
+                        ? {
+                              ...c,
+                              generating: false,
+                              error: undefined,
+                              keyframeUrl: uploaded.url,
+                              keyframeStorageKey: uploaded.storageKey,
+                              keyframeWidth: uploaded.width,
+                              keyframeHeight: uploaded.height,
+                          }
+                        : c,
+                ),
+            );
+        } catch (error) {
+            const err = error instanceof Error ? error.message : "首帧图生成失败";
+            setBoardCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, generating: false, error: err } : c)));
+        }
+    }, [boardCards, autoImageModel, effectiveConfig, autoRatio, autoPremise, autoFilmMode, mvTrackName, autoGenre, autoVisualStyle, mvMode, autoCharacters, isAiConfigReady, message]);
+
+    const generateAllBoardKeyframes = useCallback(async () => {
+        if (!boardCards.length) return;
+        const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
+        const concurrency = resolvePoolConcurrency(museReadyCount || 1, imageModel || "");
+        const targets = boardCards.filter((c) => !c.keyframeUrl);
+        const listToRun = targets.length ? targets : boardCards;
+        const snapshot = [...boardCards];
+        setBoardBatchGenerating(true);
+        try {
+            await runWithConcurrency(
+                listToRun,
+                concurrency,
+                async (card) => {
+                    await generateBoardKeyframe(card.id, snapshot);
+                },
+                150,
+            );
+            message.success(`分镜首帧图已全部生成完毕（${concurrency} 路并发）`);
+        } finally {
+            setBoardBatchGenerating(false);
+        }
+    }, [boardCards, autoImageModel, effectiveConfig, museReadyCount, generateBoardKeyframe, message]);
 
     const triggerRandomSmartFilm = useCallback((startImmediately: boolean) => {
         const pick = pickRandomFilmPreset(autoPremise);
@@ -7732,8 +7942,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <Button onClick={() => triggerRandomSmartFilm(true)}>
                             🎲 随机一键成片
                         </Button>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                             <Button onClick={() => setAutoFilmOpen(false)}>取消</Button>
+                            <Button loading={autoPlanning} onClick={() => void openDirectorBoard(false)}>
+                                🎬 分镜看板（先审图再开机）
+                            </Button>
                             <Button type="primary" onClick={() => void autoShortFilm()}>开始生成</Button>
                         </div>
                     </div>
@@ -8639,6 +8852,56 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     ) : null}
                 </div>
             </Modal>
+            <DirectorStoryboardBoard
+                open={boardOpen}
+                title={autoDirectorPlan?.title || (autoFilmMode === "music" ? mvTrackName : autoPremise.slice(0, 16))}
+                subtitle={
+                    autoFilmMode === "music"
+                        ? "先看每段电影首帧图、微调景别/角度/运镜与脚本，满意后一键开机直出卡点 MV"
+                        : "导演审片室：每镜内置「开场钩子/动作/微表情/状态衔接」，先出首帧图审定再一键开机"
+                }
+                ratio={autoRatio}
+                museReadyCount={museReadyCount}
+                cards={boardCards}
+                planning={autoPlanning}
+                batchGenerating={boardBatchGenerating}
+                onClose={() => setBoardOpen(false)}
+                onReplanAll={() => void openDirectorBoard(true)}
+                onGenerateAllKeyframes={() => void generateAllBoardKeyframes()}
+                onGenerateSingleKeyframe={(cardId) => void generateBoardKeyframe(cardId)}
+                onUpdateCard={(cardId, patch) => setBoardCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, ...patch } : c)))}
+                onMoveCard={(idx, delta) =>
+                    setBoardCards((prev) => {
+                        const target = idx + delta;
+                        if (target < 0 || target >= prev.length) return prev;
+                        const copy = [...prev];
+                        const [moved] = copy.splice(idx, 1);
+                        copy.splice(target, 0, moved);
+                        return copy;
+                    })
+                }
+                onDeleteCard={(cardId) => setBoardCards((prev) => prev.filter((c) => c.id !== cardId))}
+                onAddCard={() =>
+                    setBoardCards((prev) => [
+                        ...prev,
+                        {
+                            id: nanoid(),
+                            title: `镜${prev.length + 1}·新增镜头`,
+                            beatRole: "铺陈推进",
+                            shotScale: "中近景",
+                            cameraAngle: "侧45°",
+                            cameraMove: "稳态缓推",
+                            prompt: "【站位声明】主角位于画面左侧中景侧身45°。\n【时间轴分镜】0-3秒：[侧45°中近景·50mm缓推] 推进具体动作与微表情变化。",
+                        },
+                    ])
+                }
+                onConfirmAndShoot={() => {
+                    const lockedCards = [...boardCards];
+                    setBoardOpen(false);
+                    setAutoFilmOpen(false);
+                    void autoShortFilm(undefined, lockedCards);
+                }}
+            />
             <FilmSelectDialog
                 open={filmSelectOpen}
                 segments={filmSelectSegments}

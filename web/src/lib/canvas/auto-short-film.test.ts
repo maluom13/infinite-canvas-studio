@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
-import { assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentPrompts, buildSegmentShots, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmProfile, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, resolvePoolConcurrency, runWithConcurrency } from "./auto-short-film";
+import { assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentPrompts, buildSegmentShots, buildStoryKeyframePrompt, buildTurnaroundPrompts, buildTurnaroundPromptsFromPlan, buildVideoBgmProfile, detectFilmGenre, enrichDirectorShots, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, resolvePoolConcurrency, runWithConcurrency } from "./auto-short-film";
 
 if (typeof globalThis.localStorage === "undefined") {
     const store = new Map<string, string>();
@@ -261,4 +261,25 @@ test("多 Muse 账号并发调度：按就绪账号数自动扩缩容并严格�
     });
     assert.equal(seen.length, 6);
     assert.ok(maxActive >= 2 && maxActive <= 3);
+});
+
+test("导演分镜看板：自动补齐差异化景别/角度/运镜并生成单帧电影首帧提示词", () => {
+    const raw = buildSegmentShots("雨夜天台加密盒交接", 3, "suspense", 6, ["女特工", "线人"]);
+    const enriched = enrichDirectorShots(raw);
+    assert.equal(enriched[0].beatRole, "开场钩子");
+    assert.equal(enriched[2].beatRole, "余韵留白");
+    assert.notEqual(enriched[0].shotScale, enriched[1].shotScale);
+
+    const kf3d = buildStoryKeyframePrompt({
+        shot: enriched[0],
+        index: 0,
+        total: 3,
+        premise: "雨夜天台加密盒交接",
+        genreChoice: "suspense",
+        visualStyle: "anime3d",
+        ratio: "16:9",
+        characterNames: ["女特工", "线人"],
+    });
+    assert.match(kf3d, /单帧电影分镜剧照/);
+    assert.match(kf3d, /严禁平视正面大特写/);
 });

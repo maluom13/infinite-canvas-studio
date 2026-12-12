@@ -57,7 +57,20 @@ export function defaultTransitionForGenre(genre: FilmGenre): { transition: numbe
     return { transition: 0.35, transitionStyle: "fade" };
 }
 
-export type DirectorShot = { title: string; prompt: string };
+export type DirectorShot = {
+    title: string;
+    prompt: string;
+    beatRole?: string;
+    shotScale?: string;
+    cameraAngle?: string;
+    cameraMove?: string;
+    stateTransition?: string;
+};
+
+export const SHOT_SCALE_OPTIONS = ["大远景", "全景", "中景", "中近景", "近景", "特写", "微距细节"] as const;
+export const CAMERA_ANGLE_OPTIONS = ["侧45°", "过肩", "低机位仰拍", "高机位俯拍", "侧面逆光", "平视"] as const;
+export const CAMERA_MOVE_OPTIONS = ["稳态缓推", "低机位跟拍", "缓慢横移", "弧形环绕", "手持呼吸感", "缓慢后拉", "固定定格"] as const;
+export const BEAT_ROLE_OPTIONS = ["开场钩子", "铺陈推进", "暗涌试探", "冲突升级", "反转高潮", "余韵留白"] as const;
 export type DirectorPlan = {
     title: string;
     style: string;
@@ -188,25 +201,31 @@ export function buildDirectorPlanPrompt(
     const beatRule = isShort
         ? `1. shots 数量严格等于 ${segments}，每段时长 ${shotSeconds} 秒，内部拆成 2 个紧凑节拍（${shotSeconds <= 5 ? "0-2秒 / 2-5秒" : "0-3秒 / 3-6秒"}），单镜只做一件明确动作，干净利落不臃肿。`
         : `1. shots 数量严格等于 ${segments}，每段时长 ${shotSeconds} 秒，内部拆成 3 个秒级节拍（${shotSeconds === 8 ? "0-2秒 / 2-5秒 / 5-8秒" : "0-3秒 / 3-6秒 / 6-10秒"}），做到「一镜有起势、有动作/微表情外化、有收束定格」，严禁原地站桩。`;
+    const styleBaseRule =
+        visualStyle === "anime3d" || visualStyle === "pixar3d"
+            ? "9. 影像基底铁律（3D/仿真人）：人物脸部特写一律采用侧45°/侧面/微俯仰，严禁「特写×平视正面」组合，彻底杜绝塑料感与恐怖谷。"
+            : "9. 激进机位配比：以侧45°、过肩、低机位仰拍、微距细节与手持呼吸感为常态，常规平视正面压缩至 30% 以内，且相邻两镜的景别与角度必须拉开反差。";
     return [
-        `你是一位院线电影导演兼摄影指导。请根据以下主题或剧本（题材：${genreLabel}；视觉画风：${styleMeta.badge}）创作共 ${segments} 段连续电影镜头（每段 ${shotSeconds} 秒），要求每一段的分镜提示词都达到可直接投喂视频模型的院线实拍级细致度。`,
+        `你是一位院线电影导演兼摄影指导（融合短剧工业导演视感体系）。请根据以下主题或剧本（题材：${genreLabel}；视觉画风：${styleMeta.badge}）创作共 ${segments} 段连续电影镜头（每段 ${shotSeconds} 秒），要求每一段的分镜提示词都达到可直接投喂视频模型的院线实拍级细致度。`,
         `主题/剧本：\n${topic.slice(0, 2500)}`,
         ...(charLine ? [charLine] : []),
         "只输出合法 JSON，不要输出任何解释，格式如下：",
-        `{"title":"片名","style":"≤40字摄影美学（贴合${styleMeta.badge}，写明色温/光比/焦段/实景主光源与空气质感）","hero":"主角具体年龄段、性别、发型、服装面料颜色与随身道具","rival":"第二角色具体年龄段、性别、发型、服装面料颜色与随身道具","narration":"2~4句贴合本剧情与时代语境的电影旁白或对白，每行「旁白（语气）：...」或「角色名（语气）：...」","shots":[{"title":"镜1·简名","prompt":"【站位声明】...\\n【场景与光影】...\\n【时间轴分镜】\\n${beatSpec}\\n【尾帧衔接】...\\n【声音设计】..."}]}`,
+        `{"title":"片名","style":"≤40字摄影美学（贴合${styleMeta.badge}，写明色温/光比/焦段/实景主光源与空气质感）","hero":"主角具体年龄段、性别、发型、服装面料颜色与随身道具","rival":"第二角色具体年龄段、性别、发型、服装面料颜色与随身道具","narration":"2~4句贴合本剧情与时代语境的电影旁白或对白，每行「旁白（语气）：...」或「角色名（语气）：...」","shots":[{"title":"镜1·简名","beatRole":"开场钩子/铺陈推进/冲突升级/反转高潮/余韵留白","shotScale":"大远景/全景/中景/中近景/近景/特写/微距细节","cameraAngle":"侧45°/过肩/低机位仰拍/高机位俯拍/侧面逆光/平视","cameraMove":"稳态缓推/低机位跟拍/缓慢横移/弧形环绕/手持呼吸感/缓慢后拉","stateTransition":"进镜姿态与持物 → 出镜姿态与持物","prompt":"【站位声明】...\\n【场景与光影】...\\n【时间轴分镜】\\n${beatSpec}\\n【尾帧衔接】...\\n【声音设计】..."}]}`,
         "硬性院线级分镜细致度要求（每段缺一不可）：",
         beatRule,
-        "2. 【站位声明】：必须锁死每位角色的画面左右位置（左/中/右）、前景/中景纵深、朝向角度、以及「手里正在拿着什么道具或做什么手头事务」，严禁空手站桩、严禁越轴。",
-        "3. 【场景与光影】：必须写明三层空间构图（前景虚化元素 + 中景主体动作区 + 后景环境纵深与群演/建筑细节）以及具体实景光源（如晨光斜射/街市灯笼暖光/檐下阴影冷暖对比），严禁泛泛写「电影光影」。",
-        "4. 【时间轴分镜】每一拍都必须包含 4 个具体维度：",
-        "   - 机位参数：明确景别（远景/中景/过肩/中近景/特写）+ 焦段（35mm/50mm/85mm）+ 角度（侧45°/微俯/微仰/低机位）+ 具体运镜（缓推/跟拍/横移/摇移）；",
-        "   - 动作动力：写清起势→过程→结果的具体肢体动作（抬手挑拣、提篮换手、侧身牵引、指点远处、转身迈步等），严禁笼统写「聊天」「逛街」「互动」；",
-        "   - 具象神态：用可见微表情外化情绪（眼尾微弯、眉梢轻挑、踮脚张望、嘴角抿笑、视线扫过摊位等），严禁使用「开心」「紧张」「温馨」等抽象情绪词；",
-        "   - 物理细节：写出织物衣袂摆动、道具碰撞、光影掠过脸侧、空气微尘或炊烟等真实物理反馈。",
-        "5. 对白自然贴合身份：关键节拍可写入 1 句极短带语气的双引号口语对白（如 `女儿（雀跃轻声）：\"爹，前头戏台开锣啦！\"`），严格符合时代与人物关系。",
-        "6. 【尾帧衔接】：明确末 0.5 秒稳帧定格时的画面构图、人物朝向与视线引导，无缝衔接下一段的开场空间与光线。",
-        "7. 【声音设计】：分三层写清「远景环境底噪 + 近景道具/脚步动效 + 现场人声质感」。",
-        "8. 严禁血腥、无源光、万能雾、塑料肌、现代穿帮物与任何字幕水印。",
+        "2. 3 秒开场强钩子与四幕结构：第 1 镜严禁空镜慢摇或平铺介绍，必须直接切入「动作/冲突/异常正在发生」的进行时瞬间；中段递进升级，高潮段给出视觉或情感反转重锤，尾镜留白余韵。",
+        "3. 【站位声明】：必须锁死每位角色的画面左右位置（左/中/右）、前景/中景纵深、朝向角度、以及「手里正在拿着什么道具或做什么手头事务」，严禁空手站桩、严禁越轴；相邻两镜通过 stateTransition 保持进/出镜物理姿态与道具连续。",
+        "4. 【场景与光影】：必须写明三层空间构图（前景虚化元素 + 中景主体动作区 + 后景环境纵深与群演/建筑细节）以及具体实景光源（如晨光斜射/街市灯笼暖光/檐下阴影冷暖对比），严禁泛泛写「电影光影」。",
+        "5. 【时间轴分镜】每一拍必须齐备「短剧/电影三要素（叙事推进 + 可见身体动作 + 具体微表情）」与 4 项硬参数：",
+        "   - 机位参数：明确景别（远景/中景/过肩/中近景/特写/微距）+ 焦段（24mm/35mm/50mm/85mm）+ 角度（侧45°/过肩/微俯/微仰/低机位）+ 具体运镜（缓推/跟拍/横移/环绕/手持）；",
+        "   - 动作动力：写清起势→过程→结果的具体肢体动作（指节发白攥紧字条、抬手挑拣、猛按桌沿前倾、侧身牵引、转身迈步等），严禁笼统写「聊天」「逛街」「互动」；",
+        "   - 具象神态：用可见微表情外化情绪（瞳孔骤缩、下颌绷紧、眼尾微弯、眉梢轻挑、嘴角抿笑、喉结滚动等），严禁使用「开心」「紧张」「温馨」「悲伤」等抽象情绪词；",
+        "   - 物理细节：写出织物衣袂摆动、道具碰撞、光影掠过脸侧、空气微尘或雨滴水雾等真实物理反馈。",
+        "6. 对白自然贴合身份：关键节拍可写入 1 句极短带语气的双引号口语对白（如 `女儿（雀跃轻声）：\"爹，前头戏台开锣啦！\"`），严格符合时代与人物关系。",
+        "7. 【尾帧衔接】：明确末 0.5 秒稳帧定格时的画面构图、人物朝向与视线引导，无缝衔接下一段的开场空间与光线。",
+        "8. 【声音设计】：分三层写清「远景环境底噪 + 近景道具/脚步动效 + 现场人声质感」。",
+        styleBaseRule,
+        "10. 严禁血腥、无源光、万能雾、塑料肌、现代穿帮物与任何字幕水印。",
     ].join("\n");
 }
 
@@ -225,6 +244,11 @@ export function parseDirectorPlan(raw: string, segments: number): DirectorPlan |
             .map((item, index) => ({
                 title: String(item?.title || `镜${index + 1}`).trim().slice(0, 18),
                 prompt: String(item?.prompt || "").trim(),
+                beatRole: item?.beatRole ? String(item.beatRole).trim().slice(0, 12) : undefined,
+                shotScale: item?.shotScale ? String(item.shotScale).trim().slice(0, 10) : undefined,
+                cameraAngle: item?.cameraAngle ? String(item.cameraAngle).trim().slice(0, 10) : undefined,
+                cameraMove: item?.cameraMove ? String(item.cameraMove).trim().slice(0, 12) : undefined,
+                stateTransition: item?.stateTransition ? String(item.stateTransition).trim().slice(0, 60) : undefined,
             }))
             .filter((item) => item.prompt.length >= 20)
             .slice(0, segments);
@@ -1090,6 +1114,71 @@ export function pickRandomFilmPreset(excludePremise?: string): RandomFilmPreset 
         : RANDOM_FILM_POOL;
     const list = candidates.length ? candidates : RANDOM_FILM_POOL;
     return list[Math.floor(Math.random() * list.length)];
+}
+
+/** 为缺少导演标签的分镜补齐高反差景别/机位/运镜与戏剧职能（确保相邻两镜不重复机位）。 */
+export function enrichDirectorShots(shots: DirectorShot[]): DirectorShot[] {
+    const total = shots.length;
+    const scales = ["全景", "中近景", "微距细节", "低机位中景", "特写", "大远景"];
+    const angles = ["侧45°", "过肩", "低机位仰拍", "侧面逆光", "高机位俯拍", "侧45°"];
+    const moves = ["低机位跟拍", "稳态缓推", "缓慢横移", "手持呼吸感", "弧形环绕", "缓慢后拉"];
+    return shots.map((shot, idx) => {
+        const defaultRole =
+            idx === 0
+                ? "开场钩子"
+                : idx === total - 1 && total >= 3
+                  ? "余韵留白"
+                  : idx === Math.max(1, total - 2) && total >= 3
+                    ? "反转高潮"
+                    : idx % 2 === 1
+                      ? "冲突升级"
+                      : "铺陈推进";
+        return {
+            ...shot,
+            beatRole: shot.beatRole || defaultRole,
+            shotScale: shot.shotScale || scales[idx % scales.length],
+            cameraAngle: shot.cameraAngle || angles[idx % angles.length],
+            cameraMove: shot.cameraMove || moves[idx % moves.length],
+        };
+    });
+}
+
+/** 根据单张导演分镜卡生成单帧电影首帧分镜图提示词（供分镜看板预览与图生视频复用）。 */
+export function buildStoryKeyframePrompt(options: {
+    shot: DirectorShot;
+    index: number;
+    total: number;
+    premise: string;
+    genreChoice: FilmGenreChoice;
+    visualStyle: FilmVisualStyle;
+    ratio: string;
+    characterNames: string[];
+}): string {
+    const { shot, index, total, premise, genreChoice, visualStyle, ratio, characterNames } = options;
+    const genre = detectFilmGenre(premise || shot.title, genreChoice);
+    const styleLine = cinemaStyleLine(genre, ratio, visualStyle);
+    const cameraLine = [shot.shotScale, shot.cameraAngle, shot.cameraMove].filter(Boolean).join(" · ") || "侧45°中近景";
+    const antiPlastic =
+        visualStyle === "anime3d" || visualStyle === "pixar3d"
+            ? "人物脸部保持侧45°自然角度，严禁平视正面大特写，避免塑料质感。"
+            : "";
+    const charLock = characterNames.length
+        ? `画面中人物严格保持参考图里「${characterNames.join("、")}」的相貌、发型与服装统一。`
+        : "";
+    const core = shot.prompt
+        .replace(/【声音设计】[^\n]*/g, "")
+        .replace(/【尾帧衔接】[^\n]*/g, "")
+        .replace(/\n+/g, " ")
+        .trim()
+        .slice(0, 280);
+    return [
+        `${ratio} 单帧电影分镜剧照（第${index + 1}/${total}镜 · ${shot.beatRole || "剧情推进"}），严禁拼贴、分格、九宫格、任何文字字幕与水印。`,
+        `【画风与镜头】${styleLine}；机位规格：${cameraLine}。${antiPlastic}`,
+        charLock,
+        `【开场定格画面】${core || premise}`,
+    ]
+        .filter(Boolean)
+        .join("\n");
 }
 
 /** 根据已就绪的 Muse 账号数量决定安全并发度（最多 8 路，单账号或非 Muse 模型保底 1~2 路）。 */
