@@ -188,6 +188,43 @@ export function stitchBridge(): Plugin {
                     })();
                     return;
                 }
+                // 从视频/任意音频文件抽取标准 48kHz 立体声 MP3，确保画布音频节点有声且可正常下载
+                if (url.pathname === "/local-extract-audio") {
+                    if (req.method !== "POST") {
+                        res.statusCode = 405;
+                        res.end();
+                        return;
+                    }
+                    void (async () => {
+                        const dir = await mkdtemp(path.join(os.tmpdir(), "canvas-extract-audio-"));
+                        try {
+                            const body = await readBody(req);
+                            const parts = parseMultipart(body, String(req.headers["content-type"] || ""));
+                            const mediaPart = parts.find((part) => part.filename && part.data.length > 0) || parts.find((part) => part.data.length > 0);
+                            if (!mediaPart) throw new Error("没有收到音视频文件");
+                            const source = path.join(dir, `in${path.extname(mediaPart.filename || "") || ".mp4"}`);
+                            const outMp3 = path.join(dir, "audio.mp3");
+                            await writeFile(source, mediaPart.data);
+                            await runFfmpeg(
+                                FFMPEG,
+                                ["-y", "-loglevel", "error", "-i", source, "-vn", "-ar", "48000", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k", outMp3],
+                                { maxBuffer: 1024 * 1024 * 32 },
+                            );
+                            const mp3Buf = await readFile(outMp3);
+                            res.statusCode = 200;
+                            res.setHeader("Content-Type", "audio/mpeg");
+                            res.setHeader("Cache-Control", "no-store");
+                            res.end(mp3Buf);
+                        } catch (error) {
+                            res.statusCode = 500;
+                            res.setHeader("Content-Type", "application/json; charset=utf-8");
+                            res.end(JSON.stringify({ error: error instanceof Error ? error.message : "提取音频失败" }));
+                        } finally {
+                            void rm(dir, { recursive: true, force: true });
+                        }
+                    })();
+                    return;
+                }
                 // 听歌成片：全维度分析音频（BPM、拍点、能量曲线、副歌高潮起点、可选离线歌词时间轴、卡点分段）
                 if (url.pathname === "/local-music-analyze") {
                     if (req.method !== "POST") {
@@ -409,15 +446,15 @@ export function stitchBridge(): Plugin {
                                 const mixedWav = path.join(dir, "mixed.wav");
                                 await writeFile(mixedWav, encodeWav(mixedAudio));
 
-                                await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", output, "-i", mixedWav, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", mixed], { maxBuffer: 1024 * 1024 * 16 });
+                                await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", output, "-i", mixedWav, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-shortest", "-movflags", "+faststart", mixed], { maxBuffer: 1024 * 1024 * 16 });
                             } else {
                                 const outAt = Math.max(0, total - fade);
                                 const filter = originalVolume <= 0.001
-                                    ? `[1:a]volume=${musicVolume},afade=t=in:st=0:d=${fade},afade=t=out:st=${outAt.toFixed(2)}:d=${fade}[aout]`
-                                    : `[0:a]volume=${originalVolume}[a0];[1:a]volume=${musicVolume},afade=t=in:st=0:d=${fade},afade=t=out:st=${outAt.toFixed(2)}:d=${fade}[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[aout]`;
+                                    ? `[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=${musicVolume},afade=t=in:st=0:d=${fade},afade=t=out:st=${outAt.toFixed(2)}:d=${fade}[aout]`
+                                    : `[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=${originalVolume}[a0];[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=${musicVolume},afade=t=in:st=0:d=${fade},afade=t=out:st=${outAt.toFixed(2)}:d=${fade}[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[aout]`;
                                 await runFfmpeg(
                                     FFMPEG,
-                                    ["-y", "-loglevel", "error", "-i", output, ...(loop ? ["-stream_loop", "-1"] : []), ...musicSeekArgs, "-i", musicFile, "-t", total.toFixed(3), "-filter_complex", filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", mixed],
+                                    ["-y", "-loglevel", "error", "-i", output, ...(loop ? ["-stream_loop", "-1"] : []), ...musicSeekArgs, "-i", musicFile, "-t", total.toFixed(3), "-filter_complex", filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", mixed],
                                     { maxBuffer: 1024 * 1024 * 16 },
                                 );
                             }
@@ -444,7 +481,7 @@ export function stitchBridge(): Plugin {
                                 const args = ["-y", "-loglevel", "error", "-i", output];
                                 if (vfParts.length) args.push("-vf", vfParts.join(","), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p");
                                 else args.push("-c:v", "copy");
-                                if (afParts.length) args.push("-af", afParts.join(","), "-c:a", "aac", "-b:a", "192k");
+                                if (afParts.length) args.push("-af", afParts.join(","), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2");
                                 else args.push("-c:a", "copy");
                                 args.push("-movflags", "+faststart", packaged);
                                 await runFfmpeg(FFMPEG, args, { maxBuffer: 1024 * 1024 * 16 });

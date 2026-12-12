@@ -1914,7 +1914,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const musicBlob = music.file || (await readStoredBlob(music.storageKey, music.url));
                     if (musicBlob) {
                         const ext = musicBlob.type.includes("wav") ? ".wav" : ".mp3";
-                        form.append("music", new File([musicBlob], music.name.replace(/\.[^.]+$/, "") + ext, { type: musicBlob.type || "audio/mpeg" }));
+                        form.append("music", new File([musicBlob], `music${ext}`, { type: musicBlob.type || "audio/mpeg" }));
                         form.append("loopMusic", music.loop ? "1" : "0");
                         form.append("musicVolume", String(music.musicVolume));
                         form.append("originalVolume", String(music.originalVolume));
@@ -3015,16 +3015,29 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const newNodesToPlace: CanvasNodeData[] = [];
             const nodesToGenerate: CanvasNodeData[] = [];
 
-            // 听歌成片模式：如果上传的是本地音乐/视频且画布上还没有对应音频节点，自动在最左侧落一个「主歌曲音频节点」
+            // 听歌成片模式：如果上传的是本地音乐/视频且画布上还没有对应音频节点，自动在最左侧落一个标准 MP3「主歌曲音频节点」
             let resolvedMvAudioNodeId = isMusicRun ? mvTrackNodeId : "";
-            if (isMusicRun && !resolvedMvAudioNodeId && mvTrackFile) {
+            let effectiveMvTrackFile = mvTrackFile;
+            if (isMusicRun && !resolvedMvAudioNodeId && effectiveMvTrackFile) {
                 try {
-                    const uploadedAudio = await uploadMediaFile(mvTrackFile, "audio");
+                    const isVideoContainer = effectiveMvTrackFile.type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(effectiveMvTrackFile.name);
+                    if (isVideoContainer) {
+                        const extractForm = new FormData();
+                        extractForm.append("media", effectiveMvTrackFile);
+                        const exRes = await fetch("/local-extract-audio", { method: "POST", body: extractForm });
+                        if (exRes.ok) {
+                            const mp3Blob = await exRes.blob();
+                            const baseName = (mvTrackName || effectiveMvTrackFile.name).replace(/\.[^.]+$/, "");
+                            effectiveMvTrackFile = new File([mp3Blob], `${baseName}.mp3`, { type: "audio/mpeg" });
+                            setMvTrackFile(effectiveMvTrackFile);
+                        }
+                    }
+                    const uploadedAudio = await uploadMediaFile(effectiveMvTrackFile, "audio");
                     const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
                     const audioNode: CanvasNodeData = {
                         id: nanoid(),
                         type: CanvasNodeType.Audio,
-                        title: `🎵 ${mvTrackName || mvTrackFile.name.replace(/\.[^.]+$/, "")}`,
+                        title: `🎵 ${mvTrackName || effectiveMvTrackFile.name.replace(/\.[^.]+$/, "")}`,
                         position: { x: startX, y: startY },
                         width: audioSpec.width,
                         height: audioSpec.height,
@@ -3533,7 +3546,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ...(isMusicRun && enrichedMvAnalysis
                     ? {
                           musicCtx: {
-                              trackFile: mvTrackFile,
+                              trackFile: effectiveMvTrackFile,
                               trackNodeId: resolvedMvAudioNodeId,
                               trackName: mvTrackName,
                               analysis: enrichedMvAnalysis,
@@ -7823,13 +7836,33 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             burnLyrics={mvBurnLyrics}
                             generateKeyframes={mvGenerateKeyframes}
                             onSelectLocalFile={(file) => {
-                                setMvTrackFile(file);
+                                const cleanName = file.name.replace(/\.[^.]+$/, "");
                                 setMvTrackNodeId("");
-                                setMvTrackName(file.name.replace(/\.[^.]+$/, ""));
+                                setMvTrackName(cleanName);
                                 setMvStartOffsetSec(0);
                                 setMvCustomLyrics("");
                                 setAutoDirectorPlan(null);
-                                void analyzeMvTrack({ file, name: file.name }, 0);
+                                const isVideoContainer = file.type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
+                                if (isVideoContainer) {
+                                    setMvAnalyzing(true);
+                                    const fd = new FormData();
+                                    fd.append("media", file);
+                                    void fetch("/local-extract-audio", { method: "POST", body: fd })
+                                        .then(async (res) => {
+                                            if (!res.ok) throw new Error("抽取音轨失败");
+                                            const mp3Blob = await res.blob();
+                                            const mp3File = new File([mp3Blob], `${cleanName}.mp3`, { type: "audio/mpeg" });
+                                            setMvTrackFile(mp3File);
+                                            await analyzeMvTrack({ file: mp3File, name: mp3File.name }, 0);
+                                        })
+                                        .catch(async () => {
+                                            setMvTrackFile(file);
+                                            await analyzeMvTrack({ file, name: file.name }, 0);
+                                        });
+                                } else {
+                                    setMvTrackFile(file);
+                                    void analyzeMvTrack({ file, name: file.name }, 0);
+                                }
                             }}
                             onSelectAudioNode={(nodeId) => {
                                 setMvTrackNodeId(nodeId);
