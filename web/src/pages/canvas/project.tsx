@@ -2367,11 +2367,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
         let cancelled = false;
         void fetch("/muse2api/accounts", { cache: "no-store" })
             .then((res) => (res.ok ? res.json() : null))
-            .then((data: { stats?: { ready?: number }; accounts?: Array<{ enabled?: boolean; ready?: boolean }> } | null) => {
+            .then((data: { stats?: { usable?: number; ready?: number }; accounts?: Array<{ enabled?: boolean; ready?: boolean }> } | null) => {
                 if (cancelled || !data) return;
-                const ready = typeof data.stats?.ready === "number"
-                    ? data.stats.ready
-                    : (data.accounts || []).filter((a) => a.enabled && a.ready).length;
+                const ready = typeof data.stats?.usable === "number"
+                    ? data.stats.usable
+                    : typeof data.stats?.ready === "number"
+                      ? data.stats.ready
+                      : (data.accounts || []).filter((a) => a.enabled && a.ready).length;
                 setMuseReadyCount(ready);
             })
             .catch(() => undefined);
@@ -2953,10 +2955,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
             try {
                 const accRes = await fetch("/muse2api/accounts", { cache: "no-store" });
                 if (accRes.ok) {
-                    const accData = (await accRes.json()) as { stats?: { ready?: number }; accounts?: Array<{ enabled?: boolean; ready?: boolean }> };
-                    const detected = typeof accData.stats?.ready === "number"
-                        ? accData.stats.ready
-                        : (accData.accounts || []).filter((a) => a.enabled && a.ready).length;
+                    const accData = (await accRes.json()) as { stats?: { usable?: number; ready?: number }; accounts?: Array<{ enabled?: boolean; ready?: boolean }> };
+                    const detected = typeof accData.stats?.usable === "number"
+                        ? accData.stats.usable
+                        : typeof accData.stats?.ready === "number"
+                          ? accData.stats.ready
+                          : (accData.accounts || []).filter((a) => a.enabled && a.ready).length;
                     if (detected > 0) {
                         liveReadyMuseAccounts = detected;
                         setMuseReadyCount(detected);

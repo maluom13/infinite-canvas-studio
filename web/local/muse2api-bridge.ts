@@ -1024,11 +1024,15 @@ export function muse2apiBridge(): Plugin {
                     if (!response.ok) return reply(res, response.status, { error: payload?.detail || `Muse2API 返回 ${response.status}` });
                     const accounts = (payload.accounts || []).map(normalizeAccount);
                     const upstream = payload.stats || {};
+                    const usable = accounts.filter(
+                        (account) => account.ready && !(typeof account.quota?.weeklyUsedPct === "number" && account.quota.weeklyUsedPct >= 100),
+                    ).length;
                     return reply(res, 200, {
                         accounts,
                         stats: {
                             total: accounts.length,
                             ready: accounts.filter((account) => account.ready).length,
+                            usable,
                             expired: accounts.filter((account) => account.status === "expired").length,
                             error: accounts.filter((account) => account.status === "error").length,
                             disabled: accounts.filter((account) => account.status === "disabled").length,
@@ -1062,6 +1066,97 @@ export function muse2apiBridge(): Plugin {
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
                     return reply(res, 502, { error: /timeout|aborted/i.test(message) ? "读额度超时（Muse 面板没响应），稍后再试一次。" : `读额度失败：${message}` });
+                }
+            });
+
+            // 单账号一键体检：真实打开 muse.ai 验活 + 同步最新 Cookie + 顺手拉取最新额度
+            server.middlewares.use("/muse2api/account/test", async (req, res) => {
+                if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
+                if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
+                const params = new URL(req.url || "/", "http://localhost").searchParams;
+                const home = findMuse2apiHome();
+                const base = safeBase(params.get("base")) || resolveMuse2apiBase(home);
+                const id = (params.get("id") || "").trim();
+                if (!base) return reply(res, 400, { error: "只支持本机地址" });
+                if (!id) return reply(res, 400, { error: "缺少账号 id" });
+                const key = readMuse2apiKey(home);
+                if (!key) return reply(res, 400, { error: "读不到 Muse2API 的密钥（它的目录里没有 .env）。" });
+                try {
+                    const response = await callAdmin(base, key, `/admin/accounts/${encodeURIComponent(id)}/test`, { method: "POST" }, 120000);
+                    const payload = (await response.json().catch(() => ({}))) as {
+                        ok?: boolean;
+                        message?: string;
+                        detail?: string;
+                        synced?: boolean;
+                        quota?: Record<string, unknown> | null;
+                        quota_error?: string | null;
+                    };
+                    if (!response.ok) return reply(res, response.status, { error: payload?.detail || payload?.message || `检测失败（HTTP ${response.status}）` });
+                    return reply(res, 200, {
+                        ok: Boolean(payload.ok),
+                        message: payload.message || (payload.ok ? "会话有效，可正常生成" : "会话已失效，请重新登录"),
+                        synced: Boolean(payload.synced),
+                        quota: normalizeQuota(payload.quota),
+                        quotaError: payload.quota_error || "",
+                    });
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    return reply(res, 502, { error: /timeout|aborted/i.test(message) ? "账号检测超时（Muse 页面响应过慢），请稍后重试。" : `检测失败：${message}` });
+                }
+            });
+
+            // 启用 / 停用单个账号
+            server.middlewares.use("/muse2api/account/toggle", async (req, res) => {
+                if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
+                if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
+                const params = new URL(req.url || "/", "http://localhost").searchParams;
+                const home = findMuse2apiHome();
+                const base = safeBase(params.get("base")) || resolveMuse2apiBase(home);
+                const id = (params.get("id") || "").trim();
+                const enabled = params.get("enabled") !== "false";
+                if (!base) return reply(res, 400, { error: "只支持本机地址" });
+                if (!id) return reply(res, 400, { error: "缺少账号 id" });
+                const key = readMuse2apiKey(home);
+                if (!key) return reply(res, 400, { error: "读不到 Muse2API 的密钥（它的目录里没有 .env）。" });
+                try {
+                    const response = await callAdmin(
+                        base,
+                        key,
+                        `/admin/accounts/${encodeURIComponent(id)}`,
+                        {
+                            method: "PATCH",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ enabled }),
+                        },
+                        15000,
+                    );
+                    const payload = (await response.json().catch(() => ({}))) as { detail?: string };
+                    if (!response.ok) return reply(res, response.status, { error: payload?.detail || `操作失败（HTTP ${response.status}）` });
+                    return reply(res, 200, { ok: true, enabled });
+                } catch (error) {
+                    return reply(res, 502, { error: `操作失败：${error instanceof Error ? error.message : String(error)}` });
+                }
+            });
+
+            // 删除单个失效账号
+            server.middlewares.use("/muse2api/account/delete", async (req, res) => {
+                if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
+                if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
+                const params = new URL(req.url || "/", "http://localhost").searchParams;
+                const home = findMuse2apiHome();
+                const base = safeBase(params.get("base")) || resolveMuse2apiBase(home);
+                const id = (params.get("id") || "").trim();
+                if (!base) return reply(res, 400, { error: "只支持本机地址" });
+                if (!id) return reply(res, 400, { error: "缺少账号 id" });
+                const key = readMuse2apiKey(home);
+                if (!key) return reply(res, 400, { error: "读不到 Muse2API 的密钥（它的目录里没有 .env）。" });
+                try {
+                    const response = await callAdmin(base, key, `/admin/accounts/${encodeURIComponent(id)}`, { method: "DELETE" }, 15000);
+                    const payload = (await response.json().catch(() => ({}))) as { detail?: string };
+                    if (!response.ok) return reply(res, response.status, { error: payload?.detail || `删除失败（HTTP ${response.status}）` });
+                    return reply(res, 200, { ok: true, id });
+                } catch (error) {
+                    return reply(res, 502, { error: `删除失败：${error instanceof Error ? error.message : String(error)}` });
                 }
             });
 

@@ -1,0 +1,239 @@
+export type MuseQuotaInfo = {
+    plan?: string;
+    weeklyUsedPct?: number | null;
+    weeklyReset?: string;
+    extraLeft?: string;
+    extraUsedPct?: number | null;
+    extraExpires?: string;
+    checkedAt?: number | null;
+};
+
+export type MuseAccountInfo = {
+    id?: string;
+    label?: string;
+    status?: string;
+    ready?: boolean;
+    enabled?: boolean;
+    expiresAt?: number | null;
+    expiresEstimated?: boolean;
+    useCount?: number;
+    lastUsed?: number | null;
+    note?: string;
+    createdAt?: number | null;
+    lastKeepalive?: number | null;
+    syncedAt?: number | null;
+    cookieCount?: number | null;
+    essentialOk?: boolean | null;
+    proxyServer?: string;
+    quota?: MuseQuotaInfo | null;
+};
+
+export type NoteSeverity = "none" | "ok" | "info" | "error";
+
+const OK_NOTE_RE = /^(?:会话正常|会话有效|保活成功|登录成功|检测正常|测试通过|session\s+ok|ok\b)/i;
+const INFO_NOTE_RE = /^(?:已更新\s*cookie|代理已修改|已同步|待验证|测试未确认)/i;
+
+/**
+ * 区分 Muse2API 写入的 account.note 到底是「正常检测结果」还是「真正异常」。
+ * 以前只要 note 非空就套橙色「最近一次异常：」框，导致「会话正常 (VM: UNKNOWN)」也被当成报错。
+ */
+export function classifyAccountNote(note?: string | null, status?: string): NoteSeverity {
+    const text = (note || "").trim();
+    if (!text) return "none";
+    if (status === "error" || status === "expired") return "error";
+    if (OK_NOTE_RE.test(text) && !/(失败|异常|过期|失效|error|timeout|超时|denied|401|403)/i.test(text)) {
+        return "ok";
+    }
+    if (INFO_NOTE_RE.test(text)) return "info";
+    return "error";
+}
+
+const MONTH_MAP: Record<string, number> = {
+    jan: 1, january: 1,
+    feb: 2, february: 2,
+    mar: 3, march: 3,
+    apr: 4, april: 4,
+    may: 5,
+    jun: 6, june: 6,
+    jul: 7, july: 7,
+    aug: 8, august: 8,
+    sep: 9, sept: 9, september: 9,
+    oct: 10, october: 10,
+    nov: 11, november: 11,
+    dec: 12, december: 12,
+};
+
+/**
+ * 解析「12月12日」「Sep 30」「2026-12-12」这类重置日期，判断相比 checkedAt 之后是否已经跨过重置日。
+ */
+export function hasWeeklyResetPassed(quota?: MuseQuotaInfo | null, nowMs = Date.now()): boolean {
+    const resetRaw = (quota?.weeklyReset || "").trim();
+    const checkedAt = quota?.checkedAt;
+    if (!resetRaw || !checkedAt) return false;
+    const checkedMs = checkedAt * 1000;
+    if (!Number.isFinite(checkedMs) || checkedMs >= nowMs) return false;
+
+    let month = 0;
+    let day = 0;
+    let explicitYear = 0;
+
+    const zh = /(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日?/.exec(resetRaw);
+    if (zh) {
+        explicitYear = zh[1] ? Number(zh[1]) : 0;
+        month = Number(zh[2]);
+        day = Number(zh[3]);
+    } else {
+        const iso = /(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(resetRaw);
+        if (iso) {
+            explicitYear = Number(iso[1]);
+            month = Number(iso[2]);
+            day = Number(iso[3]);
+        } else {
+            const en = /([A-Za-z]{3,9})\s+(\d{1,2})(?:,?\s*(\d{4}))?/.exec(resetRaw);
+            if (en) {
+                month = MONTH_MAP[en[1].toLowerCase()] || 0;
+                day = Number(en[2]);
+                explicitYear = en[3] ? Number(en[3]) : 0;
+            }
+        }
+    }
+
+    if (!month || !day || month > 12 || day > 31) return false;
+    const checkedDate = new Date(checkedMs);
+    const year = explicitYear || checkedDate.getFullYear();
+    let candidate = new Date(year, month - 1, day, 0, 0, 0, 0).getTime();
+    // 跨年情况（如 12月28日 检查，重置日是 1月4日）
+    if (!explicitYear && candidate + 86_400_000 < checkedMs) {
+        candidate = new Date(year + 1, month - 1, day, 0, 0, 0, 0).getTime();
+    }
+    return checkedMs < candidate && nowMs >= candidate;
+}
+
+const STALE_QUOTA_MS = 12 * 3_600_000;
+
+export function getQuotaFreshness(quota?: MuseQuotaInfo | null, nowMs = Date.now()): {
+    missing: boolean;
+    stale: boolean;
+    resetPassed: boolean;
+} {
+    if (!quota || !quota.checkedAt) {
+        return { missing: true, stale: true, resetPassed: false };
+    }
+    const resetPassed = hasWeeklyResetPassed(quota, nowMs);
+    const ageMs = nowMs - quota.checkedAt * 1000;
+    return {
+        missing: false,
+        stale: resetPassed || ageMs > STALE_QUOTA_MS,
+        resetPassed,
+    };
+}
+
+export function isWeeklyQuotaExhausted(quota?: MuseQuotaInfo | null, nowMs = Date.now()): boolean {
+    if (!quota || typeof quota.weeklyUsedPct !== "number") return false;
+    if (quota.weeklyUsedPct < 100) return false;
+    // 已经跨过重置日说明缓存里的 100% 可能已刷新，仍标记待检测但不误判为铁定不可用
+    return !hasWeeklyResetPassed(quota, nowMs);
+}
+
+/** 真正可立即出片的账号：会话就绪、已启用、未过期，且未触达周限额 100%。 */
+export function isMuseAccountUsable(account: MuseAccountInfo, nowMs = Date.now()): boolean {
+    if (!account.ready) return false;
+    return !isWeeklyQuotaExhausted(account.quota, nowMs);
+}
+
+/** 「剩余 8.9 亿个词元」→ 词元数（用于汇总与排序）。 */
+export function parseMuseTokenCount(text?: string | null): number | null {
+    if (!text) return null;
+    const match = /([\d.]+)\s*(亿|万|千|billion|million|thousand|b|m|k)?/i.exec(text);
+    if (!match) return null;
+    const base = Number(match[1]);
+    if (!Number.isFinite(base)) return null;
+    const unit = (match[2] || "").toLowerCase();
+    const scale: Record<string, number> = {
+        亿: 1e8,
+        万: 1e4,
+        千: 1e3,
+        billion: 1e9,
+        b: 1e9,
+        million: 1e6,
+        m: 1e6,
+        thousand: 1e3,
+        k: 1e3,
+    };
+    return base * (scale[unit] ?? 1);
+}
+
+export function summarizeMuseAccounts(accounts: MuseAccountInfo[], nowMs = Date.now()) {
+    const readyList = accounts.filter((item) => item.ready);
+    let usable = 0;
+    let exhausted = 0;
+    let stale = 0;
+    let tokenTotal = 0;
+    let tokenKnown = 0;
+    let weeklySum = 0;
+    let weeklyKnown = 0;
+    let nearestExpiry: number | null = null;
+
+    for (const item of readyList) {
+        const weekly = item.quota?.weeklyUsedPct;
+        const isExhausted = isWeeklyQuotaExhausted(item.quota, nowMs);
+        const freshness = getQuotaFreshness(item.quota, nowMs);
+        if (freshness.stale) stale += 1;
+        if (isExhausted) {
+            exhausted += 1;
+        } else {
+            usable += 1;
+        }
+        if (typeof weekly === "number") {
+            weeklySum += weekly;
+            weeklyKnown += 1;
+        }
+        if (!isExhausted) {
+            const tokens = parseMuseTokenCount(item.quota?.extraLeft);
+            if (tokens != null) {
+                tokenTotal += tokens;
+                tokenKnown += 1;
+            }
+        }
+        if (item.expiresAt) {
+            const ms = item.expiresAt * 1000;
+            if (ms > nowMs && (nearestExpiry == null || ms < nearestExpiry)) nearestExpiry = ms;
+        }
+    }
+
+    return {
+        total: accounts.length,
+        ready: readyList.length,
+        usable,
+        exhausted,
+        stale,
+        tokenTotal: tokenKnown ? tokenTotal : null,
+        weeklyAvg: weeklyKnown ? weeklySum / weeklyKnown : null,
+        nearestExpiry,
+    };
+}
+
+/**
+ * 账号排序：真正可出片 > 周限额已满 > 异常/过期/停用，同档内按所选维度降序。
+ */
+export function sortMuseAccounts<T extends MuseAccountInfo>(
+    accounts: T[],
+    orderBy: "quota" | "expiry" | "recent",
+    nowMs = Date.now(),
+): T[] {
+    const rank = (item: T) => {
+        if (!item.ready) return 2;
+        if (isWeeklyQuotaExhausted(item.quota, nowMs)) return 1;
+        return 0;
+    };
+    const metric = (item: T) => {
+        if (orderBy === "expiry") return item.expiresAt || 0;
+        if (orderBy === "recent") return item.lastUsed || 0;
+        return parseMuseTokenCount(item.quota?.extraLeft) ?? -1;
+    };
+    return [...accounts].sort((a, b) => {
+        const diff = rank(a) - rank(b);
+        if (diff !== 0) return diff;
+        return metric(b) - metric(a);
+    });
+}

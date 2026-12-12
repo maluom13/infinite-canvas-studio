@@ -1,7 +1,14 @@
-import { Alert, Button, Input, Select, Tag } from "antd";
-import { Gauge, LogIn, RefreshCw } from "lucide-react";
+import { Alert, Button, Input, Popconfirm, Select, Tag } from "antd";
+import { Gauge, LogIn, PauseCircle, PlayCircle, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import {
+    classifyAccountNote,
+    getQuotaFreshness,
+    isWeeklyQuotaExhausted,
+    sortMuseAccounts,
+    summarizeMuseAccounts,
+} from "@/lib/muse-account-health";
 import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 
 /**
@@ -97,6 +104,7 @@ export function ConfigMuse2api() {
     const [orderBy, setOrderBy] = useState<"quota" | "expiry" | "recent">("quota");
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState("");
+    const [checkProgress, setCheckProgress] = useState("");
     const [label, setLabel] = useState("");
     // 登录窗口开着的时候别去抢浏览器读额度，两件事会打架
     const [polling, setPolling] = useState(false);
@@ -220,15 +228,18 @@ export function ConfigMuse2api() {
     };
 
     const readAllQuota = async () => {
-        const targets = accounts.filter((account) => account.id && account.ready);
+        const targets = accounts.filter((account) => account.id && account.enabled !== false);
         if (!targets.length) {
-            setMessage("没有可用账号，先登录。");
+            setMessage("没有可查询的账号，请先登录。");
             return;
         }
         setBusy("quota:all");
         setMessage("");
         let done = 0;
-        for (const account of targets) {
+        for (let i = 0; i < targets.length; i += 1) {
+            const account = targets[i];
+            const name = account.label || account.id?.slice(0, 8) || `账号${i + 1}`;
+            setCheckProgress(`正在查额度 ${i + 1}/${targets.length}（${name}）…`);
             try {
                 const params = new URLSearchParams({ base, id: account.id! });
                 const response = await fetch(`/muse2api/quota?${params.toString()}`, { method: "POST" });
@@ -241,8 +252,108 @@ export function ConfigMuse2api() {
                 // 单个失败不影响后面的账号
             }
         }
-        setMessage(done ? `已刷新 ${done} 个账号的额度。` : "没读到额度，请稍后再试。");
+        setCheckProgress("");
+        setMessage(done ? `已刷新 ${done}/${targets.length} 个账号的实时额度。` : "没读到额度，请稍后再试。");
         setBusy("");
+    };
+
+    const testAccount = async (account: Account) => {
+        if (!account.id) return;
+        const name = account.label || account.id.slice(0, 8);
+        setBusy(`test:${account.id}`);
+        setCheckProgress(`正在检测 ${name}（验证会话并拉取最新额度）…`);
+        setMessage("");
+        try {
+            const params = new URLSearchParams({ base, id: account.id });
+            const response = await fetch(`/muse2api/account/test?${params.toString()}`, { method: "POST" });
+            const data = (await response.json()) as { ok?: boolean; message?: string; error?: string; quota?: Quota | null; quotaError?: string };
+            await loadAccounts(true);
+            if (!response.ok || data.error) {
+                setMessage(`${name} 检测失败：${data.error || data.message || "请稍后重试"}`);
+            } else if (!data.ok) {
+                setMessage(`${name} 会话异常：${data.message || "请重新登录"}`);
+            } else {
+                setMessage(`${name} 检测正常${data.quota ? "，实时额度已更新" : data.quotaError ? `（${data.quotaError}）` : ""}。`);
+            }
+        } catch (error) {
+            setMessage(`${name} 检测失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setCheckProgress("");
+            setBusy("");
+        }
+    };
+
+    const testAllAccounts = async () => {
+        const targets = accounts.filter((account) => account.id && account.enabled !== false);
+        if (!targets.length) {
+            setMessage("没有可检测的启用账号，请先登录。");
+            return;
+        }
+        setBusy("test:all");
+        setMessage("");
+        let okCount = 0;
+        let failCount = 0;
+        for (let i = 0; i < targets.length; i += 1) {
+            const account = targets[i];
+            const name = account.label || account.id?.slice(0, 8) || `账号${i + 1}`;
+            setCheckProgress(`正在检测 ${i + 1}/${targets.length}（${name}）…`);
+            try {
+                const params = new URLSearchParams({ base, id: account.id! });
+                const response = await fetch(`/muse2api/account/test?${params.toString()}`, { method: "POST" });
+                const data = (await response.json()) as { ok?: boolean };
+                if (response.ok && data.ok) okCount += 1;
+                else failCount += 1;
+            } catch {
+                failCount += 1;
+            }
+            await loadAccounts(true);
+        }
+        setCheckProgress("");
+        setMessage(`全部检测完成：${okCount} 个会话正常${failCount ? `，${failCount} 个异常（建议重新登录）` : ""}，额度已同步。`);
+        setBusy("");
+    };
+
+    const toggleAccount = async (account: Account) => {
+        if (!account.id) return;
+        const nextEnabled = account.enabled === false;
+        setBusy(`toggle:${account.id}`);
+        setMessage("");
+        try {
+            const params = new URLSearchParams({ base, id: account.id, enabled: String(nextEnabled) });
+            const response = await fetch(`/muse2api/account/toggle?${params.toString()}`, { method: "POST" });
+            const data = (await response.json()) as { ok?: boolean; error?: string };
+            if (!response.ok || !data.ok) {
+                setMessage(data.error || "切换状态失败");
+            } else {
+                await loadAccounts(true);
+                setMessage(`已${nextEnabled ? "启用" : "停用"}账号 ${account.label || account.id.slice(0, 8)}。`);
+            }
+        } catch (error) {
+            setMessage(`切换状态失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setBusy("");
+        }
+    };
+
+    const deleteAccount = async (account: Account) => {
+        if (!account.id) return;
+        setBusy(`delete:${account.id}`);
+        setMessage("");
+        try {
+            const params = new URLSearchParams({ base, id: account.id });
+            const response = await fetch(`/muse2api/account/delete?${params.toString()}`, { method: "POST" });
+            const data = (await response.json()) as { ok?: boolean; error?: string };
+            if (!response.ok || !data.ok) {
+                setMessage(data.error || "删除账号失败");
+            } else {
+                await loadAccounts(true);
+                setMessage(`已删除账号 ${account.label || account.id.slice(0, 8)}。`);
+            }
+        } catch (error) {
+            setMessage(`删除账号失败：${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            setBusy("");
+        }
     };
 
     // 进面板时如果所有账号都没读过额度，自动补一次，省得用户不知道要点按钮
@@ -329,60 +440,10 @@ export function ConfigMuse2api() {
         }
     };
 
-    // 总览：把每个账号的关键数字汇总成一行，省得逐个卡片心算。
-    // extraLeft 是「剩余 8.9 亿个词元」这种中文串，只能按单位粗略折算成词元数。
-    // 周限额已用满的账号不算进「剩余可用额度」——它有额外额度也轮不到它先上，
-    // 算进去会让总数虚高，用户以为还有一大坨。
-    const overview = useMemo(() => {
-        const readyList = accounts.filter((item) => item.ready);
-        let tokenTotal = 0;
-        let tokenKnown = 0;
-        let weeklySum = 0;
-        let weeklyKnown = 0;
-        let exhausted = 0;
-        let nearestExpiry: number | null = null;
-        for (const item of readyList) {
-            const weekly = item.quota?.weeklyUsedPct;
-            if (typeof weekly === "number") {
-                weeklySum += weekly;
-                weeklyKnown += 1;
-                if (weekly >= 100) exhausted += 1;
-            }
-            // 周限额满的账号不计入剩余额度合计
-            if (!(typeof weekly === "number" && weekly >= 100)) {
-                const tokens = parseTokenCount(item.quota?.extraLeft);
-                if (tokens != null) {
-                    tokenTotal += tokens;
-                    tokenKnown += 1;
-                }
-            }
-            if (item.expiresAt) {
-                const ms = item.expiresAt * 1000;
-                if (ms > Date.now() && (nearestExpiry == null || ms < nearestExpiry)) nearestExpiry = ms;
-            }
-        }
-        return {
-            ready: readyList.length,
-            tokenTotal: tokenKnown ? tokenTotal : null,
-            weeklyAvg: weeklyKnown ? weeklySum / weeklyKnown : null,
-            exhausted,
-            nearestExpiry,
-        };
-    }, [accounts]);
+    const overview = useMemo(() => summarizeMuseAccounts(accounts), [accounts]);
 
-    // 排序：可用账号优先，其次按选定的维度。没读过额度的排最后，不占前排视线。
-    const sortedAccounts = useMemo(() => {
-        const value = (item: Account) => {
-            if (orderBy === "expiry") return item.expiresAt || 0;
-            if (orderBy === "recent") return item.lastUsed || 0;
-            const tokens = parseTokenCount(item.quota?.extraLeft);
-            return tokens ?? -1;
-        };
-        return [...accounts].sort((a, b) => {
-            if (a.ready !== b.ready) return a.ready ? -1 : 1;
-            return value(b) - value(a);
-        });
-    }, [accounts, orderBy]);
+    // 排序：真正可出片 > 周限额已满 > 异常/过期/停用，同档内按选定维度降序。
+    const sortedAccounts = useMemo(() => sortMuseAccounts(accounts, orderBy), [accounts, orderBy]);
 
     if (!probeDone) {
         return (
@@ -483,10 +544,14 @@ export function ConfigMuse2api() {
         <div className="space-y-3 rounded-lg border border-cyan-300/60 bg-cyan-50/50 p-4 dark:border-cyan-800 dark:bg-cyan-950/20">
             <div className="flex flex-wrap items-center gap-2">
                 <span className="text-base font-semibold">Muse 账号</span>
-                <Tag color={stats?.ready ? "success" : accounts.length ? "warning" : "default"}>
+                <Tag color={overview.usable > 0 ? "success" : accounts.length ? "warning" : "default"}>
                     {accounts.length ? `${accounts.length} 个账号` : "还没有账号"}
                 </Tag>
-                {stats?.ready != null && accounts.length ? <Tag>{stats.ready} 个可用</Tag> : null}
+                {accounts.length ? (
+                    <Tag color={overview.usable > 0 ? "success" : "warning"}>{overview.usable} 个可出片</Tag>
+                ) : null}
+                {overview.exhausted ? <Tag color="warning">{overview.exhausted} 个周限额已满</Tag> : null}
+                {overview.stale ? <Tag color="processing">{overview.stale} 个额度待更新</Tag> : null}
                 {stats?.expiring ? <Tag color="warning">{stats.expiring} 个 7 天内到期</Tag> : null}
                 {stats?.error ? <Tag color="error">{stats.error} 个会话异常</Tag> : null}
                 {stats?.expired ? <Tag color="error">{stats.expired} 个已过期</Tag> : null}
@@ -530,15 +595,31 @@ export function ConfigMuse2api() {
                 <Button type="primary" icon={<LogIn className="size-4" />} loading={busy === "login"} onClick={() => void startLogin()}>
                     登录 Muse 账号
                 </Button>
-                <Button icon={<RefreshCw className="size-3.5" />} onClick={() => void loadAccounts()}>
-                    刷新
-                </Button>
                 {accounts.length ? (
-                    <Button loading={busy === "quota:all"} disabled={polling} onClick={() => void readAllQuota()}>
+                    <Button
+                        icon={<ShieldCheck className="size-3.5" />}
+                        loading={busy === "test:all"}
+                        disabled={Boolean(busy && busy !== "test:all") || polling}
+                        onClick={() => void testAllAccounts()}
+                    >
+                        一键检测全部
+                    </Button>
+                ) : null}
+                {accounts.length ? (
+                    <Button
+                        icon={<Gauge className="size-3.5" />}
+                        loading={busy === "quota:all"}
+                        disabled={Boolean(busy && busy !== "quota:all") || polling}
+                        onClick={() => void readAllQuota()}
+                    >
                         全部查额度
                     </Button>
                 ) : null}
+                <Button icon={<RefreshCw className="size-3.5" />} disabled={Boolean(busy)} onClick={() => void loadAccounts()}>
+                    刷新
+                </Button>
             </div>
+            {checkProgress ? <Alert showIcon type="info" title={checkProgress} /> : null}
 
             <p className="text-xs opacity-55">点了会弹出一个独立浏览器窗口，在里面登录 muse.ai；登录完账号自动出现在下面，窗口可以关掉。</p>
 
@@ -619,17 +700,24 @@ export function ConfigMuse2api() {
                                 { value: "recent", label: "最近使用" },
                             ]}
                         />
-                        <span className="opacity-60">可用账号始终排前面</span>
+                        <span className="opacity-60">可出片账号始终排最前</span>
                     </div>
-                    {sortedAccounts.map((account) => (
+                    {sortedAccounts.map((account) => {
+                        const weeklyExhausted = isWeeklyQuotaExhausted(account.quota);
+                        const freshness = getQuotaFreshness(account.quota);
+                        const noteKind = classifyAccountNote(account.note, account.status);
+                        const rowBusy = busy === `test:${account.id}` || busy === `quota:${account.id}` || busy === `toggle:${account.id}` || busy === `delete:${account.id}`;
+                        return (
                         <div key={account.id} className="space-y-2 rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
-                                <StatusTag status={account.status} />
-                                {account.enabled === false ? <Tag>已停用</Tag> : null}
-                                {account.quota?.weeklyUsedPct != null && account.quota.weeklyUsedPct >= 100 ? (
+                                {account.ready && weeklyExhausted ? (
                                     <Tag color="warning">周限额已满</Tag>
-                                ) : null}
+                                ) : (
+                                    <StatusTag status={account.status} />
+                                )}
+                                {account.enabled === false ? <Tag>已停用</Tag> : null}
+                                {freshness.resetPassed ? <Tag color="processing">已过重置日</Tag> : null}
                                 {account.quota?.plan ? <Tag>{account.quota.plan}</Tag> : null}
                                 {account.useCount ? <span className="text-xs opacity-55">已用 {account.useCount} 次</span> : null}
                                 <span className="ml-auto text-xs opacity-45">ID {account.id?.slice(0, 8)}</span>
@@ -670,26 +758,79 @@ export function ConfigMuse2api() {
                                 <span>账号状态 {account.enabled === false ? "已停用" : "启用中"}</span>
                             </div>
 
-                            {account.note ? (
+                            {noteKind === "error" ? (
                                 <div className="rounded-md border border-amber-300/50 bg-amber-50/40 px-2 py-1 text-xs text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/20 dark:text-amber-300">
                                     最近一次异常：{account.note}
+                                </div>
+                            ) : noteKind === "ok" ? (
+                                <div className="rounded-md border border-emerald-400/30 bg-emerald-50/40 px-2 py-1 text-xs text-emerald-700 dark:border-emerald-800/50 dark:bg-emerald-950/20 dark:text-emerald-300">
+                                    检测正常：{account.note}
+                                </div>
+                            ) : noteKind === "info" ? (
+                                <div className="rounded-md border border-stone-300/40 bg-stone-50/40 px-2 py-1 text-xs opacity-75 dark:border-white/10 dark:bg-white/5">
+                                    状态：{account.note}
                                 </div>
                             ) : null}
 
                             <div className="flex flex-wrap items-center gap-2">
                                 <Button
                                     size="small"
+                                    icon={<ShieldCheck className="size-3.5" />}
+                                    loading={busy === `test:${account.id}`}
+                                    disabled={Boolean(busy && !rowBusy) || polling}
+                                    onClick={() => void testAccount(account)}
+                                >
+                                    检测账号
+                                </Button>
+                                <Button
+                                    size="small"
                                     icon={<Gauge className="size-3.5" />}
                                     loading={busy === `quota:${account.id}`}
-                                    disabled={busy === "quota:all" || polling}
+                                    disabled={Boolean(busy && !rowBusy) || polling}
                                     onClick={() => void readQuota(account)}
                                 >
                                     查额度
                                 </Button>
-                                {account.quota?.checkedAt ? <span className="text-xs opacity-45">额度更新于 {timeText(account.quota.checkedAt)}</span> : null}
+                                <Button
+                                    size="small"
+                                    icon={account.enabled === false ? <PlayCircle className="size-3.5" /> : <PauseCircle className="size-3.5" />}
+                                    loading={busy === `toggle:${account.id}`}
+                                    disabled={Boolean(busy && !rowBusy) || polling}
+                                    onClick={() => void toggleAccount(account)}
+                                >
+                                    {account.enabled === false ? "启用" : "停用"}
+                                </Button>
+                                <Popconfirm
+                                    title="确定删除这个 Muse 账号？"
+                                    description="只移除本机保存的会话，不影响 Muse 原账号。"
+                                    okText="删除"
+                                    cancelText="取消"
+                                    onConfirm={() => void deleteAccount(account)}
+                                >
+                                    <Button
+                                        size="small"
+                                        danger
+                                        icon={<Trash2 className="size-3.5" />}
+                                        loading={busy === `delete:${account.id}`}
+                                        disabled={Boolean(busy && !rowBusy) || polling}
+                                    >
+                                        删除
+                                    </Button>
+                                </Popconfirm>
+                                {account.quota?.checkedAt ? (
+                                    <span className="text-xs opacity-50">
+                                        额度更新于 {timeText(account.quota.checkedAt)}
+                                        {freshness.resetPassed ? (
+                                            <span className="ml-1 text-amber-500">（已过重置日，点检测更新）</span>
+                                        ) : freshness.stale ? (
+                                            <span className="ml-1 text-amber-500/80">（较旧）</span>
+                                        ) : null}
+                                    </span>
+                                ) : null}
                             </div>
                         </div>
-                    ))}
+                        );
+                    })}
                 </div>
             ) : (
                 <p className="text-xs opacity-55">还没有账号。点上面「登录 Muse 账号」登录一次即可。</p>
@@ -769,28 +910,6 @@ function StatusTag({ status }: { status?: string }) {
 function formatPct(value: number) {
     const rounded = Math.round(value * 10) / 10;
     return `${rounded}%`;
-}
-
-/**
- * 「剩余 8.9 亿个词元」这种中文串 → 词元数。
- * 只做量级估算：8.9 亿 = 8.9e8。用于汇总和排序，不用于精确计算。
- */
-function parseTokenCount(text?: string | null) {
-    if (!text) return null;
-    const match = /([\d.]+)\s*(亿|万|千|billion|million|thousand|b|m|k)?/i.exec(text);
-    if (!match) return null;
-    const base = Number(match[1]);
-    if (!Number.isFinite(base)) return null;
-    const unit = (match[2] || "").toLowerCase();
-    const scale: Record<string, number> = {
-        亿: 1e8,
-        万: 1e4,
-        千: 1e3,
-        billion: 1e9, b: 1e9,
-        million: 1e6, m: 1e6,
-        thousand: 1e3, k: 1e3,
-    };
-    return base * (scale[unit] ?? 1);
 }
 
 /** 词元数 → 「9.4 亿」这种最省地方的写法。 */
