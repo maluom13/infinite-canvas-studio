@@ -340,3 +340,42 @@ export function buildMusicStitchPlan(
 
     return { segmentDurations, transition, transitionStyle, subtitleCues };
 }
+
+/**
+ * 为 MV 的每一段生成单张干净的「首帧关键图」提示词（遵循 MusVideoPrompt 规范）：
+ * - 只画单帧电影画面（严禁拼贴、分格、文字、水印）
+ * - 自动匹配该段的镜头职能（空镜/全景/中景/细节特写/高潮动态/眼神特写）与统一画风
+ */
+export function buildMusicKeyframePrompt(options: {
+    shot: DirectorShot;
+    segment: MusicSegmentPlan;
+    premise: string;
+    genreChoice: FilmGenreChoice;
+    visualStyle: FilmVisualStyle;
+    ratio: string;
+    mode: MusicVideoMode;
+    heroNames: string[];
+}): string {
+    const { shot, segment, premise, genreChoice, visualStyle, ratio, mode, heroNames } = options;
+    const genre = detectFilmGenre(premise || shot.title, genreChoice);
+    const styleLine = cinemaStyleLine(genre, ratio, visualStyle);
+    const roleKey = allocateMvShotRole(segment.section, segment.index, mode);
+    const spec = SHOT_ROLE_SPEC[roleKey];
+    // 从分镜提示词提取首拍核心画面（去掉时间轴标签和声音约束，聚焦开场定格画面）
+    const cleaned = shot.prompt
+        .replace(/【声音约束】[^\n]*/g, "")
+        .replace(/【尾帧衔接】[^\n]*/g, "")
+        .replace(/\n+/g, " ")
+        .trim()
+        .slice(0, 260);
+    const roleLine = mode === "story" && heroNames.length > 0 ? `画面人物严格保持参考图中的「${heroNames.join("、")}」外貌与服装一致。` : "";
+    return [
+        `${ratio} 单帧电影剧照（MV 第${segment.index + 1}段开场首帧 · ${segment.sectionLabel}），严禁分格/拼贴/九宫格/任何文字字幕水印。`,
+        `【画风与光学】${styleLine}；${spec.framing}。`,
+        roleLine,
+        `【开场画面】${cleaned || `${premise}，${spec.contrast}`}。`,
+    ]
+        .filter(Boolean)
+        .join("\n");
+}
+

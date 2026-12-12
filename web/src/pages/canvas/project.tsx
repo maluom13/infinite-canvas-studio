@@ -66,7 +66,7 @@ import { REMAKE_PROMPT_STORAGE_KEY, REMAKE_VIDEO_PROMPT, resolveRemakePrompt } f
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { FlowMusicDialog } from "@/components/canvas/flow-music-dialog";
 import { FILM_GENRE_OPTIONS, FILM_PREMISE_PRESETS, FILM_VISUAL_STYLE_OPTIONS, assembleCinemaPrompt, buildCharacterTurnaroundPrompt, buildDirectorPlanPrompt, buildFilmNarration, buildSceneConceptPrompt, buildSegmentShots, buildTurnaroundPromptsFromPlan, buildVideoBgmDirectorPrompt, buildVideoBgmProfile, defaultTransitionForGenre, detectFilmGenre, genreBgmKeyword, parseDirectorPlan, parseVideoBgmDirectorPlan, pickBestBgmTrack, pickRandomFilmPreset, type BgmCandidate, type DirectorPlan, type DirectorShot, type FilmGenre, type FilmGenreChoice, type FilmVisualStyle, type RandomFilmPreset } from "@/lib/canvas/auto-short-film";
-import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicStitchPlan, type MusicAnalysisData, type MusicCue, type MusicVideoMode } from "@/lib/canvas/music-video";
+import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicKeyframePrompt, buildMusicStitchPlan, type MusicAnalysisData, type MusicCue, type MusicVideoMode } from "@/lib/canvas/music-video";
 import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
@@ -399,6 +399,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [mvAnalyzing, setMvAnalyzing] = useState(false);
     const [mvCustomLyrics, setMvCustomLyrics] = useState("");
     const [mvBurnLyrics, setMvBurnLyrics] = useState(false);
+    const [mvGenerateKeyframes, setMvGenerateKeyframes] = useState(true);
     const [autoPremise, setAutoPremise] = useState("");
     const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
     const [autoVideoModel, setAutoVideoModel] = useState(effectiveConfig.videoModel || "");
@@ -2594,6 +2595,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     letterbox: autoLetterbox,
                 });
                 const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
+                if (finalVideo && ctx.musicCtx.trackNodeId) {
+                    const audioNodeId = ctx.musicCtx.trackNodeId;
+                    setConnections((prev) =>
+                        prev.some((c) => c.fromNodeId === audioNodeId && c.toNodeId === finalVideo.id)
+                            ? prev
+                            : [...prev, { id: nanoid(), fromNodeId: audioNodeId, toNodeId: finalVideo.id }],
+                    );
+                }
                 jobsStore.finishJob(ctx.jobId, `已完成 ${ordered.length} 段卡点 MV 成片`, finalVideo?.id);
                 return;
             }
@@ -2881,6 +2890,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
               ? runChars
               : [{ id: "char-1", name: "主角", desc: "", nodeId: "", localFile: undefined as File | undefined }];
         const needImageModel =
+            (isMusicRun && mvGenerateKeyframes) ||
             autoSceneRefMode === "auto" ||
             activeChars.some((c) => !c.localFile && (!c.nodeId || (!c.nodeId.startsWith("charlib:") && !nodesRef.current.some((n) => n.id === c.nodeId && n.type === CanvasNodeType.Image))));
         if ((needImageModel && !imageModel) || !videoModel) {
@@ -2963,6 +2973,29 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const resolvedChars: Array<{ name: string; node: CanvasNodeData }> = [];
             const newNodesToPlace: CanvasNodeData[] = [];
             const nodesToGenerate: CanvasNodeData[] = [];
+
+            // 听歌成片模式：如果上传的是本地音乐/视频且画布上还没有对应音频节点，自动在最左侧落一个「主歌曲音频节点」
+            let resolvedMvAudioNodeId = isMusicRun ? mvTrackNodeId : "";
+            if (isMusicRun && !resolvedMvAudioNodeId && mvTrackFile) {
+                try {
+                    const uploadedAudio = await uploadMediaFile(mvTrackFile, "audio");
+                    const audioSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                    const audioNode: CanvasNodeData = {
+                        id: nanoid(),
+                        type: CanvasNodeType.Audio,
+                        title: `🎵 ${mvTrackName || mvTrackFile.name.replace(/\.[^.]+$/, "")}`,
+                        position: { x: startX, y: startY },
+                        width: audioSpec.width,
+                        height: audioSpec.height,
+                        metadata: audioMetadata(uploadedAudio),
+                    };
+                    newNodesToPlace.push(audioNode);
+                    resolvedMvAudioNodeId = audioNode.id;
+                    setMvTrackNodeId(audioNode.id);
+                } catch (audioErr) {
+                    console.warn("听歌成片：创建画布音乐节点失败，仍继续使用本地文件混音", audioErr);
+                }
+            }
 
             for (const [idx, charSpec] of activeChars.entries()) {
                 const roleName = charSpec.name.trim() || (idx === 0 ? "主角" : idx === 1 ? "对手" : `角色${idx + 1}`);
@@ -3103,12 +3136,60 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const genre = detectFilmGenre(premise, runGenre);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
-            const baseX = startX + imgSpec.width + 260;
+            const useMvKeyframes = Boolean(isMusicRun && mvGenerateKeyframes && enrichedMvAnalysis && imageModel);
+            const keyframeColX = startX + imgSpec.width + 200;
+            const baseX = useMvKeyframes ? keyframeColX + imgSpec.width + 200 : startX + imgSpec.width + 260;
             const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", autoRatio) || "720x1280";
             const rowGap = autoTakes > 1 ? Math.max(cfgSpec.height + 200, 520) : cfgSpec.height + 180;
             const sceneRefNodeId = sceneRefNode && (nodesRef.current.find((n) => n.id === sceneRefNode!.id)?.metadata?.content || nodesRef.current.find((n) => n.id === sceneRefNode!.id)?.metadata?.storageKey)
                 ? sceneRefNode.id
                 : undefined;
+
+            // Keyframe-First：听歌成片开启首帧关键图时，先为每段生成单张电影首帧图，再连到对应视频配置做图生视频
+            const mvKeyframeNodes: CanvasNodeData[] = [];
+            if (useMvKeyframes && enrichedMvAnalysis) {
+                for (let index = 0; index < shots.length; index += 1) {
+                    const seg = enrichedMvAnalysis.segments[index] || enrichedMvAnalysis.segments[enrichedMvAnalysis.segments.length - 1];
+                    const kfPrompt = buildMusicKeyframePrompt({
+                        shot: shots[index],
+                        segment: seg,
+                        premise: sceneText,
+                        genreChoice: runGenre,
+                        visualStyle: runVisualStyle,
+                        ratio: runRatio,
+                        mode: mvMode,
+                        heroNames: resolvedChars.map((c) => c.name),
+                    });
+                    const kfNode = createCanvasNode(
+                        CanvasNodeType.Image,
+                        { x: keyframeColX, y: startY + index * rowGap },
+                        { prompt: kfPrompt, model: imageModel },
+                    );
+                    kfNode.title = `镜${index + 1}·首帧图`;
+                    mvKeyframeNodes.push(kfNode);
+                }
+                setNodes((prev) => [...prev, ...mvKeyframeNodes]);
+                if (resolvedChars.length > 0 || sceneRefNodeId) {
+                    setConnections((prev) => [
+                        ...prev,
+                        ...mvKeyframeNodes.flatMap((kf) => [
+                            ...resolvedChars.map(({ node }) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: kf.id })),
+                            ...(sceneRefNodeId ? [{ id: nanoid(), fromNodeId: sceneRefNodeId, toNodeId: kf.id }] : []),
+                        ]),
+                    ]);
+                }
+                await new Promise((resolve) => setTimeout(resolve, 250));
+                for (let index = 0; index < mvKeyframeNodes.length; index += 1) {
+                    const kf = mvKeyframeNodes[index];
+                    jobsStore.updateJob(jobId, {
+                        detail: `正在生成 ${kf.title}（${index + 1}/${mvKeyframeNodes.length}）…`,
+                        progress: Math.round(16 + (index / Math.max(1, mvKeyframeNodes.length)) * 12),
+                    });
+                    await gen(kf.id, "image", kf.metadata?.prompt || "");
+                }
+                await new Promise((resolve) => setTimeout(resolve, 350));
+            }
+
             const configs = shots.map((shot, index) => {
                 const fullSeg = assembleCinemaPrompt({
                     shotPrompt: shot.prompt,
@@ -3143,10 +3224,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setNodes((prev) => [...prev, ...configs]);
             setConnections((prev) => [
                 ...prev,
-                ...configs.flatMap((cfg) => [
-                    ...resolvedChars.map(({ node }) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: cfg.id })),
-                    ...(sceneRefNodeId ? [{ id: nanoid(), fromNodeId: sceneRefNodeId, toNodeId: cfg.id }] : []),
-                ]),
+                ...configs.flatMap((cfg, idx) => {
+                    const kfNode = mvKeyframeNodes[idx];
+                    const kfLive = kfNode ? nodesRef.current.find((n) => n.id === kfNode.id) : undefined;
+                    const kfReady = Boolean(kfLive?.metadata?.content || kfLive?.metadata?.storageKey);
+                    return [
+                        ...(kfNode && kfReady ? [{ id: nanoid(), fromNodeId: kfNode.id, toNodeId: cfg.id }] : []),
+                        ...resolvedChars.map(({ node }) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: cfg.id })),
+                        ...(sceneRefNodeId ? [{ id: nanoid(), fromNodeId: sceneRefNodeId, toNodeId: cfg.id }] : []),
+                    ];
+                }),
             ]);
             hide();
             await new Promise((resolve) => setTimeout(resolve, 400));
@@ -3209,7 +3296,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         const best = sortedTakes[0];
                         results.push(best);
                         const nextCfg = configs[index + 1];
-                        if (nextCfg) {
+                        const nextKf = mvKeyframeNodes[index + 1];
+                        const nextKfLive = nextKf ? nodesRef.current.find((n) => n.id === nextKf.id) : undefined;
+                        const nextHasMvKeyframe = Boolean(nextKfLive?.metadata?.content || nextKfLive?.metadata?.storageKey);
+                        if (nextCfg && !nextHasMvKeyframe) {
                             try {
                                 const videoBlob = await readStoredBlob(best.metadata?.storageKey, best.metadata?.content);
                                 if (videoBlob) {
@@ -3291,7 +3381,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     ? {
                           musicCtx: {
                               trackFile: mvTrackFile,
-                              trackNodeId: mvTrackNodeId,
+                              trackNodeId: resolvedMvAudioNodeId,
                               trackName: mvTrackName,
                               analysis: enrichedMvAnalysis,
                               startOffsetSec: mvStartOffsetSec,
@@ -3318,7 +3408,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoFilmMode, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [autoPremise, autoFilmMode, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const triggerRandomSmartFilm = useCallback((startImmediately: boolean) => {
@@ -7569,6 +7659,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             startOffsetSec={mvStartOffsetSec}
                             customLyrics={mvCustomLyrics}
                             burnLyrics={mvBurnLyrics}
+                            generateKeyframes={mvGenerateKeyframes}
                             onSelectLocalFile={(file) => {
                                 setMvTrackFile(file);
                                 setMvTrackNodeId("");
@@ -7600,6 +7691,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             onStartOffsetChange={(sec) => setMvStartOffsetSec(sec)}
                             onCustomLyricsChange={(text) => setMvCustomLyrics(text)}
                             onBurnLyricsChange={(checked) => setMvBurnLyrics(checked)}
+                            onGenerateKeyframesChange={(checked) => setMvGenerateKeyframes(checked)}
                         />
                     ) : null}
 

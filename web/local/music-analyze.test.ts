@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { analyzeMusicWav } from "./music-analyze";
-import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicStitchPlan } from "../src/lib/canvas/music-video";
+import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallbackPlan, buildMusicKeyframePrompt, buildMusicStitchPlan } from "../src/lib/canvas/music-video";
 
 /** 合成一段带明显 120 BPM 鼓点且中段（10~20s）为高潮的 30 秒单声道 WAV 样本。 */
 function makeSyntheticSongWav(durationSec = 30, sampleRate = 22050) {
@@ -74,5 +74,18 @@ describe("music-analyze & music-video MV pipeline", () => {
         expect(stitch.segmentDurations.length).toBe(4);
         expect(stitch.subtitleCues.length).toBe(4);
         expect(stitch.subtitleCues[0].start).toBeGreaterThanOrEqual(0);
+
+        const kfPrompt = buildMusicKeyframePrompt({
+            shot: montagePlan.shots[0],
+            segment: enriched.segments[0],
+            premise: "极光雪原空镜",
+            genreChoice: "drama",
+            visualStyle: "realistic",
+            ratio: "16:9",
+            mode: "montage",
+            heroNames: [],
+        });
+        expect(kfPrompt).toContain("单帧电影剧照");
+        expect(kfPrompt).toContain("严禁分格");
     });
 });

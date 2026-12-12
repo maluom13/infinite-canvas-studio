@@ -19,6 +19,7 @@ type MusicVideoPanelProps = {
     startOffsetSec: number;
     customLyrics: string;
     burnLyrics: boolean;
+    generateKeyframes: boolean;
     onSelectLocalFile: (file: File) => void;
     onSelectAudioNode: (nodeId: string) => void;
     onOpenBgmLibrary: () => void;
@@ -26,6 +27,7 @@ type MusicVideoPanelProps = {
     onStartOffsetChange: (sec: number) => void;
     onCustomLyricsChange: (text: string) => void;
     onBurnLyricsChange: (checked: boolean) => void;
+    onGenerateKeyframesChange: (checked: boolean) => void;
 };
 
 const fmtTime = (sec: number) => {
@@ -47,6 +49,7 @@ export function MusicVideoPanel(props: MusicVideoPanelProps) {
         startOffsetSec,
         customLyrics,
         burnLyrics,
+        generateKeyframes,
         onSelectLocalFile,
         onSelectAudioNode,
         onOpenBgmLibrary,
@@ -54,6 +57,7 @@ export function MusicVideoPanel(props: MusicVideoPanelProps) {
         onStartOffsetChange,
         onCustomLyricsChange,
         onBurnLyricsChange,
+        onGenerateKeyframesChange,
     } = props;
     const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -108,6 +112,11 @@ export function MusicVideoPanel(props: MusicVideoPanelProps) {
                 <Button size="small" onClick={onOpenBgmLibrary}>
                     内置免费音乐库
                 </Button>
+            </div>
+
+            <div className="flex items-center justify-between text-xs">
+                <span className="text-stone-500">先出每段首帧关键图 → 再图生视频（画布可先看构图，画面更稳）</span>
+                <Switch size="small" checked={generateKeyframes} onChange={onGenerateKeyframesChange} />
             </div>
 
             {/* 已选歌曲与分析状态 */}
