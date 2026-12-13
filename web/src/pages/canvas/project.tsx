@@ -3146,10 +3146,40 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     setTvcSlogan(parsed.slogan);
                     setTvcAppearance(parsed.appearance || "");
                     setTvcTone(parsed.tone);
-                    applyAutoProductionParams(parsed, true);
+                    // 直接应用视觉 AI 看图决策的整套成片参数 + 定制四幕广告旁白（不再套固定模板）
+                    setAutoSegments(parsed.segments || 4);
+                    setAutoShotSeconds(6);
+                    setAutoTakes(1);
+                    setAutoPickBeforeStitch(false);
+                    if (parsed.ratio) setAutoRatio(parsed.ratio);
+                    if (parsed.transition) setAutoTransition(parsed.transition);
+                    if (parsed.visualStyle) setAutoVisualStyle(parsed.visualStyle);
+                    setAutoMusicNodeId("");
+                    setAutoMatchBgm(true);
+                    setAutoVoiceMode("ai");
+                    setAutoVoiceSpeed(parsed.tone === "kinetic" ? 1.15 : 1);
+                    setAutoVoiceAmbient(0.25);
+                    if (parsed.narration) setAutoDraftNarration(parsed.narration);
+                    setAutoBurnSubtitles(true);
+                    if (parsed.subtitleStyle) setAutoSubtitleStyle(parsed.subtitleStyle);
+                    setAutoOutroFade(true);
+                    setAutoLetterbox(Boolean(parsed.letterbox));
+                    setAutoIntroTitle((parsed.slogan || parsed.productName).slice(0, 12));
+                    if (!autoVoiceId) {
+                        const useCosy = autoVoiceEngine === "cosy" || (autoVoiceEngine === "auto" && autoVoiceCatalog.cosyReady);
+                        if (useCosy && autoVoiceCatalog.cosyVoices.length) {
+                            const preferRe = parsed.tone === "luxury" || parsed.tone === "studio3d" ? /男|沉|稳|播/ : /女|柔|甜|暖/;
+                            const picked = autoVoiceCatalog.cosyVoices.find((v) => preferRe.test(v)) || autoVoiceCatalog.cosyVoices[0];
+                            if (picked) setAutoVoiceId(picked);
+                        } else if (autoVoiceCatalog.edgeVoices.length) {
+                            const preferRe = parsed.tone === "luxury" || parsed.tone === "studio3d" ? /云扬|云希|男/ : /晓晓|晓伊|女/;
+                            const picked = autoVoiceCatalog.edgeVoices.find((v) => preferRe.test(v.label)) || autoVoiceCatalog.edgeVoices[0];
+                            if (picked) setAutoVoiceId(picked.id);
+                        }
+                    }
                     setAutoDirectorPlan(null);
                     setBoardCards([]);
-                    setTvcRecognizeNote(`✨ 已识别：${parsed.productName}（已自动填好卖点、场景、AI 旁白与全套成片参数）`);
+                    setTvcRecognizeNote(`✨ AI 已识别：${parsed.productName}（已按实物自动配好画幅/画风/转场/字幕与定制四幕旁白）`);
                 } else {
                     const cleanBase = fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
                     const cat = detectProductCategory(cleanBase, tvcCategory);
@@ -9043,7 +9073,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         </div>
                         {!autoTemplateSaving ? (
                             <div className="flex shrink-0 items-center gap-1">
-                                <Button size="small" type="primary" ghost onClick={() => applyAutoProductionParams()}>✨ 自动配置</Button>
                                 <Button size="small" onClick={() => void triggerRandomSmartFilm(false)}>🎲 随机全套</Button>
                                 <Button size="small" onClick={() => setAutoTemplateSaving(true)}>存为模板</Button>
                                 {autoSelectedTemplateId ? (

@@ -87,12 +87,17 @@ test("商品大片：AI 商品识别提示词/解析、随机卖点场景与补�
     assert.match(prompt, /productName/);
     assert.match(prompt, /sellingPoints/);
 
-    const parsed = parseProductRecognition('```json\n{"productName":"青釉胡桃木马克杯","category":"drinkware","appearance":"磨砂青釉陶瓷配胡桃木手柄","sellingPoints":"防烫手柄、温润釉面","scene":"晨光窗边咖啡台","audience":"咖啡生活爱好者","slogan":"器物有光","tone":"luxury"}\n```');
+    const parsed = parseProductRecognition('```json\n{"productName":"青釉胡桃木马克杯","category":"drinkware","appearance":"磨砂青釉陶瓷配胡桃木手柄","sellingPoints":"防烫手柄、温润釉面","scene":"晨光窗边咖啡台","audience":"咖啡生活爱好者","slogan":"器物有光","tone":"luxury","visualStyle":"realistic","ratio":"16:9","transition":"dissolve","subtitleStyle":"minimal","letterbox":true,"segments":4,"narration":"旁白（低沉温柔）：晨光落进窗台，掌心握住一抹温润青釉。\\n旁白（克制细腻）：天然胡桃木弧形杯柄与哑光釉面相映成趣。\\n旁白（舒缓沉浸）：热气缓缓升腾，留住此刻从容。\\n旁白（笃定收束）：青釉胡桃木马克杯，器物有光。"}\n```');
     assert.ok(parsed);
     assert.equal(parsed.productName, "青釉胡桃木马克杯");
     assert.equal(parsed.category, "drinkware");
     assert.equal(parsed.scene, "晨光窗边咖啡台");
     assert.equal(parsed.tone, "luxury");
+    assert.equal(parsed.ratio, "16:9");
+    assert.equal(parsed.transition, "dissolve");
+    assert.equal(parsed.subtitleStyle, "minimal");
+    assert.equal(parsed.letterbox, true);
+    assert.match(parsed.narration || "", /温润青釉/);
 
     const randCopy = randomizeProductBrief({ category: "drinkware", keepName: "青釉胡桃木马克杯", previous: parsed });
     assert.equal(randCopy.productName, "青釉胡桃木马克杯");
