@@ -38,6 +38,7 @@ type ProductTvcPanelProps = {
     onRecognize: () => void;
     onRandomCopy: () => void;
     onRandomProduct: () => void;
+    onClearImage: () => void;
 };
 
 export function ProductTvcPanel(props: ProductTvcPanelProps) {
@@ -66,6 +67,7 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
         onRecognize,
         onRandomCopy,
         onRandomProduct,
+        onClearImage,
     } = props;
     const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -136,7 +138,7 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
                 </div>
             </div>
 
-            {/* AI 识别 + 随机文案 */}
+            {/* AI 识别 + 随机文案（已上传商品图时禁止把商品名随机成无关商品，避免图文不符） */}
             <div className="flex flex-wrap items-center gap-2">
                 <Button size="small" type="primary" ghost loading={recognizing} disabled={!productPreviewUrl} onClick={onRecognize}>
                     🔍 AI 识别商品
@@ -144,9 +146,15 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
                 <Button size="small" disabled={recognizing} onClick={onRandomCopy} title="保留商品名，按品类随机换卖点 / 场景 / 人群 / 广告语 / 调性">
                     🎲 随机卖点场景
                 </Button>
-                <Button size="small" disabled={recognizing} onClick={onRandomProduct} title="连商品名一起随机（未上传图时开拍会自动生成棚拍商品图）">
-                    🎲 随机商品
-                </Button>
+                {productPreviewUrl ? (
+                    <Button size="small" disabled={recognizing} onClick={onClearImage} title="清除当前商品图后可重新上传或随机换品">
+                        清除商品图
+                    </Button>
+                ) : (
+                    <Button size="small" disabled={recognizing} onClick={onRandomProduct} title="连商品名一起随机（未上传图时开拍会自动生成棚拍商品图）">
+                        🎲 随机商品
+                    </Button>
+                )}
                 {recognizeNote ? <span className="min-w-0 flex-1 truncate text-[11px] text-amber-600 dark:text-amber-400" title={recognizeNote}>{recognizeNote}</span> : null}
             </div>
 

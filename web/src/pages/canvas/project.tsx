@@ -3626,7 +3626,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     { x: baseX, y: startY + index * rowGap },
                     {
                         generationMode: "video",
-                        videoMode: "reference",
+                        // 商品大片必须走「首帧图生视频 (frames)」强锁商业首帧，避免全能参考模式被文字漂移成无关物品
+                        videoMode: isProductRun ? "frames" : "reference",
                         size: targetVideoSize,
                         seconds: String(effectiveShotSeconds),
                         prompt: fullSeg,
@@ -3645,6 +3646,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const kfNode = mvKeyframeNodes[idx];
                     const kfLive = kfNode ? nodesRef.current.find((n) => n.id === kfNode.id) : undefined;
                     const kfReady = Boolean(kfLive?.metadata?.content || kfLive?.metadata?.storageKey);
+                    if (isProductRun) {
+                        // 商品大片首帧模式：只接 1 张锁品首帧图作为 exact first_frame（若首帧失败则退回商品原图）
+                        const anchor = kfNode && kfReady ? kfNode : productRefNode;
+                        return anchor ? [{ id: nanoid(), fromNodeId: anchor.id, toNodeId: cfg.id }] : [];
+                    }
                     return [
                         ...(kfNode && kfReady ? [{ id: nanoid(), fromNodeId: kfNode.id, toNodeId: cfg.id }] : []),
                         ...(productRefNode ? [{ id: nanoid(), fromNodeId: productRefNode.id, toNodeId: cfg.id }] : []),
@@ -4237,6 +4243,54 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     const triggerRandomSmartFilm = useCallback(async (startImmediately: boolean) => {
         if (autoFilmMode === "product") {
+            const hasUploadedProduct = Boolean(tvcImageFile || tvcImageNodeId);
+            if (hasUploadedProduct) {
+                // 已经上传了用户自己的商品图：严禁把商品名随机替换成无关商品，只按当前商品/品类随机卖点、场景、人群、广告语与调性！
+                const keepName = tvcProductName.trim() || "精选单品";
+                const resolvedCat = tvcCategory !== "auto" ? tvcCategory : detectProductCategory(keepName);
+                const brief = randomizeProductBrief({
+                    category: resolvedCat,
+                    keepName,
+                    previous: {
+                        productName: keepName,
+                        sellingPoints: tvcSellingPoints,
+                        scene: tvcScene,
+                        audience: tvcAudience,
+                        slogan: tvcSlogan,
+                        tone: tvcTone,
+                    },
+                });
+                setTvcCategory(brief.category);
+                setTvcSellingPoints(brief.sellingPoints);
+                setTvcScene(brief.scene);
+                setTvcAudience(brief.audience);
+                setTvcSlogan(brief.slogan);
+                setTvcTone(brief.tone);
+                setAutoIntroTitle(brief.slogan.slice(0, 10));
+                setAutoSegments(4);
+                setAutoOutroFade(true);
+                setAutoMatchBgm(true);
+                setAutoDirectorPlan(null);
+                setBoardCards([]);
+                if (!startImmediately) {
+                    message.success(`🎲 已保留当前商品《${keepName}》，随机刷新卖点、场景、人群与广告语`);
+                    return;
+                }
+                message.success(`🎲 已为《${keepName}》随机生成商业卖点与场景，立即开拍！`);
+                void autoShortFilm(undefined, undefined, {
+                    productName: keepName,
+                    sellingPoints: brief.sellingPoints,
+                    scene: brief.scene,
+                    audience: brief.audience,
+                    slogan: brief.slogan,
+                    appearance: tvcAppearance,
+                    category: brief.category,
+                    tone: brief.tone,
+                    visualStyle: autoVisualStyle,
+                    ratio: autoRatio,
+                });
+                return;
+            }
             const pick = pickRandomTvcPreset(tvcProductName);
             const extraBrief = randomizeProductBrief({ category: pick.category, keepName: pick.productName });
             setTvcProductName(pick.productName);
@@ -4259,56 +4313,41 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 message.success(`🎲 已随机填入商品大片《${pick.productName}》（品类 + 卖点 + 场景 + 人群 + 调性）`);
                 return;
             }
-            if (!tvcImageFile && !tvcImageNodeId) {
-                const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
-                const imgConfig = { ...buildGenerationConfig(effectiveConfig, undefined, "image"), model: imageModel, aspectRatio: "1:1" as const, count: "1" };
-                if (!imageModel || !isAiConfigReady(imgConfig, imgConfig.model)) {
-                    message.warning("请先上传一张商品图，或先配置可用图片模型以自动生成随机商品图");
-                    return;
-                }
-                const hideGen = message.loading(`🎲 随机抽中《${pick.productName}》，正在先生成棚拍商品原图，随后自动生成商业视频大片…`, 0);
-                try {
-                    const items = await requestGeneration(imgConfig, pick.studioImagePrompt);
-                    const first = items[0];
-                    if (!first?.dataUrl) throw new Error("自动生成随机商品图失败");
-                    const res = await fetch(first.dataUrl);
-                    const blob = await res.blob();
-                    const prodFile = new File([blob], `${pick.productName}.png`, { type: blob.type || "image/png" });
-                    setTvcImageFile(prodFile);
-                    setTvcImageNodeId("");
-                    setTvcPreviewUrl(URL.createObjectURL(prodFile));
-                    hideGen();
-                    message.success(`🎲 已生成《${pick.productName}》棚拍商品图，立即继续生成商业首帧与视频大片！`);
-                    void autoShortFilm(undefined, undefined, {
-                        file: prodFile,
-                        productName: pick.productName,
-                        sellingPoints: pick.sellingPoints,
-                        scene: extraBrief.scene,
-                        audience: extraBrief.audience,
-                        slogan: extraBrief.slogan,
-                        category: pick.category,
-                        tone: pick.tone,
-                        visualStyle: pick.visualStyle,
-                        ratio: pick.ratio,
-                    });
-                } catch (err) {
-                    hideGen();
-                    message.error(err instanceof Error ? err.message : "生成随机商品图失败，请手动上传商品图");
-                }
+            const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
+            const imgConfig = { ...buildGenerationConfig(effectiveConfig, undefined, "image"), model: imageModel, aspectRatio: "1:1" as const, count: "1" };
+            if (!imageModel || !isAiConfigReady(imgConfig, imgConfig.model)) {
+                message.warning("请先上传一张商品图，或先配置可用图片模型以自动生成随机商品图");
                 return;
             }
-            message.success(`🎲 随机抽中商品大片《${pick.productName}》，立即开拍！`);
-            void autoShortFilm(undefined, undefined, {
-                productName: pick.productName,
-                sellingPoints: pick.sellingPoints,
-                scene: extraBrief.scene,
-                audience: extraBrief.audience,
-                slogan: extraBrief.slogan,
-                category: pick.category,
-                tone: pick.tone,
-                visualStyle: pick.visualStyle,
-                ratio: pick.ratio,
-            });
+            const hideGen = message.loading(`🎲 随机抽中《${pick.productName}》，正在先生成棚拍商品原图，随后自动生成商业视频大片…`, 0);
+            try {
+                const items = await requestGeneration(imgConfig, pick.studioImagePrompt);
+                const first = items[0];
+                if (!first?.dataUrl) throw new Error("自动生成随机商品图失败");
+                const res = await fetch(first.dataUrl);
+                const blob = await res.blob();
+                const prodFile = new File([blob], `${pick.productName}.png`, { type: blob.type || "image/png" });
+                setTvcImageFile(prodFile);
+                setTvcImageNodeId("");
+                setTvcPreviewUrl(URL.createObjectURL(prodFile));
+                hideGen();
+                message.success(`🎲 已生成《${pick.productName}》棚拍商品图，立即继续生成商业首帧与视频大片！`);
+                void autoShortFilm(undefined, undefined, {
+                    file: prodFile,
+                    productName: pick.productName,
+                    sellingPoints: pick.sellingPoints,
+                    scene: extraBrief.scene,
+                    audience: extraBrief.audience,
+                    slogan: extraBrief.slogan,
+                    category: pick.category,
+                    tone: pick.tone,
+                    visualStyle: pick.visualStyle,
+                    ratio: pick.ratio,
+                });
+            } catch (err) {
+                hideGen();
+                message.error(err instanceof Error ? err.message : "生成随机商品图失败，请手动上传商品图");
+            }
             return;
         }
 
@@ -8705,6 +8744,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 setAutoDirectorPlan(null);
                                 setBoardCards([]);
                                 message.success(`🎲 已随机换品：《${brief.productName}》`);
+                            }}
+                            onClearImage={() => {
+                                setTvcImageFile(null);
+                                setTvcImageNodeId("");
+                                setTvcPreviewUrl("");
+                                setTvcAppearance("");
+                                setTvcRecognizeNote("");
+                                setAutoDirectorPlan(null);
+                                setBoardCards([]);
                             }}
                         />
                     ) : null}
