@@ -404,23 +404,23 @@ export function buildProductTvcDirectorPrompt(options: {
     const beatSpec = shotSeconds <= 6 ? "0-3秒：...\\n3-6秒：..." : "0-3秒：...\\n3-6秒：...\\n6-10秒：...";
 
     return [
-        `你是一位一线品牌商业广告（TVC）总导演兼摄影指导（擅长 Apple / Nike / Lululemon / Dyson / 高奢时尚大片）。`,
-        `请根据下方单件商品信息，策划共 ${segments} 段连续商业宣传大片分镜（每段 ${shotSeconds} 秒），要求镜头高级克制、材质细节逼真、具备强种草欲与大牌广告质感。`,
+        `你是一位一线品牌商业广告（TVC）总导演兼摄影指导（擅长 Apple / Aesop / Lululemon / Dyson / 高奢时尚大片）。`,
+        `请严格根据下方单件商品的真实外观、卖点与场景，策划共 ${segments} 段连续商业宣传大片分镜（每段 ${shotSeconds} 秒），要求具备顶级商业棚拍摄影质感、丝滑克制的电影运镜与 100% 锁品稳定性。`,
         ``,
         `【商品名称】${productName || "精选好物"}（品类：${resolvedCat}）`,
-        `【核心卖点/场景需求】${sellingPoints || "突出高级材质肌理、真实使用体验与品牌大片质感"}`,
+        `【外观特征、核心卖点与场景】${sellingPoints || "突出高级材质肌理、真实使用体验与品牌大片质感"}`,
         `【视觉调性】${toneMeta.label}（${toneMeta.lighting}）`,
         `【画风基底】${ratio} · ${styleMeta.badge}（${styleMeta.prompt}）`,
         ``,
         `只输出合法 JSON，不要输出多余解释：`,
-        `{"title":"4~10字广告片名","style":"≤40字商业摄影光影与色调契约","hero":"","rival":"","narration":"2~3句高级克制的品牌广告旁白，每行「旁白（沉稳温柔）：...」","shots":[{"title":"镜1·简名","beatRole":"开场钩子/铺陈推进/反转高潮/余韵留白","shotScale":"微距细节/特写/近景/中近景/中景/全景","cameraAngle":"侧45°/侧面逆光/过肩/低机位仰拍/高机位俯拍","cameraMove":"稳态缓推/缓慢横移/弧形环绕/低机位跟拍/缓慢后拉","prompt":"【商品外观锁】严格保持参考图中商品的造型、颜色、材质、纹理与比例完全一致，严禁变形篡改。\\n【场景与光影】...\\n【时间轴分镜】\\n${beatSpec}\\n【声音设计】..."}]}`,
+        `{"title":"4~10字广告片名","style":"≤45字商业摄影光影、镜头焦段与色调契约","hero":"","rival":"","narration":"4句一线品牌广告旁白，每行「旁白（低沉温柔/克制细腻/舒缓沉浸/笃定收束）：22~34字电影感短句」，严禁照抄卖点清单、严禁电商叫卖腔","shots":[{"title":"镜1·简名","beatRole":"开场钩子/铺陈推进/反转高潮/余韵留白","shotScale":"微距细节/特写/近景/中近景/中景/全景","cameraAngle":"侧45°/侧面逆光/过肩/低机位仰拍/高机位俯拍","cameraMove":"稳态缓推/缓慢横移/弧形环绕/低机位跟拍/缓慢后拉","prompt":"【商品外观锁】严格锁定首帧与参考图中商品的几何造型、主色、材质肌理与比例 100% 不变，严禁变形、换色或增删部件。\\n【商业摄影规格】ARRI Alexa Mini LF 电影质感，焦段与布光（如 85mm f/1.8 浅景深 + 单侧轮廓硬光 + 柔光箱渐变补光），前景极简留白。\\n【单镜连贯动作】\\n${beatSpec}\\n【物理与运镜约束】单镜头丝滑连续运镜（严禁段内跳切、严禁畸变穿模、画面全程纯净无任何文字/Logo/水印）。\\n【声音设计】真实材质物理音效 + 极简空间氛围。"}]}`,
         ``,
-        `【商业大片硬性法则（融合 SLCT 商业广告框架 + 防变形防幻觉铁律）】`,
-        `1. 绝对锁品：每段首行必须强声明「严格保持参考图中商品的造型、颜色、材质、纹理与比例完全不变」。`,
-        `2. SLCT 空间显式定位：每镜主体不超过 2~3 个，明确商品在画面的位置（居中/三分线），仅配 1~2 件呼应质感的虚化道具，正向描述洁净高级背景。`,
-        `3. 规避畸变：微距与英雄镜头让商品稳立于台面/床面/光影舞台上展示材质光影；人物交互镜只做一个清晰自然的动作，避免复杂手指缠绕。`,
-        `4. 严格遵循四幕广告结构：开场光影钩子 → 85mm 材质工艺微距 → 真实高颜值动态使用/上身场景 → 品牌英雄镜头定格；相邻两镜景别与运镜必须拉开反差。`,
-        `5. 画面全程纯净无任何乱码文字、无贴片标语、无水印 UI，零血腥暴力。`,
+        `【商业大片硬性法则（SLCT 框架 + 首帧图生视频防畸变铁律）】`,
+        `1. 绝对锁品：每段首行强声明锁定商品造型、颜色、材质、纹理与比例 100% 不变；单镜头内严禁出现跳切或瞬间缩放。`,
+        `2. 物理微动代替乱动：用真实商业物理动态（轮廓光缓缓扫过材质、120fps 微尘/热气/水流/织物轻扬、平滑 15° 弧形环绕或稳态缓推）制造高级大片张力，避免复杂多指抓握穿模。`,
+        `3. SLCT 显式构图：每镜主体 ≤ 2 个，商品居黄金视觉中心，配饰仅 1~2 件置于浅景深虚化前景/后景，正向描述洁净高级背景与真实表面反光。`,
+        `4. 四幕递进反差：开场光影唤醒 → 85mm 材质工艺微距 → 高颜值真实场景动态交互 → 品牌英雄定格；相邻两镜景别与运镜必须拉开反差。`,
+        `5. 画面全程零文字、零乱码标语、零贴片水印 UI。`,
     ].join("\n");
 }
 
@@ -449,11 +449,12 @@ export function buildProductTvcFallbackPlan(options: {
         const bp = pool[idx % pool.length];
         const prompt = [
             `${ratio} ${styleMeta.badge} 品牌商业宣传大片，第${idx + 1}/${count}段（${bp.beatRole}）`,
-            `【商品外观锁】严格保持参考图中「${name}」的造型、颜色、材质、花纹与比例完全不变，严禁变形、增删配件或篡改配色。`,
-            `【场景与光影】${toneMeta.lighting}；结合卖点「${sell}」，机位规格：${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}。`,
-            `【时间轴分镜】`,
-            `0-${tMid}秒：[${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}] ${bp.action}。`,
-            `${tMid}-${shotSeconds}秒：光线与焦点自然流转强化「${name}」的高级质感与卖点「${sell}」，末0.5秒稳帧定格，画面纯净无任何文字水印。`,
+            `【商品外观锁】严格锁定首帧与参考图中「${name}」的几何造型、主色、材质肌理、纹理与比例 100% 不变，严禁变形、换色或增删任何配件。`,
+            `【商业摄影规格】ARRI Alexa Mini LF 商业广告质感，85mm f/1.8 浅景深，${toneMeta.lighting}；结合商品特征「${sell}」；机位：${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}。`,
+            `【单镜连贯动作】`,
+            `0-${tMid}秒：[${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}] 从首帧平滑起幅，${bp.action}，光线与物理质感自然流动。`,
+            `${tMid}-${shotSeconds}秒：镜头丝滑延续推近或微幅环绕，细微光斑与材质高光精准呈现「${name}」的工艺细节，末 0.5 秒稳帧定格。`,
+            `【物理与运镜约束】单镜头连贯推进，严禁段内跳切、严禁商品形变漂移、画面全程纯净无任何文字/Logo/水印。`,
             `【声音设计】${bp.sound}。`,
         ].join("\n");
         return {
@@ -498,9 +499,9 @@ export function buildProductKeyframePrompt(options: {
         .trim()
         .slice(0, 260);
     return [
-        `${ratio} 商业品牌广告单帧大片剧照（第${index + 1}/${total}镜 · ${shot.beatRole || "质感呈现"}），严禁分格拼贴、严禁任何文字标语与水印。`,
-        `【绝对锁品】必须原样保留参考图中商品「${productName || "主商品"}」的完整外观、配色、纹理、细节与比例，只更换电影级商业场景、构图与光影！`,
-        `【商业光影】${styleMeta.badge} · ${toneMeta.lighting}；机位：${cam}。`,
+        `${ratio} 一线品牌商业广告单帧大片剧照（第${index + 1}/${total}镜 · ${shot.beatRole || "质感呈现"}），ARRI Alexa Mini LF + 85mm f/1.8 商业棚拍画质，严禁分格拼贴、严禁任何文字标语与水印。`,
+        `【绝对锁品】必须 100% 原样保留参考图中商品「${productName || "主商品"}」的完整几何造型、配色、材质肌理、纹理与比例，只重构电影级商业场景、光影与构图，严禁篡改商品本身！`,
+        `【商业布光与构图】${styleMeta.badge} · ${toneMeta.lighting}；机位：${cam}；主体稳居黄金视觉中心，配饰极简克制置于虚化前景/后景，真实物理反光与细腻表面纹理。`,
         `【画面内容】${core || `${productName}，${sellingPoints}`}`,
     ].join("\n");
 }
@@ -781,9 +782,108 @@ export type ProductProductionParams = {
     introTitle: string;
 };
 
+type CategoryNarrationTemplate = {
+    hook: (scene: string) => string;
+    craft: (name: string, sell: string) => string;
+    lifestyle: (scene: string, audience: string) => string;
+    closer: (name: string, slogan: string) => string;
+};
+
+const CATEGORY_NARRATION_TEMPLATES: Record<Exclude<ProductCategory, "auto">, CategoryNarrationTemplate> = {
+    apparel: {
+        hook: (scene) => (scene ? `当光线穿过${scene.replace(/^在/, "")}，真正的高级感，从不需要喧哗。` : `真正的高级感，从不需要用力过猛，一出场便自带松弛气场。`),
+        craft: (name, sell) => `${name}，以${sell}雕琢每一寸垂坠与廓形，指尖掠过便知分寸与质感。`,
+        lifestyle: (_scene, audience) => `迈步转身之间，衣袂随风轻扬，为${audience || "懂生活的你"}留住一整天的优雅与从容。`,
+        closer: (name, slogan) => `${name}——${slogan || "廓形新生，穿出你的松弛感"}。`,
+    },
+    bedding: {
+        hook: (scene) => (scene ? `忙完一整天，回到${scene.replace(/^在/, "")}，世界终于安静下来。` : `忙完一整天，最值得期待的时刻，是整个人陷进云朵般柔软的怀抱。`),
+        craft: (name, sell) => `${name}，以${sell}温柔包裹肌肤，轻盈蓬松却不闷热，每一次呼吸都自在舒展。`,
+        lifestyle: (_scene, audience) => `晨光透过纱帘轻轻落下，让${audience || "每一个珍视睡眠的你"}，每天都像在五星级酒店自然醒来。`,
+        closer: (name, slogan) => `${name}——${slogan || "盖上一朵云，一夜好眠"}。`,
+    },
+    drinkware: {
+        hook: (scene) => (scene ? `在${scene.replace(/^在/, "")}，真正治愈人心的，往往是掌心那一点恰到好处的温度。` : `在忙碌的城市缝隙里，真正治愈人心的，往往是掌心那一点恰到好处的温度。`),
+        craft: (name, sell) => `${name}，将${sell}融入温润器型，每一道弧线与肌理，都经得起日复一日的细细摩挲。`,
+        lifestyle: (_scene, audience) => `水流缓缓倾注、香气随之升腾，为${audience || "热爱生活的你"}，把喧嚣关在门外，只留此刻的专注与从容。`,
+        closer: (name, slogan) => `${name}——${slogan || "器物有光，日子有味"}。`,
+    },
+    toy: {
+        hook: (scene) => (scene ? `当一束光落进${scene.replace(/^在/, "")}，沉睡的奇幻灵感瞬间苏醒。` : `长大以后，依然需要一件能瞬间点亮心情的收藏级小确幸。`),
+        craft: (name, sell) => `${name}，用${sell}打磨每一处灵动神态与涂装光泽，近看每一毫米都是惊喜。`,
+        lifestyle: (_scene, audience) => `摆在书桌最显眼的角落，陪伴${audience || "每一个保持热爱的你"}，把平凡日常过成发光的梦。`,
+        closer: (name, slogan) => `${name}——${slogan || "把快乐摆上桌，陪你一起发光"}。`,
+    },
+    beauty: {
+        hook: (scene) => (scene ? `在${scene.replace(/^在/, "")}，柔和微光映出肌肤最本真的通透与光采。` : `真正动人的美，不是刻意修饰，而是由内而外透出的细腻光感。`),
+        craft: (name, sell) => `${name}，凝萃${sell}，轻触瞬间丝滑沁润，给肌肤一场克制而奢宠的日常仪式。`,
+        lifestyle: (_scene, audience) => `无需繁复步骤，让${audience || "精致优雅的你"}，在每一个近距离瞬间都自信从容。`,
+        closer: (name, slogan) => `${name}——${slogan || "光感新生，自信由内而外"}。`,
+    },
+    electronics: {
+        hook: (scene) => (scene ? `当世界在${scene.replace(/^在/, "")}安静下来，真正的旗舰工业美学才开始发声。` : `少一分冗余，多一分精准——好产品，第一眼便能看见克制的力量。`),
+        craft: (name, sell) => `${name}，以${sell}重塑精密结构与触感反馈，每一次交互都干脆利落、丝毫不拖泥带水。`,
+        lifestyle: (_scene, audience) => `无论专注创作还是沉浸独处，为${audience || "追求极致的你"}，把效率与质感同时拉满。`,
+        closer: (name, slogan) => `${name}——${slogan || "科技本该如此优雅"}。`,
+    },
+    food: {
+        hook: (scene) => (scene ? `在${scene.replace(/^在/, "")}，一缕诱人香气悄然散开，味蕾瞬间被唤醒。` : `治愈一整天的最好方式，往往藏在一口刚刚好的浓郁风味里。`),
+        craft: (name, sell) => `${name}，严选本味呈现${sell}，入口层次饱满分明，每一口都是让人停不下来的满足。`,
+        lifestyle: (_scene, audience) => `与家人分享或独自犒赏，为${audience || "懂吃懂生活的你"}，把寻常三餐过成值得回味的仪式。`,
+        closer: (name, slogan) => `${name}——${slogan || "一口就爱上，把好味道带回家"}。`,
+    },
+    general: {
+        hook: (scene) => (scene ? `在${scene.replace(/^在/, "")}，一件恰如其分的好物，足以悄然改变整个空间的质感。` : `真正改变生活质感的，往往不是宏大装饰，而是每天触手可及的那一件好物。`),
+        craft: (name, sell) => `${name}，以${sell}打磨每一处看不见的细节，简约耐看却处处藏着巧思。`,
+        lifestyle: (_scene, audience) => `自然融入日常起居，为${audience || "讲究生活美学的你"}，让每一次使用都成为享受。`,
+        closer: (name, slogan) => `${name}——${slogan || "小细节，大质感"}。`,
+    },
+};
+
+/** 构造发给 AI 广告文案导演的四幕商业旁白提示词（用于「✨ 自动配置」与「按主题生成台词」）。 */
+export function buildProductTvcNarrationPrompt(options: {
+    productName?: string;
+    sellingPoints?: string;
+    scene?: string;
+    audience?: string;
+    slogan?: string;
+    appearance?: string;
+    category?: ProductCategory;
+    tone?: ProductTvcTone;
+    segments?: number;
+    shotSeconds?: number;
+}): string {
+    const name = (options.productName || "精选单品").trim();
+    const sell = (options.sellingPoints || "细腻材质与高级质感").trim();
+    const scene = (options.scene || "高级生活场景").trim();
+    const audience = (options.audience || "品质生活人群").trim();
+    const slogan = (options.slogan || "").trim();
+    const appearance = (options.appearance || "").trim();
+    const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === (options.tone || "luxury")) || PRODUCT_TONE_OPTIONS[0];
+    const totalSec = Math.max(12, (options.segments || 4) * (options.shotSeconds || 6));
+    return [
+        `你是一线品牌（Apple / Aesop / Lululemon / 无印良品）首席广告文案导演。`,
+        `请严格根据下方这件商品的真实外观、材质、卖点与使用场景，撰写一段适配 ${totalSec} 秒商业宣传大片（共 4 幕）的中文品牌旁白配音稿：`,
+        `商品名：${name}`,
+        appearance ? `商品真实外观特征：${appearance}` : "",
+        `核心卖点：${sell}`,
+        `拍摄场景：${scene}`,
+        `目标人群：${audience}`,
+        slogan ? `品牌广告语：${slogan}` : "",
+        `商业调性：${toneMeta.label}`,
+        ``,
+        `严格要求：`,
+        `1. 输出 4 行，分别对应「开场情绪钩子」「材质工艺细节」「生活沉浸体验」「品牌升华收尾」，每行 22~36 字，总字数 100~135 字，念出来刚好铺满 ${totalSec} 秒、有留白有电影感；`,
+        `2. 每行必须严格以「旁白（情绪语气）：台词」开头（如「旁白（低沉温柔）：...」），严禁硬背参数列表、严禁电商叫卖腔（不要出现“家人们/买它/限时特惠”）；`,
+        `3. 只输出这 4 行台词，不要输出标题、序号或多余解释。`,
+    ]
+        .filter(Boolean)
+        .join("\n");
+}
+
 /**
  * 根据商品简报与商业调性，一键自动填充下半区全套成片参数：
- * 段数 / 时长 / 比例 / 转场 / 画风 / 智能配乐 / AI 品牌广告旁白台词 / 字幕风格 / 包装黑边与片头。
+ * 段数 / 时长 / 比例 / 转场 / 画风 / 智能配乐 / 四幕品牌广告旁白台词 / 字幕风格 / 包装黑边与片头。
  */
 export function buildProductProductionParams(options: {
     productName?: string;
@@ -797,9 +897,11 @@ export function buildProductProductionParams(options: {
     const name = (options.productName || "精选单品").trim();
     const sell = (options.sellingPoints || "细腻材质与高级质感").trim();
     const scene = (options.scene || "").trim();
+    const audience = (options.audience || "").trim();
     const slogan = (options.slogan || "").trim();
     const tone: ProductTvcTone = options.tone || "luxury";
     const resolvedCat = detectProductCategory(`${name} ${sell}`, options.category || "auto");
+    const tpl = CATEGORY_NARRATION_TEMPLATES[resolvedCat];
 
     const transition: ProductProductionParams["transition"] =
         tone === "kinetic" ? "none" : tone === "studio3d" ? "fade" : "dissolve";
@@ -808,13 +910,27 @@ export function buildProductProductionParams(options: {
     const subtitleStyle: ProductProductionParams["subtitleStyle"] =
         tone === "luxury" || tone === "studio3d" ? "minimal" : tone === "kinetic" ? "punch" : "outline";
     const letterbox = tone === "luxury";
-    const voiceTone =
-        tone === "luxury" ? "沉稳低沉" : tone === "kinetic" ? "干脆利落" : tone === "studio3d" ? "克制高级" : "温柔治愈";
-    const line1 = scene
-        ? `旁白（${voiceTone}）：在${scene.replace(/^在/, "")}，邂逅真正打动人心的好设计。`
-        : `旁白（${voiceTone}）：真正的好设计，从触碰的那一刻便与众不同。`;
-    const line2 = `旁白（${voiceTone}）：${name}，${sell.slice(0, 28)}。`;
-    const line3 = slogan ? `旁白（${voiceTone}）：${slogan}。` : "";
+    const moods: [string, string, string, string] =
+        tone === "luxury"
+            ? ["低沉温柔", "克制细腻", "舒缓沉浸", "笃定收束"]
+            : tone === "kinetic"
+              ? ["干脆利落", "节奏有力", "热烈生动", "铿锵收尾"]
+              : tone === "studio3d"
+                ? ["克制通透", "冷静精准", "从容流畅", "高级留白"]
+                : ["温柔治愈", "细腻轻声", "温暖松弛", "微笑收束"];
+
+    const cleanSell = sell
+        .split(/[、，,;；]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join("与") || "细腻材质与高级质感";
+    const narration = [
+        `旁白（${moods[0]}）：${tpl.hook(scene)}`,
+        `旁白（${moods[1]}）：${tpl.craft(name, cleanSell)}`,
+        `旁白（${moods[2]}）：${tpl.lifestyle(scene, audience)}`,
+        `旁白（${moods[3]}）：${tpl.closer(name, slogan)}`,
+    ].join("\n");
 
     return {
         segments: 4,
@@ -828,7 +944,7 @@ export function buildProductProductionParams(options: {
         voiceMode: "ai",
         voiceSpeed: tone === "kinetic" ? 1.15 : 1,
         voiceAmbient: 0.25,
-        narration: [line1, line2, line3].filter(Boolean).join("\n"),
+        narration,
         burnSubtitles: true,
         subtitleStyle,
         outroFade: true,

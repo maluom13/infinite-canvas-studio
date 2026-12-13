@@ -76,6 +76,7 @@ import {
     buildProductRecognizePrompt,
     buildProductTvcDirectorPrompt,
     buildProductTvcFallbackPlan,
+    buildProductTvcNarrationPrompt,
     detectProductCategory,
     parseProductRecognition,
     pickRandomTvcPreset,
@@ -2895,6 +2896,47 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
     );
 
+    const polishTvcNarrationWithAi = useCallback(
+        async (opts: {
+            productName?: string;
+            sellingPoints?: string;
+            scene?: string;
+            audience?: string;
+            slogan?: string;
+            appearance?: string;
+            category?: ProductCategory;
+            tone?: ProductTvcTone;
+        }) => {
+            const prompt = buildProductTvcNarrationPrompt({
+                ...opts,
+                segments: 4,
+                shotSeconds: 6,
+            });
+            try {
+                const res = await fetch("/local-director-plan", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
+                    body: JSON.stringify({ prompt }),
+                });
+                if (!res.ok) return false;
+                const data = (await res.json()) as { text?: string };
+                const lines = String(data.text || "")
+                    .split(/\r?\n/)
+                    .map((l) => l.trim().replace(/^[-*•\d.、\s]+/, ""))
+                    .filter((l) => /^旁白[（(][^）)]+[）)][:：]/.test(l))
+                    .slice(0, 4);
+                if (lines.length >= 3) {
+                    setAutoDraftNarration(lines.join("\n"));
+                    return true;
+                }
+            } catch {
+                // 保留高质量本地四幕模板旁白
+            }
+            return false;
+        },
+        [],
+    );
+
     const applyAutoProductionParams = useCallback(
         (
             override?: {
@@ -2903,21 +2945,24 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 scene?: string;
                 audience?: string;
                 slogan?: string;
+                appearance?: string;
                 category?: ProductCategory;
                 tone?: ProductTvcTone;
             },
             silent = false,
         ) => {
             if (autoFilmMode === "product") {
-                const params = buildProductProductionParams({
+                const merged = {
                     productName: override?.productName ?? tvcProductName,
                     sellingPoints: override?.sellingPoints ?? tvcSellingPoints,
                     scene: override?.scene ?? tvcScene,
                     audience: override?.audience ?? tvcAudience,
                     slogan: override?.slogan ?? tvcSlogan,
+                    appearance: override?.appearance ?? tvcAppearance,
                     category: override?.category ?? tvcCategory,
                     tone: override?.tone ?? tvcTone,
-                });
+                };
+                const params = buildProductProductionParams(merged);
                 setAutoSegments(params.segments);
                 setAutoShotSeconds(params.shotSeconds);
                 setAutoTakes(params.takes);
@@ -2936,10 +2981,26 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setAutoOutroFade(params.outroFade);
                 setAutoLetterbox(params.letterbox);
                 setAutoIntroTitle(params.introTitle);
+                // 自动挑选契合调性的主音色（不再留空「自动分配」）
+                if (!autoVoiceId) {
+                    const useCosy = autoVoiceEngine === "cosy" || (autoVoiceEngine === "auto" && autoVoiceCatalog.cosyReady);
+                    if (useCosy && autoVoiceCatalog.cosyVoices.length) {
+                        const preferRe = merged.tone === "luxury" || merged.tone === "studio3d" ? /男|沉|稳|播/ : /女|柔|甜|暖/;
+                        const picked = autoVoiceCatalog.cosyVoices.find((v) => preferRe.test(v)) || autoVoiceCatalog.cosyVoices[0];
+                        if (picked) setAutoVoiceId(picked);
+                    } else if (autoVoiceCatalog.edgeVoices.length) {
+                        const preferRe = merged.tone === "luxury" || merged.tone === "studio3d" ? /云扬|云希|男/ : /晓晓|晓伊|女/;
+                        const picked = autoVoiceCatalog.edgeVoices.find((v) => preferRe.test(v.label)) || autoVoiceCatalog.edgeVoices[0];
+                        if (picked) setAutoVoiceId(picked.id);
+                    }
+                }
                 setAutoDirectorPlan(null);
                 if (!silent) {
-                    message.success("✨ 已自动配置成片参数（4段×6s + 智能配乐 + AI品牌广告旁白 + 字幕包装）");
+                    message.success("✨ 已根据当前商品自动配置四幕大片参数 + 品牌旁白（AI 导演正在按商品外观深度定制文案…）");
                 }
+                void polishTvcNarrationWithAi(merged).then((ok) => {
+                    if (ok && !silent) message.success("✨ AI 广告导演已根据当前商品定制完四幕品牌旁白");
+                });
                 return;
             }
             if (autoFilmMode === "music") {
@@ -9363,7 +9424,19 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 onChange={(val: "none" | "ai" | "custom") => {
                                     setAutoVoiceMode(val);
                                     if (val === "ai" && !autoDraftNarration.trim()) {
-                                        setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
+                                        setAutoDraftNarration(
+                                            autoFilmMode === "product"
+                                                ? buildProductProductionParams({
+                                                      productName: tvcProductName,
+                                                      sellingPoints: tvcSellingPoints,
+                                                      scene: tvcScene,
+                                                      audience: tvcAudience,
+                                                      slogan: tvcSlogan,
+                                                      category: tvcCategory,
+                                                      tone: tvcTone,
+                                                  }).narration
+                                                : buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)),
+                                        );
                                     }
                                 }}
                                 options={[
@@ -9444,7 +9517,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         />
                                     </div>
                                 </div>
-                                {autoCharacters.length > 0 ? (
+                                {autoFilmMode !== "product" && autoCharacters.length > 0 ? (
                                     <div className="space-y-1">
                                         <div className="text-[11px] text-stone-400">分角色独立音色（留空自动轮换，与台词里的角色名对应）</div>
                                         <div className="grid grid-cols-2 gap-1.5">
@@ -9485,13 +9558,31 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         <button
                                             type="button"
                                             className="cursor-pointer text-blue-500 hover:underline"
-                                            onClick={() => setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)))}
+                                            onClick={() => {
+                                                if (autoFilmMode === "product") {
+                                                    const merged = {
+                                                        productName: tvcProductName,
+                                                        sellingPoints: tvcSellingPoints,
+                                                        scene: tvcScene,
+                                                        audience: tvcAudience,
+                                                        slogan: tvcSlogan,
+                                                        category: tvcCategory,
+                                                        tone: tvcTone,
+                                                    };
+                                                    setAutoDraftNarration(buildProductProductionParams(merged).narration);
+                                                    void polishTvcNarrationWithAi(merged).then((ok) => {
+                                                        if (ok) message.success("✨ AI 广告导演已重写四幕品牌旁白");
+                                                    });
+                                                } else {
+                                                    setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
+                                                }
+                                            }}
                                         >
-                                            按主题生成台词
+                                            {autoFilmMode === "product" ? "AI 重写四幕广告旁白" : "按主题生成台词"}
                                         </button>
                                     </div>
                                     <Input.TextArea
-                                        rows={2}
+                                        rows={4}
                                         value={autoDraftNarration}
                                         onChange={(e) => setAutoDraftNarration(e.target.value)}
                                         placeholder="例如：&#10;旁白（低沉）：雨夜老街，所有秘密都在今夜摊牌。&#10;主角（压低声音）：东西带来了吗？"

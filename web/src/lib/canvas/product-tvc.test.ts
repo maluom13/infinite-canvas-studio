@@ -37,7 +37,8 @@ test("商品大片：SLCT 商业导演提示词、四幕兜底分镜与绝对锁
     });
     assert.match(prompt, /SLCT/);
     assert.match(prompt, /云朵白鹅绒被/);
-    assert.match(prompt, /严格保持参考图中商品的造型/);
+    assert.match(prompt, /严格锁定首帧与参考图中商品的几何造型/);
+    assert.match(prompt, /ARRI Alexa Mini LF/);
 
     const plan = buildProductTvcFallbackPlan({
         productName: "星光保温杯",
@@ -117,5 +118,7 @@ test("商品大片：AI 商品识别提示词/解析、随机卖点场景与补�
     assert.equal(prodParams.matchBgm, true);
     assert.equal(prodParams.burnSubtitles, true);
     assert.match(prodParams.narration, /青釉胡桃木马克杯/);
+    assert.equal(prodParams.narration.split("\n").length, 4);
+    assert.ok(prodParams.narration.length >= 90);
     assert.equal(prodParams.introTitle, "器物有光");
 });
