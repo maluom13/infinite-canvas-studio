@@ -72,6 +72,7 @@ import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
 import {
     buildProductBriefExtras,
     buildProductKeyframePrompt,
+    buildProductProductionParams,
     buildProductRecognizePrompt,
     buildProductTvcDirectorPrompt,
     buildProductTvcFallbackPlan,
@@ -2894,6 +2895,114 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
     );
 
+    const applyAutoProductionParams = useCallback(
+        (
+            override?: {
+                productName?: string;
+                sellingPoints?: string;
+                scene?: string;
+                audience?: string;
+                slogan?: string;
+                category?: ProductCategory;
+                tone?: ProductTvcTone;
+            },
+            silent = false,
+        ) => {
+            if (autoFilmMode === "product") {
+                const params = buildProductProductionParams({
+                    productName: override?.productName ?? tvcProductName,
+                    sellingPoints: override?.sellingPoints ?? tvcSellingPoints,
+                    scene: override?.scene ?? tvcScene,
+                    audience: override?.audience ?? tvcAudience,
+                    slogan: override?.slogan ?? tvcSlogan,
+                    category: override?.category ?? tvcCategory,
+                    tone: override?.tone ?? tvcTone,
+                });
+                setAutoSegments(params.segments);
+                setAutoShotSeconds(params.shotSeconds);
+                setAutoTakes(params.takes);
+                setAutoPickBeforeStitch(params.pickBeforeStitch);
+                setAutoRatio(params.ratio);
+                setAutoTransition(params.transition);
+                setAutoVisualStyle(params.visualStyle);
+                setAutoMusicNodeId("");
+                setAutoMatchBgm(params.matchBgm);
+                setAutoVoiceMode(params.voiceMode);
+                setAutoVoiceSpeed(params.voiceSpeed);
+                setAutoVoiceAmbient(params.voiceAmbient);
+                setAutoDraftNarration(params.narration);
+                setAutoBurnSubtitles(params.burnSubtitles);
+                setAutoSubtitleStyle(params.subtitleStyle);
+                setAutoOutroFade(params.outroFade);
+                setAutoLetterbox(params.letterbox);
+                setAutoIntroTitle(params.introTitle);
+                setAutoDirectorPlan(null);
+                if (!silent) {
+                    message.success("✨ 已自动配置成片参数（4段×6s + 智能配乐 + AI品牌广告旁白 + 字幕包装）");
+                }
+                return;
+            }
+            if (autoFilmMode === "music") {
+                setAutoSegments(mvAnalysis?.segments?.length || 4);
+                setAutoShotSeconds(6);
+                setAutoTakes(1);
+                setAutoPickBeforeStitch(false);
+                setAutoRatio("16:9");
+                setAutoTransition("dissolve");
+                setAutoBurnSubtitles(true);
+                setAutoSubtitleStyle("outline");
+                setAutoOutroFade(true);
+                setAutoLetterbox(false);
+                if (mvTrackName.trim()) setAutoIntroTitle(mvTrackName.trim().slice(0, 12));
+                setAutoDirectorPlan(null);
+                if (!silent) {
+                    message.success("✨ 已自动配置 MV 成片参数（节拍段数 + 平滑叠化 + 字幕与片尾渐隐）");
+                }
+                return;
+            }
+            const genre = detectFilmGenre(autoPremise, autoGenre);
+            setAutoSegments(4);
+            setAutoShotSeconds(6);
+            setAutoTakes(1);
+            setAutoPickBeforeStitch(false);
+            setAutoRatio("16:9");
+            setAutoTransition("auto");
+            setAutoMusicNodeId("");
+            setAutoMatchBgm(true);
+            setAutoVoiceMode("ai");
+            setAutoVoiceSpeed(1);
+            setAutoVoiceAmbient(0.25);
+            setAutoDraftNarration(buildFilmNarration(autoPremise, genre));
+            setAutoBurnSubtitles(true);
+            setAutoSubtitleStyle("outline");
+            setAutoOutroFade(true);
+            setAutoLetterbox(true);
+            if (!autoIntroTitle.trim() && autoPremise.trim()) {
+                setAutoIntroTitle(autoPremise.trim().slice(0, 8));
+            }
+            setAutoDirectorPlan(null);
+            if (!silent) {
+                message.success("✨ 已自动配置电影成片参数（智能配乐 + AI 旁白台词 + 院线包装）");
+            }
+        },
+        [
+            autoFilmMode,
+            tvcProductName,
+            tvcSellingPoints,
+            tvcScene,
+            tvcAudience,
+            tvcSlogan,
+            tvcCategory,
+            tvcTone,
+            mvAnalysis,
+            mvTrackName,
+            autoPremise,
+            autoGenre,
+            autoIntroTitle,
+            message,
+        ],
+    );
+
     const recognizeTvcProduct = useCallback(
         async (source?: { file?: File | null; nodeId?: string; fileName?: string }) => {
             const file = source?.file !== undefined ? source.file : tvcImageFile;
@@ -2976,10 +3085,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     setTvcSlogan(parsed.slogan);
                     setTvcAppearance(parsed.appearance || "");
                     setTvcTone(parsed.tone);
-                    setAutoIntroTitle(parsed.slogan.slice(0, 10));
+                    applyAutoProductionParams(parsed, true);
                     setAutoDirectorPlan(null);
                     setBoardCards([]);
-                    setTvcRecognizeNote(`✨ 已识别：${parsed.productName}（已自动填入卖点、场景与调性）`);
+                    setTvcRecognizeNote(`✨ 已识别：${parsed.productName}（已自动填好卖点、场景、AI 旁白与全套成片参数）`);
                 } else {
                     const cleanBase = fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
                     const cat = detectProductCategory(cleanBase, tvcCategory);
@@ -2991,7 +3100,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     setTvcAudience(fallback.audience);
                     setTvcSlogan(fallback.slogan);
                     setTvcTone(fallback.tone);
-                    setTvcRecognizeNote(`已按品类智能推荐卖点与场景（可随时点随机换一批）`);
+                    applyAutoProductionParams(fallback, true);
+                    setTvcRecognizeNote(`已按品类自动填充卖点、场景与全套成片参数（可随时点随机换一批）`);
                 }
             } catch (err) {
                 setTvcRecognizeNote(err instanceof Error ? `识别未完成：${err.message}` : "识别未完成，可手动填写或点随机");
@@ -4266,10 +4376,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setTvcAudience(brief.audience);
                 setTvcSlogan(brief.slogan);
                 setTvcTone(brief.tone);
-                setAutoIntroTitle(brief.slogan.slice(0, 10));
-                setAutoSegments(4);
-                setAutoOutroFade(true);
-                setAutoMatchBgm(true);
+                applyAutoProductionParams(brief, true);
                 setAutoDirectorPlan(null);
                 setBoardCards([]);
                 if (!startImmediately) {
@@ -4301,12 +4408,21 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setTvcAppearance("");
             setTvcCategory(pick.category);
             setTvcTone(pick.tone);
+            applyAutoProductionParams(
+                {
+                    productName: pick.productName,
+                    sellingPoints: pick.sellingPoints,
+                    scene: extraBrief.scene,
+                    audience: extraBrief.audience,
+                    slogan: extraBrief.slogan,
+                    category: pick.category,
+                    tone: pick.tone,
+                },
+                true,
+            );
             setAutoVisualStyle(pick.visualStyle);
             setAutoRatio(pick.ratio);
             setAutoIntroTitle(pick.introTitle);
-            setAutoSegments(4);
-            setAutoOutroFade(true);
-            setAutoMatchBgm(true);
             setAutoDirectorPlan(null);
             setBoardCards([]);
             if (!startImmediately) {
@@ -8866,6 +8982,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         </div>
                         {!autoTemplateSaving ? (
                             <div className="flex shrink-0 items-center gap-1">
+                                <Button size="small" type="primary" ghost onClick={() => applyAutoProductionParams()}>✨ 自动配置</Button>
                                 <Button size="small" onClick={() => void triggerRandomSmartFilm(false)}>🎲 随机全套</Button>
                                 <Button size="small" onClick={() => setAutoTemplateSaving(true)}>存为模板</Button>
                                 {autoSelectedTemplateId ? (

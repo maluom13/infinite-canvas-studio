@@ -4,6 +4,7 @@ import test from "node:test";
 import {
     buildProductBriefExtras,
     buildProductKeyframePrompt,
+    buildProductProductionParams,
     buildProductRecognizePrompt,
     buildProductTvcDirectorPrompt,
     buildProductTvcFallbackPlan,
@@ -102,4 +103,19 @@ test("商品大片：AI 商品识别提示词/解析、随机卖点场景与补�
     assert.match(extras, /主拍摄场景：晨光窗边咖啡台/);
     assert.match(extras, /目标人群：咖啡生活爱好者/);
     assert.match(extras, /外观要点：磨砂青釉陶瓷配胡桃木手柄/);
+
+    const prodParams = buildProductProductionParams({
+        productName: parsed.productName,
+        sellingPoints: parsed.sellingPoints,
+        scene: parsed.scene,
+        slogan: parsed.slogan,
+        category: parsed.category,
+        tone: parsed.tone,
+    });
+    assert.equal(prodParams.segments, 4);
+    assert.equal(prodParams.voiceMode, "ai");
+    assert.equal(prodParams.matchBgm, true);
+    assert.equal(prodParams.burnSubtitles, true);
+    assert.match(prodParams.narration, /青釉胡桃木马克杯/);
+    assert.equal(prodParams.introTitle, "器物有光");
 });

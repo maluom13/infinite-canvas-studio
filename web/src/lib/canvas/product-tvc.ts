@@ -761,6 +761,82 @@ export function buildProductBriefExtras(brief: { scene?: string; audience?: stri
         .join("；");
 }
 
+export type ProductProductionParams = {
+    segments: number;
+    shotSeconds: 5 | 6 | 8 | 10;
+    takes: number;
+    pickBeforeStitch: boolean;
+    ratio: "16:9" | "9:16" | "1:1";
+    transition: "auto" | "none" | "fade" | "dissolve";
+    visualStyle: FilmVisualStyle;
+    matchBgm: boolean;
+    voiceMode: "none" | "ai" | "custom";
+    voiceSpeed: number;
+    voiceAmbient: number;
+    narration: string;
+    burnSubtitles: boolean;
+    subtitleStyle: "outline" | "bar" | "punch" | "yellow" | "minimal";
+    outroFade: boolean;
+    letterbox: boolean;
+    introTitle: string;
+};
+
+/**
+ * 根据商品简报与商业调性，一键自动填充下半区全套成片参数：
+ * 段数 / 时长 / 比例 / 转场 / 画风 / 智能配乐 / AI 品牌广告旁白台词 / 字幕风格 / 包装黑边与片头。
+ */
+export function buildProductProductionParams(options: {
+    productName?: string;
+    sellingPoints?: string;
+    scene?: string;
+    audience?: string;
+    slogan?: string;
+    category?: ProductCategory;
+    tone?: ProductTvcTone;
+}): ProductProductionParams {
+    const name = (options.productName || "精选单品").trim();
+    const sell = (options.sellingPoints || "细腻材质与高级质感").trim();
+    const scene = (options.scene || "").trim();
+    const slogan = (options.slogan || "").trim();
+    const tone: ProductTvcTone = options.tone || "luxury";
+    const resolvedCat = detectProductCategory(`${name} ${sell}`, options.category || "auto");
+
+    const transition: ProductProductionParams["transition"] =
+        tone === "kinetic" ? "none" : tone === "studio3d" ? "fade" : "dissolve";
+    const visualStyle: FilmVisualStyle =
+        resolvedCat === "toy" && tone === "studio3d" ? "pixar3d" : "realistic";
+    const subtitleStyle: ProductProductionParams["subtitleStyle"] =
+        tone === "luxury" || tone === "studio3d" ? "minimal" : tone === "kinetic" ? "punch" : "outline";
+    const letterbox = tone === "luxury";
+    const voiceTone =
+        tone === "luxury" ? "沉稳低沉" : tone === "kinetic" ? "干脆利落" : tone === "studio3d" ? "克制高级" : "温柔治愈";
+    const line1 = scene
+        ? `旁白（${voiceTone}）：在${scene.replace(/^在/, "")}，邂逅真正打动人心的好设计。`
+        : `旁白（${voiceTone}）：真正的好设计，从触碰的那一刻便与众不同。`;
+    const line2 = `旁白（${voiceTone}）：${name}，${sell.slice(0, 28)}。`;
+    const line3 = slogan ? `旁白（${voiceTone}）：${slogan}。` : "";
+
+    return {
+        segments: 4,
+        shotSeconds: 6,
+        takes: 1,
+        pickBeforeStitch: false,
+        ratio: "16:9",
+        transition,
+        visualStyle,
+        matchBgm: true,
+        voiceMode: "ai",
+        voiceSpeed: tone === "kinetic" ? 1.15 : 1,
+        voiceAmbient: 0.25,
+        narration: [line1, line2, line3].filter(Boolean).join("\n"),
+        burnSubtitles: true,
+        subtitleStyle,
+        outroFade: true,
+        letterbox,
+        introTitle: (slogan || name).slice(0, 12),
+    };
+}
+
 /** 随机抽取一套商品大片灵感全套（避免连续重复）。 */
 export function pickRandomTvcPreset(excludeName?: string): RandomTvcPreset {
     const pool = excludeName ? RANDOM_TVC_POOL.filter((item) => item.productName !== excludeName) : RANDOM_TVC_POOL;
