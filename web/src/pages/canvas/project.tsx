@@ -1,3 +1,4 @@
+import { creatorBrief, creatorMemoryKey, reviewProductClip } from "@/lib/canvas/product-creator";
 import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistency";
 
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
@@ -424,6 +425,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [tvcImageFile, setTvcImageFile] = useState<File | null>(null);
     const [tvcImageNodeId, setTvcImageNodeId] = useState("");
     const [tvcPreviewUrl, setTvcPreviewUrl] = useState("");
+    const [ugc, setUgc] = useState(false);
+    const [autoReview, setAutoReview] = useState(false);
+    const [creatorMemory, setCreatorMemory] = useState(() => localStorage.getItem(creatorMemoryKey) || "");
+    const [memoryDraft, setMemoryDraft] = useState(creatorMemory);
+    const creatorNotes = creatorBrief(ugc, creatorMemory);
     const [showProductAudio, setShowProductAudio] = useState(false);
     function editProductBrief<T>(setter: (value: T) => void, value: T) {
         setter(value);
@@ -2927,7 +2933,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const prompt = buildProductTvcNarrationPrompt({
                 ...opts,
                 variation: request - 1,
-            });
+            }) + "\n" + creatorNotes;
             try {
                 const res = await fetch("/local-director-plan", {
                     method: "POST",
@@ -2950,7 +2956,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
             return false;
         },
-        [],
+        [creatorNotes],
     );
 
     const applyAutoProductionParams = useCallback(
@@ -2983,7 +2989,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setAutoShotSeconds(params.shotSeconds);
                 setAutoTakes(params.takes);
                 setAutoPickBeforeStitch(params.pickBeforeStitch);
-                setAutoRatio(params.ratio);
+                setAutoRatio(ugc ? "9:16" : params.ratio);
                 setAutoTransition(params.transition);
                 setAutoVisualStyle(params.visualStyle);
                 setAutoMusicNodeId("");
@@ -3070,7 +3076,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             tvcAudience,
             tvcSlogan,
             tvcCategory,
-            tvcTone,
+            tvcTone, ugc, polishTvcNarrationWithAi,
             mvAnalysis,
             mvTrackName,
             autoPremise,
@@ -3113,7 +3119,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                 }
                 if (!dataUrl) throw new Error("未能读取商品图内容");
-                const prompt = buildProductRecognizePrompt(fileName);
+                const prompt = buildProductRecognizePrompt(fileName) + "\n" + creatorNotes;
                 let raw = "";
                 try {
                     const res = await fetch("/local-product-recognize", {
@@ -3167,7 +3173,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     setAutoShotSeconds(6);
                     setAutoTakes(1);
                     setAutoPickBeforeStitch(false);
-                    if (parsed.ratio) setAutoRatio(parsed.ratio);
+                    if (ugc) setAutoRatio("9:16"); else if (parsed.ratio) setAutoRatio(parsed.ratio);
                     if (parsed.transition) setAutoTransition(parsed.transition);
                     if (parsed.visualStyle) setAutoVisualStyle(parsed.visualStyle);
                     setAutoMusicNodeId("");
@@ -3216,7 +3222,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setTvcRecognizing(false);
             }
         },
-        [tvcImageFile, tvcImageNodeId, tvcCategory, effectiveConfig, message],
+        [creatorNotes, ugc, applyAutoProductionParams, tvcImageFile, tvcImageNodeId, tvcCategory, effectiveConfig, message],
     );
 
     const autoShortFilm = useCallback(async (
@@ -3258,7 +3264,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const effTvcCategory = productOverride?.category ?? tvcCategory;
         const effTvcTone = productOverride?.tone ?? tvcTone;
         const effTvcFullSelling = [
-            effTvcSelling,
+            effTvcSelling, creatorNotes,
             buildProductBriefExtras({ scene: effTvcScene, audience: effTvcAudience, slogan: effTvcSlogan, appearance: effTvcAppearance }),
         ].filter(Boolean).join("；");
         if (isProductRun && !effTvcFile && !effTvcNodeId) {
@@ -3823,7 +3829,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
 
             const configs = shots.map((shot, index) => {
-                const fullSeg = isProductRun ? buildProductMotionPrompt(shot, effTvcName, effTvcAppearance, effTvcScene, effectiveShotSeconds, runRatio) : assembleCinemaPrompt({
+                const fullSeg = isProductRun ? buildProductMotionPrompt(shot, effTvcName, effTvcAppearance, effTvcScene, effectiveShotSeconds, runRatio) + "\n" + creatorNotes : assembleCinemaPrompt({
                     shotPrompt: shot.prompt,
                     scene: sceneText,
                     genre,
@@ -4182,12 +4188,31 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     : {}),
             };
             const hasMultiTakes = segmentTakes.some((seg) => seg.takes.length > 1);
-            if (autoPickBeforeStitch && hasMultiTakes) {
+            const reviewEnabled = isProductRun && autoReview;
+            if (reviewEnabled) {
+                const source = effTvcFile || await readStoredBlob(productRefNode?.metadata?.storageKey, productRefNode?.metadata?.content).catch(() => null);
+                let reviewed = 0;
+                const total = segmentTakes.reduce((sum, seg) => sum + seg.takes.length, 0);
+                for (const seg of segmentTakes) {
+                    seg.reviews = {};
+                    for (const take of seg.takes) {
+                        jobsStore.updateJob(jobId, { detail: "Codex 抽帧审片 " + (++reviewed) + "/" + total, progress: 85 });
+                        try {
+                            const clip = await readStoredBlob(take.metadata?.storageKey, take.metadata?.content);
+                            if (!clip || !source) throw new Error("缺少素材");
+                            seg.reviews[take.id] = await reviewProductClip(source, clip);
+                        } catch {
+                            seg.reviews[take.id] = { status: "未完成", note: "无法读取素材或连接 Codex，请手动核对" };
+                        }
+                    }
+                }
+            }
+            if (reviewEnabled || (autoPickBeforeStitch && hasMultiTakes)) {
                 filmSelectContextRef.current = filmCtx;
                 setFilmSelectSegments(segmentTakes);
                 setFilmSelectOpen(true);
                 jobsStore.updateJob(jobId, { detail: `已生成 ${segmentTakes.length} 段多候选，等待挑片合成…`, progress: 86 });
-                message.success("所有分镜候选已出片！请在弹窗里播放对比，挑出每段最好的一条后一键合成。");
+                message.success(reviewEnabled ? "请核对审片结果后再合成" : "请挑选每段的最佳候选后合成");
                 return;
             }
             await finalizeSmartFilm(results, filmCtx);
@@ -4197,7 +4222,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const openDirectorBoard = useCallback(async (forceReplan = false) => {
@@ -4231,7 +4256,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             if (autoFilmMode === "product") {
                 const segCount = Math.max(1, Math.min(12, Math.round(autoSegments || 4)));
                 const fullSelling = [
-                    tvcSellingPoints.trim(),
+                    tvcSellingPoints.trim(), creatorNotes,
                     buildProductBriefExtras({ scene: tvcScene, audience: tvcAudience, slogan: tvcSlogan, appearance: tvcAppearance }),
                 ].filter(Boolean).join("；");
                 const promptText = buildProductTvcDirectorPrompt({
@@ -4335,7 +4360,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         } finally {
             setAutoPlanning(false);
         }
-    }, [autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, mvAnalysis, mvTrackFile, mvTrackNodeId, mvStartOffsetSec, mvCustomLyrics, mvMode, autoGenre, autoVisualStyle, autoRatio, autoShotSeconds, autoCharacters, autoSegments, boardCards.length, analyzeMvTrack, message]);
+    }, [creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, mvAnalysis, mvTrackFile, mvTrackNodeId, mvStartOffsetSec, mvCustomLyrics, mvMode, autoGenre, autoVisualStyle, autoRatio, autoShotSeconds, autoCharacters, autoSegments, boardCards.length, analyzeMvTrack, message]);
 
     const generateBoardKeyframe = useCallback(async (cardId: string, snapshot?: StoryboardCardState[]) => {
         const list = snapshot || boardCards;
@@ -4362,7 +4387,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                   total: list.length,
                   productName: tvcProductName,
                   sellingPoints: [
-                      tvcSellingPoints.trim(),
+                      tvcSellingPoints.trim(), creatorNotes,
                       buildProductBriefExtras({ scene: tvcScene, audience: tvcAudience, slogan: tvcSlogan, appearance: tvcAppearance }),
                   ].filter(Boolean).join("；"),
                   tone: tvcTone,
@@ -4430,7 +4455,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const err = error instanceof Error ? error.message : "首帧图生成失败";
             setBoardCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, generating: false, error: err } : c)));
         }
-    }, [boardCards, autoImageModel, effectiveConfig, autoRatio, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, autoGenre, autoVisualStyle, mvMode, autoCharacters, isAiConfigReady, message]);
+    }, [creatorNotes, boardCards, autoImageModel, effectiveConfig, autoRatio, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, autoGenre, autoVisualStyle, mvMode, autoCharacters, isAiConfigReady, message]);
 
     const generateAllBoardKeyframes = useCallback(async () => {
         if (!boardCards.length) return;
@@ -8880,6 +8905,35 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     </div>
 
                     {autoFilmMode === "product" ? (
+                        <div className="space-y-3">
+                            <div className="space-y-2 rounded-lg border border-stone-500/30 p-3">
+                                <div className="flex flex-wrap items-center gap-3">
+                                    <Segmented disabled={tvcRecognizing} value={ugc ? "ugc" : "tvc"} options={[{ label:"品牌广告", value:"tvc" },{ label:"真人带货 UGC", value:"ugc" }]} onChange={v => {
+                                        editProductBrief(setUgc, v === "ugc");
+                                        if (v === "ugc") {
+                                            setAutoRatio("9:16");
+                                            setAutoVoiceMode("ai");
+                                            setShowProductAudio(true);
+                                        }
+                                    }} />
+                                    <label className="flex items-center gap-2"><input type="checkbox" checked={autoReview} onChange={e=>setAutoReview(e.target.checked)} />Codex 自动审片</label>
+                                </div>
+                                {ugc && <p className="text-xs opacity-75">竖屏生活演示 · 第一人称旁白。已有台词会保留，可在配音区点击 AI 重写。</p>}
+                                {autoReview && <p className="text-xs opacity-75">每条候选将商品原图和首中尾帧发给 Codex 对比，消耗模型额度。审片后由你确认合成。</p>}
+                                <details>
+                                    <summary className="cursor-pointer">商品创作偏好 · {creatorMemory ? "已记住" : "未设置"}</summary>
+                                    <textarea className="my-2 w-full rounded border border-stone-500/40 bg-transparent p-2" maxLength={500} value={memoryDraft} onChange={e=>setMemoryDraft(e.target.value)} placeholder="例如：少用广告腔，先拍使用动作，再说卖点" />
+                                    <div className="flex items-center gap-2">
+                                        <Button size="small" disabled={tvcRecognizing} onClick={()=>{
+                                            localStorage.setItem(creatorMemoryKey, memoryDraft.trim());
+                                            editProductBrief(setCreatorMemory, memoryDraft.trim());
+                                            message.success("偏好已保存到当前浏览器");
+                                        }}>记住偏好</Button>
+                                        <Button size="small" onClick={()=>{localStorage.removeItem(creatorMemoryKey);setMemoryDraft("");editProductBrief(setCreatorMemory,"");}}>清除</Button>
+                                        <span className="text-xs opacity-70">此浏览器的商品项目共用，会随生成提示词发送。</span>
+                                    </div>
+                                </details>
+                            </div>
                         <ProductTvcPanel
                             productName={tvcProductName}
                             sellingPoints={tvcSellingPoints}
@@ -8983,6 +9037,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 setBoardCards([]);
                             }}
                         />
+                        </div>
                     ) : null}
 
                     {autoFilmMode === "music" ? (

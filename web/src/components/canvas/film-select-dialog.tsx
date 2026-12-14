@@ -1,3 +1,4 @@
+import type { Review } from "@/lib/canvas/product-creator";
 import { useEffect, useState } from "react";
 import { Button, Modal, Tag } from "antd";
 import { Check, Film } from "lucide-react";
@@ -9,6 +10,7 @@ export type FilmSegmentCandidates = {
     segmentIndex: number;
     title: string;
     takes: CanvasNodeData[];
+    reviews?: Record<string, Review>;
 };
 
 type Props = {
@@ -32,7 +34,8 @@ export function FilmSelectDialog({ open, segments, onClose, onStitch }: Props) {
         if (!open) return;
         const init: Record<number, string> = {};
         for (const seg of segments) {
-            if (seg.takes[0]) init[seg.segmentIndex] = seg.takes[0].id;
+            const best = seg.takes.find(n=>seg.reviews?.[n.id]?.status === "通过") || seg.takes[0];
+            if (best) init[seg.segmentIndex] = best.id;
         }
         setSelectedBySegment(init);
     }, [open, segments]);
@@ -126,6 +129,7 @@ export function FilmSelectDialog({ open, segments, onClose, onStitch }: Props) {
                             </div>
                             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-4">
                                 {seg.takes.map((node, takeIdx) => {
+                                    const review = seg.reviews?.[node.id];
                                     const active = node.id === selectedId;
                                     const src = videoUrls[node.id] || "";
                                     const sec = node.metadata?.durationMs ? `${(node.metadata.durationMs / 1000).toFixed(1)}s` : "";
@@ -141,6 +145,7 @@ export function FilmSelectDialog({ open, segments, onClose, onStitch }: Props) {
                                                     : "border-stone-200 hover:border-stone-400 dark:border-white/15 dark:hover:border-white/35"
                                             }`}
                                         >
+                                            {review && <p className={"p-2 text-xs " + (review.status === "通过" ? "text-emerald-500" : "text-red-500")}>{review.status} · {review.note}</p>}
                                             <div className="relative aspect-video w-full bg-black">
                                                 {src ? (
                                                     <video
