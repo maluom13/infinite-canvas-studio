@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+    buildProductTvcNarrationPrompt,
     buildProductBriefExtras,
     buildProductKeyframePrompt,
     buildProductMotionPrompt,
@@ -135,4 +136,13 @@ test("商品大片：AI 商品识别提示词/解析、随机卖点场景与补�
     assert.equal(prodParams.narration.split("\n").length, 4);
     assert.ok(prodParams.narration.length >= 90);
     assert.equal(prodParams.introTitle, "器物有光");
+});
+
+test("广告重写按时长分配字数并切换叙述视角", () => {
+    const prompts = Array.from({length: 5}, (_, variation) => buildProductTvcNarrationPrompt({
+        productName: "外套", variation, previous: "旧开场", segments: 3, shotSeconds: 8,
+    }));
+    assert.equal(new Set(prompts).size, 5);
+    assert.match(prompts[0], /旧开场/);
+    assert.match(prompts[0], /72 字/);
 });

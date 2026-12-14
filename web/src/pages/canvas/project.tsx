@@ -2908,6 +2908,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
     );
 
+    const narrationVariation = useRef(0);
     const polishTvcNarrationWithAi = useCallback(
         async (opts: {
             productName?: string;
@@ -2918,11 +2919,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
             appearance?: string;
             category?: ProductCategory;
             tone?: ProductTvcTone;
+            segments?: number;
+            shotSeconds?: number;
+            previous?: string;
         }) => {
+            const request = ++narrationVariation.current;
             const prompt = buildProductTvcNarrationPrompt({
                 ...opts,
-                segments: 4,
-                shotSeconds: 6,
+                variation: request - 1,
             });
             try {
                 const res = await fetch("/local-director-plan", {
@@ -2937,7 +2941,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     .map((l) => l.trim().replace(/^[-*•\d.、\s]+/, ""))
                     .filter((l) => /^旁白[（(][^）)]+[）)][:：]/.test(l))
                     .slice(0, 4);
-                if (lines.length >= 3) {
+                if (lines.length === 4 && request === narrationVariation.current) {
                     setAutoDraftNarration(lines.join("\n"));
                     return true;
                 }
@@ -3010,7 +3014,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 if (!silent) {
                     message.success("✨ 已根据当前商品自动配置四幕大片参数 + 品牌旁白（AI 导演正在按商品外观深度定制文案…）");
                 }
-                void polishTvcNarrationWithAi(merged).then((ok) => {
+                void polishTvcNarrationWithAi({ ...merged, segments: params.segments, shotSeconds: params.shotSeconds }).then((ok) => {
                     if (ok && !silent) message.success("✨ AI 广告导演已根据当前商品定制完四幕品牌旁白");
                 });
                 return;
@@ -9623,16 +9627,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                                         category: tvcCategory,
                                                         tone: tvcTone,
                                                     };
-                                                    setAutoDraftNarration(buildProductProductionParams(merged).narration);
-                                                    void polishTvcNarrationWithAi(merged).then((ok) => {
-                                                        if (ok) message.success("✨ AI 广告导演已重写四幕品牌旁白");
+                                                    void polishTvcNarrationWithAi({ ...merged, previous: autoDraftNarration, segments: autoSegments, shotSeconds: autoShotSeconds }).then((ok) => {
+                                                        if (ok) message.success("已换角度重写旁白");
+                                                        else message.info("本次未应用新稿，已保留当前台词");
                                                     });
                                                 } else {
                                                     setAutoDraftNarration(buildFilmNarration(autoPremise, detectFilmGenre(autoPremise, autoGenre)));
                                                 }
                                             }}
                                         >
-                                            {autoFilmMode === "product" ? "AI 重写四幕广告旁白" : "按主题生成台词"}
+                                            {autoFilmMode === "product" ? "AI 换个角度重写" : "按主题生成台词"}
                                         </button>
                                     </div>
                                     <Input.TextArea

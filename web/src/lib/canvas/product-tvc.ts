@@ -419,7 +419,8 @@ export function buildProductTvcDirectorPrompt(options: {
         "按所选镜数分配内容：先让观众看清商品轮廓，再用侧光揭示一处可辨识的工艺，然后在真实环境展示用途，最后回到完整商品并留出干净背景。镜数少时合并目的，镜数多时各拍不同细节。",
         "一个镜头只演示一个可见变化。机位移动时商品保持稳定；演示商品动作时固定镜头。避免给出备选动作、无关装饰、参数堆砌和抽象赞美。没有依据时不加人物、手、水雾或特效。",
         "只输出合法 JSON。shots 按顺序写满 " + segments + " 项，每项填入具体画面，不照抄格式说明。",
-        JSON.stringify({ title: "短片名", style: "统一的场景、主光和色调", hero: "", rival: "", narration: "四句自然旁白，每行以旁白：开头", shots: [shot] }),
+        narrationGuide,
+        JSON.stringify({ title: "短片名", style: "统一的场景、主光和色调", hero: "", rival: "", narration: "四句自然旁白，每行以旁白（语气）：开头", shots: [shot] }),
     ].join("\n");
 }
 
@@ -725,6 +726,15 @@ export function randomizeProductBrief(options: {
 }
 
 /** 发给视觉模型的商品识别 + 商业广告全案规划提示词（Product Identity Sheet + Director TVC Spec）。 */
+const narrationGuide = "用可直接说出口的中文。抓住一个真实生活困扰或小习惯，让一处商品细节回应它。画面已有的颜色、动作、光线不用逐一解说。长短句交替，至少一句短到一口气能说完，留给环境声停顿。避免晨光开头、排比、空泛升华和虚构功效。";
+const narrationAngles = [
+    "第一人称生活独白，从一个有点矛盾的日常选择说起，最后回到这个选择。",
+    "跟朋友聊天，用一个具体问题开场，中间给出意料之外又合理的回答，轻松收尾。",
+    "微型故事，用两个不同时间点串起同一件商品，结尾用一个小动作点题。",
+    "俏皮反差，先说一个常见误会，用实际使用细节翻转，末句简短有记忆点。",
+    "极简品牌短句，用一个反复出现的关键词串起四句，每次含义递进，克制收尾。",
+];
+
 export function buildProductRecognizePrompt(fileName = ""): string {
     return [
         "你是一线品牌商业广告（TVC）总导演兼视觉识别专家（擅长 Apple / Aesop / Lululemon / Dyson / 高奢大片）。",
@@ -747,7 +757,7 @@ export function buildProductRecognizePrompt(fileName = ""): string {
             subtitleStyle: "minimal|outline|punch|bar|yellow 之一（高奢极简选minimal，自然治愈选outline，动感潮酷选punch）",
             letterbox: "true 或 false（高奢电影感选true，清新日常或竖屏选false）",
             segments: "整数 4（标准四幕商业大片：光影唤醒→材质微距→场景体验→英雄定格）",
-            narration: "4行定制品牌广告旁白（用\\n分隔），每行必须以「旁白（情绪语气）：22~34字电影感短句」开头，必须紧扣这件商品真实可见的颜色、材质、触感与使用场景，严禁照抄卖点清单、严禁电商叫卖腔",
+            narration: narrationGuide + " 写4行，按所选段数每段6秒、每秒约3字分配总字数，每行格式为旁白（语气）：台词，用换行分隔。",
         }),
     ]
         .filter(Boolean)
@@ -921,6 +931,8 @@ const CATEGORY_NARRATION_TEMPLATES: Record<Exclude<ProductCategory, "auto">, Cat
 
 /** 构造发给 AI 广告文案导演的四幕商业旁白提示词（用于「✨ 自动配置」与「按主题生成台词」）。 */
 export function buildProductTvcNarrationPrompt(options: {
+    variation?: number;
+    previous?: string;
     productName?: string;
     sellingPoints?: string;
     scene?: string;
@@ -939,7 +951,7 @@ export function buildProductTvcNarrationPrompt(options: {
     const slogan = (options.slogan || "").trim();
     const appearance = (options.appearance || "").trim();
     const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === (options.tone || "luxury")) || PRODUCT_TONE_OPTIONS[0];
-    const totalSec = Math.max(12, (options.segments || 4) * (options.shotSeconds || 6));
+    const totalSec = Math.max(1, (options.segments || 4) * (options.shotSeconds || 6));
     return [
         `你是一线品牌（Apple / Aesop / Lululemon / 无印良品）首席广告文案导演。`,
         `请严格根据下方这件商品的真实外观、材质、卖点与使用场景，撰写一段适配 ${totalSec} 秒商业宣传大片（共 4 幕）的中文品牌旁白配音稿：`,
@@ -952,7 +964,10 @@ export function buildProductTvcNarrationPrompt(options: {
         `商业调性：${toneMeta.label}`,
         ``,
         `严格要求：`,
-        `1. 输出 4 行，分别对应「开场情绪钩子」「材质工艺细节」「生活沉浸体验」「品牌升华收尾」，每行 22~36 字，总字数 100~135 字，念出来刚好铺满 ${totalSec} 秒、有留白有电影感；`,
+        narrationGuide,
+        narrationAngles[(options.variation ?? 0) % narrationAngles.length],
+        options.previous ? "下面是旧稿，仅用于避重，换掉切入点、句式和结尾，保留指定品牌语：" + JSON.stringify(options.previous.slice(0, 800)) : "",
+        "1. 输出 4 行，正文共约 " + totalSec * 3 + " 字，按语义分配，不必等长。",
         `2. 每行必须严格以「旁白（情绪语气）：台词」开头（如「旁白（低沉温柔）：...」），严禁硬背参数列表、严禁电商叫卖腔（不要出现“家人们/买它/限时特惠”）；`,
         `3. 只输出这 4 行台词，不要输出标题、序号或多余解释。`,
     ]
