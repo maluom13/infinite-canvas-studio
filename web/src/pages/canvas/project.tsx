@@ -72,6 +72,7 @@ import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
 import {
     buildProductBriefExtras,
     buildProductKeyframePrompt,
+    buildProductMotionPrompt,
     buildProductProductionParams,
     buildProductRecognizePrompt,
     buildProductTvcDirectorPrompt,
@@ -424,6 +425,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [tvcImageNodeId, setTvcImageNodeId] = useState("");
     const [tvcPreviewUrl, setTvcPreviewUrl] = useState("");
     const [showProductAudio, setShowProductAudio] = useState(false);
+    function editProductBrief<T>(setter: (value: T) => void, value: T) {
+        setter(value);
+        setAutoDirectorPlan(null);
+        setBoardCards([]);
+    }
     const [tvcRecognizing, setTvcRecognizing] = useState(false);
     const [tvcRecognizeNote, setTvcRecognizeNote] = useState("");
     const [mvMode, setMvMode] = useState<MusicVideoMode>("story");
@@ -3669,6 +3675,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
             const hasBoardKeyframes = Boolean(boardOverride?.some((c) => Boolean(c.keyframeUrl || c.keyframeStorageKey)));
+            if (isProductRun && !productRefNode?.metadata?.content && !productRefNode?.metadata?.storageKey) throw new Error("商品原图不可用，请重新选择商品图片。");
             const useProductKeyframes = Boolean(isProductRun && !hasBoardKeyframes && imageModel && productRefNode);
             const useMvKeyframes = Boolean(hasBoardKeyframes || useProductKeyframes || (isMusicRun && mvGenerateKeyframes && enrichedMvAnalysis && imageModel));
             const keyframeColX = startX + imgSpec.width + 200;
@@ -3812,7 +3819,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
 
             const configs = shots.map((shot, index) => {
-                const fullSeg = assembleCinemaPrompt({
+                const fullSeg = isProductRun ? buildProductMotionPrompt(shot, effTvcName, effTvcAppearance, effTvcScene, effectiveShotSeconds, runRatio) : assembleCinemaPrompt({
                     shotPrompt: shot.prompt,
                     scene: sceneText,
                     genre,
@@ -4186,7 +4193,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const openDirectorBoard = useCallback(async (forceReplan = false) => {
@@ -4324,7 +4331,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         } finally {
             setAutoPlanning(false);
         }
-    }, [autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, mvAnalysis, mvTrackFile, mvTrackNodeId, mvStartOffsetSec, mvCustomLyrics, mvMode, autoGenre, autoVisualStyle, autoRatio, autoShotSeconds, autoCharacters, autoSegments, boardCards.length, analyzeMvTrack, message]);
+    }, [autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, mvAnalysis, mvTrackFile, mvTrackNodeId, mvStartOffsetSec, mvCustomLyrics, mvMode, autoGenre, autoVisualStyle, autoRatio, autoShotSeconds, autoCharacters, autoSegments, boardCards.length, analyzeMvTrack, message]);
 
     const generateBoardKeyframe = useCallback(async (cardId: string, snapshot?: StoryboardCardState[]) => {
         const list = snapshot || boardCards;
@@ -4392,9 +4399,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         }
                     }
                 }
-                items = refDataUrl
-                    ? await requestEdit(imgConfig, kfPrompt, [{ id: "product-ref", name: refName, type: refType, dataUrl: refDataUrl }])
-                    : await requestGeneration(imgConfig, kfPrompt);
+                if (!refDataUrl) throw new Error("读取不到商品原图，请重新选择图片后再生成首帧。");
+                items = await requestEdit(imgConfig, kfPrompt, [{ id: "product-ref", name: refName, type: refType, dataUrl: refDataUrl }]);
             } else {
                 items = await requestGeneration(imgConfig, kfPrompt);
             }
@@ -4420,7 +4426,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const err = error instanceof Error ? error.message : "首帧图生成失败";
             setBoardCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, generating: false, error: err } : c)));
         }
-    }, [boardCards, autoImageModel, effectiveConfig, autoRatio, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, autoGenre, autoVisualStyle, mvMode, autoCharacters, isAiConfigReady, message]);
+    }, [boardCards, autoImageModel, effectiveConfig, autoRatio, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, autoGenre, autoVisualStyle, mvMode, autoCharacters, isAiConfigReady, message]);
 
     const generateAllBoardKeyframes = useCallback(async () => {
         if (!boardCards.length) return;
@@ -8883,14 +8889,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             imageNodes={autoImageNodes.map((n) => ({ id: n.id, title: n.title || "图片节点" }))}
                             recognizing={tvcRecognizing}
                             recognizeNote={tvcRecognizeNote}
-                            onProductNameChange={setTvcProductName}
-                            onSellingPointsChange={setTvcSellingPoints}
-                            onSceneChange={setTvcScene}
-                            onAudienceChange={setTvcAudience}
-                            onSloganChange={setTvcSlogan}
-                            onCategoryChange={setTvcCategory}
-                            onToneChange={setTvcTone}
+                            onProductNameChange={(value) => editProductBrief(setTvcProductName, value)}
+                            onSellingPointsChange={(value) => editProductBrief(setTvcSellingPoints, value)}
+                            onSceneChange={(value) => editProductBrief(setTvcScene, value)}
+                            onAudienceChange={(value) => editProductBrief(setTvcAudience, value)}
+                            onSloganChange={(value) => editProductBrief(setTvcSlogan, value)}
+                            onCategoryChange={(value) => editProductBrief(setTvcCategory, value)}
+                            onToneChange={(value) => editProductBrief(setTvcTone, value)}
                             onSelectLocalImage={(file) => {
+                                setTvcAppearance("");
                                 setTvcImageFile(file);
                                 setTvcImageNodeId("");
                                 if (!tvcProductName.trim()) setTvcProductName(file.name.replace(/\.[^.]+$/, ""));
@@ -8900,6 +8907,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 void recognizeTvcProduct({ file, fileName: file.name });
                             }}
                             onSelectCanvasImage={(nodeId) => {
+                                setTvcAppearance("");
                                 setTvcImageNodeId(nodeId);
                                 setTvcImageFile(null);
                                 const found = autoImageNodes.find((n) => n.id === nodeId);

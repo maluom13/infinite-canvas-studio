@@ -4,6 +4,7 @@ import test from "node:test";
 import {
     buildProductBriefExtras,
     buildProductKeyframePrompt,
+    buildProductMotionPrompt,
     buildProductProductionParams,
     buildProductRecognizePrompt,
     buildProductTvcDirectorPrompt,
@@ -66,6 +67,12 @@ test("商品大片：SLCT 商业导演提示词、四幕兜底分镜与绝对锁
     });
     assert.match(kf, /绝对锁品/);
     assert.match(kf, /星光保温杯/);
+    assert.match(kf, /冰爽锁温/);
+    assert.doesNotMatch(kf, /声音设计|秒稳帧定格/);
+    const motion = buildProductMotionPrompt(plan.shots[0], "星光保温杯", "灰绿釉面", "原木桌面", 6, "16:9");
+    assert.match(motion, /灰绿釉面/);
+    assert.match(motion, /原木桌面/);
+    assert.doesNotMatch(motion, /不得换脸|换装|无任何文字\/Logo/);
 });
 
 test("随机全套：商品大片与听歌成片均能避开当前项返回完整随机方案", () => {

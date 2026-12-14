@@ -491,19 +491,31 @@ export function buildProductKeyframePrompt(options: {
     const { shot, index, total, productName, sellingPoints, tone, visualStyle, ratio } = options;
     const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
     const styleMeta = visualStyleMeta(visualStyle);
-    const cam = [shot.shotScale, shot.cameraAngle, shot.cameraMove].filter(Boolean).join(" · ") || "侧45°近景";
-    const core = shot.prompt
-        .replace(/【声音设计】[^\n]*/g, "")
-        .replace(/【商品外观锁】[^\n]*/g, "")
-        .replace(/\n+/g, " ")
-        .trim()
-        .slice(0, 260);
+    const cam = [shot.shotScale, shot.cameraAngle].filter(Boolean).join(" · ");
+    const opening = shot.prompt.split(/\n|(?=【)/)
+        .map((line) => line.trim())
+        .filter((line) => line && !/^【(?:声音设计|商品外观锁|商业摄影规格|物理与运镜约束|单镜连贯动作|音效|旁白)】/.test(line))
+        .map((line) => line.replace(/^\d+(?:\.\d+)?\s*[-–~至]\s*\d+(?:\.\d+)?\s*秒[：:]?\s*/, ""))
+        .find(Boolean);
     return [
-        `${ratio} 一线品牌商业广告单帧大片剧照（第${index + 1}/${total}镜 · ${shot.beatRole || "质感呈现"}），ARRI Alexa Mini LF + 85mm f/1.8 商业棚拍画质，严禁分格拼贴、严禁任何文字标语与水印。`,
-        `【绝对锁品】必须 100% 原样保留参考图中商品「${productName || "主商品"}」的完整几何造型、配色、材质肌理、纹理与比例，只重构电影级商业场景、光影与构图，严禁篡改商品本身！`,
-        `【商业布光与构图】${styleMeta.badge} · ${toneMeta.lighting}；机位：${cam}；主体稳居黄金视觉中心，配饰极简克制置于虚化前景/后景，真实物理反光与细腻表面纹理。`,
-        `【画面内容】${core || `${productName}，${sellingPoints}`}`,
-    ].join("\n");
+        ratio + " 商品摄影，第" + (index + 1) + "/" + total + "镜的起始静帧。只拍一个瞬间，单幅构图。",
+        "【绝对锁品】以原图中的「" + (productName || "主商品") + "」为准，保留轮廓比例、颜色、材质、部件数量及原有标识。描述与图片冲突时以原图为准。",
+        sellingPoints && "【商品与环境】" + sellingPoints,
+        "【镜头】" + [shot.beatRole, cam, styleMeta.badge, toneMeta.lighting].filter(Boolean).join(" · "),
+        opening && "【起始画面】" + opening,
+        "保持自然接触阴影、材质反射和正确透视。微距只展示原图可辨认的细节。禁止拼图、额外商品、叠字和水印。",
+    ].filter(Boolean).join("\n");
+}
+
+export function buildProductMotionPrompt(shot: DirectorShot, name: string, appearance: string, scene: string, seconds: number, ratio: string) {
+    return [
+        ratio + "，" + seconds + " 秒，一镜到底。以输入首帧直接起拍，保持「" + (name || "主商品") + "」的结构、颜色、纹理、部件和已有标识连续稳定。",
+        appearance && "外观核对：" + appearance,
+        scene && "场景：" + scene,
+        "运镜：" + (shot.cameraMove || "缓慢稳定推进") + "。沿首帧视角平顺运动，避免突然旋转到参考图没有展示的背面。",
+        shot.prompt.replace(/【商品外观锁】[^\n【]*/g, "").replace(/无任何文字\/Logo\/水印/g, "无新增叠字、标志或水印"),
+        "保持真实尺度、接触和重力。商品保持原形，动作只发生在分镜指定的部位。无额外切镜、闪烁、凭空出现的道具或字幕。",
+    ].filter(Boolean).join("\n");
 }
 
 export type RandomTvcPreset = {
