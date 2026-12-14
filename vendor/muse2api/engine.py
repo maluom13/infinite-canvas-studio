@@ -1285,6 +1285,7 @@ class MuseEngine:
         previous_state = None
         last_activity = t_start
         progress_sent = 0
+        connection_lost = False
         resent = False
         while time.time() < deadline:
             if stop_event is not None and stop_event.is_set():
@@ -1357,6 +1358,7 @@ class MuseEngine:
             except Exception:
                 st = {}
             tail = st.get("tail") or ""
+            connection_lost = bool(re.search(r"(?im)^\s*(?:连接错误|connection error)\s*$", tail))
             cur_cnt = int(st.get("cnt") or 0)
             cur_txt = st.get("txt") or ""
             has_stop = bool(st.get("stop"))
@@ -1462,6 +1464,9 @@ class MuseEngine:
                     and elapsed >= 180.0 and time.time() - last_activity >= 90.0):
                 raise MuseGenerationError(
                     "Muse 未建立视频任务线程，页面在提交结束后持续无响应（已提前停止等待）")
+        if connection_lost:
+            self._debug_dump("no-attachment")
+            raise MuseGenerationError("等待结果超时，Muse 页面提示连接错误。请检查网络或代理，并先核对 Muse 历史作品，避免重复提交。")
         return None
 
     @staticmethod

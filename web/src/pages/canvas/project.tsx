@@ -3660,6 +3660,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const genre = detectFilmGenre(premise, runGenre);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
+            if (isProductRun && !boardHasAllKeyframes && boardOverride?.some(c => c.keyframeUrl || c.keyframeStorageKey)) {
+                throw new Error("分镜看板首帧不完整，请补齐缺失镜头再生成，已保留现有首帧。");
+            }
             const hasBoardKeyframes = Boolean(boardOverride?.some((c) => Boolean(c.keyframeUrl || c.keyframeStorageKey)));
             if (isProductRun && !productRefNode?.metadata?.content && !productRefNode?.metadata?.storageKey) throw new Error("商品原图不可用，请重新选择商品图片。");
             const useProductKeyframes = Boolean(isProductRun && !hasBoardKeyframes && imageModel && productRefNode);
@@ -3674,6 +3677,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
             // Keyframe-First：复用导演分镜看板已审定的首帧图（零重复生图），或为商品大片 / 听歌成片自动并发生成每段首帧关键图
             const mvKeyframeNodes: CanvasNodeData[] = [];
+            const frameReady = (frame: CanvasNodeData) => {
+                const meta = nodesRef.current.find(n => n.id === frame.id)?.metadata;
+                return meta?.status === NODE_STATUS_SUCCESS && Boolean(meta.content || meta.storageKey);
+            };
             if (hasBoardKeyframes && boardOverride) {
                 for (let index = 0; index < shots.length; index += 1) {
                     const card = boardOverride[index];
@@ -3730,6 +3737,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     ...mvKeyframeNodes.map((kf) => ({ id: nanoid(), fromNodeId: productRefNode!.id, toNodeId: kf.id })),
                 ]);
                 await new Promise((resolve) => setTimeout(resolve, 250));
+                hide();
+                const rect = containerRef.current?.getBoundingClientRect();
+                if (rect && rect.width && rect.height) {
+                    const width = baseX + cfgSpec.width - startX;
+                    const height = (Math.min(5, shots.length) - 1) * rowGap + imgSpec.height;
+                    const k = Math.min(1, rect.width * 0.85 / width, rect.height * 0.78 / height);
+                    setViewport({ x: rect.width / 2 - (startX + width / 2) * k, y: rect.height / 2 - (startY + height / 2) * k, k });
+                }
                 let kfDone = 0;
                 const kfWorkers = Math.min(imageConcurrency, mvKeyframeNodes.length);
                 jobsStore.updateJob(jobId, {
@@ -3741,9 +3756,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     imageConcurrency,
                     async (kf) => {
                         await gen(kf.id, "image", kf.metadata?.prompt || "");
+                        // gen 失败也会正常返回，等待画布提交结果后再统计。
+                        await new Promise(resolve => setTimeout(resolve, 100));
                         kfDone += 1;
+                        const ready = mvKeyframeNodes.filter(frameReady).length;
+                        const failed = mvKeyframeNodes.filter(frame => nodesRef.current.find(n => n.id === frame.id)?.metadata?.status === NODE_STATUS_ERROR).length;
                         jobsStore.updateJob(jobId, {
-                            detail: `已完成 ${kfDone}/${mvKeyframeNodes.length} 张商业大片首帧图…`,
+                            detail: `商品首帧：成功 ${ready}/${mvKeyframeNodes.length}，失败 ${failed}，等待 ${mvKeyframeNodes.length - ready - failed}`,
                             progress: Math.round(16 + (kfDone / Math.max(1, mvKeyframeNodes.length)) * 12),
                         });
                     },
@@ -3844,8 +3863,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const kfLive = kfNode ? nodesRef.current.find((n) => n.id === kfNode.id) : undefined;
                     const kfReady = Boolean(kfLive?.metadata?.content || kfLive?.metadata?.storageKey);
                     if (isProductRun) {
-                        // 商品大片首帧模式：只接 1 张锁品首帧图作为 exact first_frame（若首帧失败则退回商品原图）
-                        const anchor = kfNode && kfReady ? kfNode : productRefNode;
+                        // 商品大片首帧模式：只接 1 张锁品首帧图作为 exact first_frame，失败时保留连线供单镜重试
+                        const anchor = kfNode ?? productRefNode;
                         return anchor ? [{ id: nanoid(), fromNodeId: anchor.id, toNodeId: cfg.id }] : [];
                     }
                     return [
@@ -3869,6 +3888,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const live = nodesRef.current.find((n) => n.id === kf.id);
                     return Boolean(live?.metadata?.content || live?.metadata?.storageKey);
                 });
+            if (isProductRun && useMvKeyframes) {
+                const missing = configs.flatMap((_, i) => mvKeyframeNodes[i] && frameReady(mvKeyframeNodes[i]) ? [] : [i + 1]);
+                if (missing.length) {
+                    throw new Error(`第 ${missing.join("、")} 镜首帧未就绪，已保留成功图片，未提交视频。请重试缺失首帧，再从对应配置生成视频。`);
+                }
+            }
             const hide2 = message.loading(
                 `智能成片：正在${videoConcurrency > 1 ? ` ${videoConcurrency} 路并发` : "逐段"}生成 ${configs.length} 段（每段 ${autoShotSeconds}s${targetTakes > 1 ? ` × ${targetTakes} 条候选` : ""}）…`,
                 0,
