@@ -25,7 +25,7 @@ test("商品大片：自动识别衣服/被子/杯子/玩具/数码等商品品�
     assert.equal(detectProductCategory("任意神秘单品", "electronics"), "electronics");
 });
 
-test("商品大片：SLCT 商业导演提示词、四幕兜底分镜与绝对锁品首帧提示词", () => {
+test("商品大片：商业导演提示词、四幕兜底分镜与绝对锁品首帧提示词", () => {
     const prompt = buildProductTvcDirectorPrompt({
         productName: "云朵白鹅绒被",
         sellingPoints: "轻盈蓬松如云，晨光亲肤",
@@ -34,12 +34,13 @@ test("商品大片：SLCT 商业导演提示词、四幕兜底分镜与绝对锁
         visualStyle: "realistic",
         ratio: "16:9",
         segments: 4,
-        shotSeconds: 6,
+        shotSeconds: 8,
     });
-    assert.match(prompt, /SLCT/);
+    const shot = JSON.parse(prompt.trim().split("\n").pop()!).shots[0];
     assert.match(prompt, /云朵白鹅绒被/);
-    assert.match(prompt, /严格锁定首帧与参考图中商品的几何造型/);
-    assert.match(prompt, /ARRI Alexa Mini LF/);
+    assert.match(shot.prompt, /^【起始画面】/);
+    assert.match(shot.prompt, /0-4秒[\s\S]*4-8秒/);
+    assert.doesNotMatch(shot.prompt, /10秒/);
 
     const plan = buildProductTvcFallbackPlan({
         productName: "星光保温杯",
@@ -52,6 +53,7 @@ test("商品大片：SLCT 商业导演提示词、四幕兜底分镜与绝对锁
         shotSeconds: 6,
     });
     assert.equal(plan.shots.length, 4);
+    for (const item of plan.shots) assert.doesNotMatch(item.prompt, /冰美式|热茶|冰珠|蒸汽/);
     assert.match(plan.shots[0].prompt, /商品外观锁/);
     assert.equal(plan.shots[1].beatRole, "反转高潮");
 

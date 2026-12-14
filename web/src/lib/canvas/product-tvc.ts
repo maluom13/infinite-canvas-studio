@@ -163,26 +163,26 @@ const CATEGORY_BLUEPRINTS: Record<Exclude<ProductCategory, "auto">, CategoryShot
             shotScale: "近景",
             cameraAngle: "侧面逆光",
             cameraMove: "弧形环绕",
-            action: "极简石材台面上，一道柔和电影光束缓缓滑过参考图同款杯子的流畅杯身弧线与材质光泽，细节严丝合缝，呈现高端工业设计美感",
-            sound: "安静空间内清脆的一声器物轻置桌面声",
+            action: "杯身静置在指定场景的台面上，主体位于右侧三分线，边缘留出呼吸空间。镜头沿可见一侧轻移，侧光勾出完整轮廓",
+            sound: "轻微室内环境声",
         },
         {
-            title: "镜2·水流倾注慢镜",
+            title: "镜2·器口材质特写",
             beatRole: "反转高潮",
             shotScale: "特写",
             cameraAngle: "侧45°",
             cameraMove: "稳态缓推",
-            action: "高速升格慢动作中，清澈热茶/冰美式水流呈琥珀光弧稳稳注入参考图同款杯子，杯口升腾起细腻热气或飞溅起晶莹冰爽水珠，光影通透迷人",
-            sound: "清脆悦耳的倒水声、冰块轻碰杯壁声",
+            action: "焦点落在器口与外壁相接的边缘，背景自然虚化。镜头向前微移，细窄的反光依次显出边缘厚度与表面纹理",
+            sound: "轻微室内环境声",
         },
         {
-            title: "镜3·握持场景交互",
+            title: "镜3·日常使用环境",
             beatRole: "铺陈推进",
             shotScale: "中近景",
-            cameraAngle: "过肩",
+            cameraAngle: "桌面平视",
             cameraMove: "缓慢横移",
-            action: "晨光窗边办公桌或户外微风露营桌旁，修长双手自然握起参考图完全同款杯子轻啜一口，杯身贴合掌心比例真实，生活氛围感拉满",
-            sound: "温暖生活环境音与轻轻放下杯子的脆响",
+            action: "商品完整置于日常使用位置，桌面延伸至背景，接触阴影清晰。镜头从左向右平移，背景产生轻微视差，主体始终清晰",
+            sound: "轻微室内环境声",
         },
         {
             title: "镜4·英雄单品定格",
@@ -190,8 +190,8 @@ const CATEGORY_BLUEPRINTS: Record<Exclude<ProductCategory, "auto">, CategoryShot
             shotScale: "中景",
             cameraAngle: "低机位仰拍",
             cameraMove: "缓慢后拉",
-            action: "参考图同款杯子稳立于光影交错的桌面视觉中心，旁缀少许水雾/绿植虚化前景，极简高级商业海报级构图稳帧定格",
-            sound: "轻盈音乐尾音收束",
+            action: "商品正面完整入画，前景干净，主光沿用前镜方向。镜头缓慢后拉，画面左侧逐渐留出空白",
+            sound: "轻微室内环境声",
         },
     ],
     toy: [
@@ -401,26 +401,25 @@ export function buildProductTvcDirectorPrompt(options: {
     const resolvedCat = detectProductCategory(`${productName} ${sellingPoints}`, category);
     const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
     const styleMeta = visualStyleMeta(visualStyle);
-    const beatSpec = shotSeconds <= 6 ? "0-3秒：...\\n3-6秒：..." : "0-3秒：...\\n3-6秒：...\\n6-10秒：...";
-
+    const mid = Math.floor(shotSeconds / 2);
+    const shot = {
+        title: "镜次与短标题", beatRole: "本镜的叙事目的", shotScale: "一个景别", cameraAngle: "一个机位", cameraMove: "一个运动方向或固定机位",
+        prompt: [
+            "【起始画面】写清画面位置、占比、可见部位、承托面、背景虚实和主光方向，只描述第一帧。",
+            "0-" + mid + "秒：在画面中具体什么发生变化，写清起点、方向和幅度。",
+            mid + "-" + shotSeconds + "秒：延续同一动作，写清落点和停留画面。",
+            "【声音设计】与动作同步的环境声。",
+        ].join("\n"),
+    };
     return [
-        `你是一位一线品牌商业广告（TVC）总导演兼摄影指导（擅长 Apple / Aesop / Lululemon / Dyson / 高奢时尚大片）。`,
-        `请严格根据下方单件商品的真实外观、卖点与场景，策划共 ${segments} 段连续商业宣传大片分镜（每段 ${shotSeconds} 秒），要求具备顶级商业棚拍摄影质感、丝滑克制的电影运镜与 100% 锁品稳定性。`,
-        ``,
-        `【商品名称】${productName || "精选好物"}（品类：${resolvedCat}）`,
-        `【外观特征、核心卖点与场景】${sellingPoints || "突出高级材质肌理、真实使用体验与品牌大片质感"}`,
-        `【视觉调性】${toneMeta.label}（${toneMeta.lighting}）`,
-        `【画风基底】${ratio} · ${styleMeta.badge}（${styleMeta.prompt}）`,
-        ``,
-        `只输出合法 JSON，不要输出多余解释：`,
-        `{"title":"4~10字广告片名","style":"≤45字商业摄影光影、镜头焦段与色调契约","hero":"","rival":"","narration":"4句一线品牌广告旁白，每行「旁白（低沉温柔/克制细腻/舒缓沉浸/笃定收束）：22~34字电影感短句」，严禁照抄卖点清单、严禁电商叫卖腔","shots":[{"title":"镜1·简名","beatRole":"开场钩子/铺陈推进/反转高潮/余韵留白","shotScale":"微距细节/特写/近景/中近景/中景/全景","cameraAngle":"侧45°/侧面逆光/过肩/低机位仰拍/高机位俯拍","cameraMove":"稳态缓推/缓慢横移/弧形环绕/低机位跟拍/缓慢后拉","prompt":"【商品外观锁】严格锁定首帧与参考图中商品的几何造型、主色、材质肌理与比例 100% 不变，严禁变形、换色或增删部件。\\n【商业摄影规格】ARRI Alexa Mini LF 电影质感，焦段与布光（如 85mm f/1.8 浅景深 + 单侧轮廓硬光 + 柔光箱渐变补光），前景极简留白。\\n【单镜连贯动作】\\n${beatSpec}\\n【物理与运镜约束】单镜头丝滑连续运镜（严禁段内跳切、严禁畸变穿模、画面全程纯净无任何文字/Logo/水印）。\\n【声音设计】真实材质物理音效 + 极简空间氛围。"}]}`,
-        ``,
-        `【商业大片硬性法则（SLCT 框架 + 首帧图生视频防畸变铁律）】`,
-        `1. 绝对锁品：每段首行强声明锁定商品造型、颜色、材质、纹理与比例 100% 不变；单镜头内严禁出现跳切或瞬间缩放。`,
-        `2. 物理微动代替乱动：用真实商业物理动态（轮廓光缓缓扫过材质、120fps 微尘/热气/水流/织物轻扬、平滑 15° 弧形环绕或稳态缓推）制造高级大片张力，避免复杂多指抓握穿模。`,
-        `3. SLCT 显式构图：每镜主体 ≤ 2 个，商品居黄金视觉中心，配饰仅 1~2 件置于浅景深虚化前景/后景，正向描述洁净高级背景与真实表面反光。`,
-        `4. 四幕递进反差：开场光影唤醒 → 85mm 材质工艺微距 → 高颜值真实场景动态交互 → 品牌英雄定格；相邻两镜景别与运镜必须拉开反差。`,
-        `5. 画面全程零文字、零乱码标语、零贴片水印 UI。`,
+        "你是商品广告摄影师。为「" + (productName || "主商品") + "」设计 " + segments + " 个单镜头，每镜 " + shotSeconds + " 秒。",
+        "商品资料：" + sellingPoints + "。品类：" + resolvedCat + "。以资料为准，不编造功能或配件。",
+        "画幅与质感：" + ratio + "，" + styleMeta.badge + "，" + toneMeta.label + "。布光参考：" + toneMeta.lighting,
+        "先确定一套拍摄空间、光源方向、色温和商品朝向，贯穿全片。保留原图的比例、材质、颜色、已有图案和商标，不加字幕或新标志。",
+        "按所选镜数分配内容：先让观众看清商品轮廓，再用侧光揭示一处可辨识的工艺，然后在真实环境展示用途，最后回到完整商品并留出干净背景。镜数少时合并目的，镜数多时各拍不同细节。",
+        "一个镜头只演示一个可见变化。机位移动时商品保持稳定；演示商品动作时固定镜头。避免给出备选动作、无关装饰、参数堆砌和抽象赞美。没有依据时不加人物、手、水雾或特效。",
+        "只输出合法 JSON。shots 按顺序写满 " + segments + " 项，每项填入具体画面，不照抄格式说明。",
+        JSON.stringify({ title: "短片名", style: "统一的场景、主光和色调", hero: "", rival: "", narration: "四句自然旁白，每行以旁白：开头", shots: [shot] }),
     ].join("\n");
 }
 
@@ -442,19 +441,19 @@ export function buildProductTvcFallbackPlan(options: {
     const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
     const styleMeta = visualStyleMeta(visualStyle);
     const pool = CATEGORY_BLUEPRINTS[resolvedCat];
-    const count = Math.max(1, Math.min(12, Math.round(segments || 4)));
+    const count = Math.max(1, Math.round(segments || 4));
     const tMid = Math.max(2, Math.round(shotSeconds * 0.5));
 
     const shots: DirectorShot[] = Array.from({ length: count }, (_, idx) => {
         const bp = pool[idx % pool.length];
         const prompt = [
-            `${ratio} ${styleMeta.badge} 品牌商业宣传大片，第${idx + 1}/${count}段（${bp.beatRole}）`,
+            "【起始画面】" + bp.shotScale + "，" + bp.cameraAngle + "，" + (resolvedCat === "drinkware" ? bp.action.split("。")[0] : name + "，" + bp.title.replace(/^镜\d+·/, "")),
             `【商品外观锁】严格锁定首帧与参考图中「${name}」的几何造型、主色、材质肌理、纹理与比例 100% 不变，严禁变形、换色或增删任何配件。`,
-            `【商业摄影规格】ARRI Alexa Mini LF 商业广告质感，85mm f/1.8 浅景深，${toneMeta.lighting}；结合商品特征「${sell}」；机位：${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}。`,
+            `【商业摄影规格】${toneMeta.lighting}；结合商品特征「${sell}」；机位：${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}。`,
             `【单镜连贯动作】`,
-            `0-${tMid}秒：[${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}] 从首帧平滑起幅，${bp.action}，光线与物理质感自然流动。`,
-            `${tMid}-${shotSeconds}秒：镜头丝滑延续推近或微幅环绕，细微光斑与材质高光精准呈现「${name}」的工艺细节，末 0.5 秒稳帧定格。`,
-            `【物理与运镜约束】单镜头连贯推进，严禁段内跳切、严禁商品形变漂移、画面全程纯净无任何文字/Logo/水印。`,
+            `0-${tMid}秒：[${bp.shotScale} · ${bp.cameraAngle} · ${bp.cameraMove}] ${bp.action}。`,
+            `${tMid}-${shotSeconds}秒：延续前半段的方向并逐渐减速，焦点保持在「${name}」，最后半秒停稳。`,
+            `【物理与运镜约束】单镜头连续拍摄，严禁段内跳切、严禁商品形变漂移、保留商品原有标识，不叠加字幕或水印。`,
             `【声音设计】${bp.sound}。`,
         ].join("\n");
         return {
@@ -492,7 +491,7 @@ export function buildProductKeyframePrompt(options: {
     const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
     const styleMeta = visualStyleMeta(visualStyle);
     const cam = [shot.shotScale, shot.cameraAngle].filter(Boolean).join(" · ");
-    const opening = shot.prompt.split(/\n|(?=【)/)
+    const opening = shot.prompt.match(/【起始画面】([^\n【]+)/)?.[1]?.trim() || shot.prompt.split(/\n|(?=【)/)
         .map((line) => line.trim())
         .filter((line) => line && !/^【(?:声音设计|商品外观锁|商业摄影规格|物理与运镜约束|单镜连贯动作|音效|旁白)】/.test(line))
         .map((line) => line.replace(/^\d+(?:\.\d+)?\s*[-–~至]\s*\d+(?:\.\d+)?\s*秒[：:]?\s*/, ""))
