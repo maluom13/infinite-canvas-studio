@@ -41,6 +41,10 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
     const sourceNode = nodes.find((node) => node.id === nodeId);
     if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
+        // 旧版商品配置只有连线，未将首帧引用写入编辑器。
+        if (sourceNode.metadata?.videoMode === "frames" && prompt.includes("以输入首帧直接起拍") && !prompt.includes("@[node:") && inputs.length === 1 && inputs[0].type === "image") {
+            return buildComposerGenerationContext(inputs, "首帧：@[node:" + inputs[0].nodeId + "]\n" + prompt);
+        }
         return buildComposerGenerationContext(inputs, prompt);
     }
 

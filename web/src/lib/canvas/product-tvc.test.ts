@@ -168,3 +168,12 @@ test("商品识别回填声音、字幕和时长，缺失商品资料时禁止�
     }
     assert.equal(parseProductRecognition(JSON.stringify({...facts,clear:false})),null);
 });
+test("挂件广告三镜按全貌、结构和实际挂用推进", async () => {
+    const { productTrio } = await import("./product-tvc");
+    const shots = productTrio("企鹅钥匙扣", 6);
+    assert.deepEqual(shots.map(s=>s.shotScale), ["全景","微距细节","中景"]);
+    assert.match(shots[0].prompt,/静置/);
+    assert.match(shots[1].prompt,/连接处/);
+    assert.match(shots[2].prompt,/拉链/);
+    assert.ok(shots.every(s=>s.prompt.includes("0-5秒")));
+});

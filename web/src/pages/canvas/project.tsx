@@ -9,7 +9,7 @@ import { VideoTimelineEditor, type TimelineClip, type TimelineExportOptions, typ
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
 import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
-import { computeVideoSize, inferVideoRatio } from "@/lib/media-size";
+import { computeMediaSize, inferMediaScale, computeVideoSize, inferVideoRatio } from "@/lib/media-size";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -74,6 +74,8 @@ import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
 import {
     buildProductBriefExtras,
     buildProductKeyframePrompt,
+    isProductCharm,
+    productTrio,
     buildProductMotionPrompt,
     buildProductProductionParams,
     buildProductRecognizePrompt,
@@ -3656,7 +3658,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                   : directorPlan
                     ? directorPlan.shots
                     : buildSegmentShots(premise, segmentCount, runGenre, effectiveShotSeconds, activeChars.map((c) => c.name));
-            const shots = rawShots.map((shot) => ({ ...shot, prompt: stripNativeDialogue(shot.prompt) }));
+            const useCharmTrio = isProductRun && !boardOverride && !userEditedShots && rawShots.length === 3 && isProductCharm(effTvcName);
+            const shots = (useCharmTrio ? productTrio(effTvcName, effectiveShotSeconds) : rawShots).map((shot) => ({ ...shot, prompt: stripNativeDialogue(shot.prompt) }));
             const genre = detectFilmGenre(premise, runGenre);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
@@ -3669,7 +3672,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const useMvKeyframes = Boolean(hasBoardKeyframes || useProductKeyframes || (isMusicRun && mvGenerateKeyframes && enrichedMvAnalysis && imageModel));
             const keyframeColX = startX + imgSpec.width + 200;
             const baseX = useMvKeyframes ? keyframeColX + imgSpec.width + 200 : startX + imgSpec.width + 260;
-            const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", autoRatio) || "720x1280";
+            const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", runRatio) || "720x1280";
             const rowGap = autoTakes > 1 ? Math.max(cfgSpec.height + 200, 520) : cfgSpec.height + 180;
             const sceneRefNodeId = sceneRefNode && (nodesRef.current.find((n) => n.id === sceneRefNode!.id)?.metadata?.content || nodesRef.current.find((n) => n.id === sceneRefNode!.id)?.metadata?.storageKey)
                 ? sceneRefNode.id
@@ -3718,7 +3721,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         index,
                         total: shots.length,
                         productName: effTvcName,
-                        sellingPoints: effTvcFullSelling,
+                        sellingPoints: [effTvcSelling, effTvcAppearance, effTvcScene, creatorMemory].filter(Boolean).join("；"),
                         tone: effTvcTone,
                         visualStyle: runVisualStyle,
                         ratio: runRatio,
@@ -3726,7 +3729,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const kfNode = createCanvasNode(
                         CanvasNodeType.Image,
                         { x: keyframeColX, y: startY + index * rowGap },
-                        { prompt: kfPrompt, model: imageModel },
+                        { prompt: kfPrompt, model: imageModel, size: productFrameSize(effectiveConfig.size, runRatio), count: 1 },
                     );
                     kfNode.title = `镜${index + 1}·大片首帧`;
                     mvKeyframeNodes.push(kfNode);
@@ -3824,7 +3827,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
 
             const configs = shots.map((shot, index) => {
-                const fullSeg = isProductRun ? buildProductMotionPrompt(shot, effTvcName, effTvcAppearance, effTvcScene, effectiveShotSeconds, runRatio) + "\n" + creatorNotes : assembleCinemaPrompt({
+                const fullSeg = isProductRun ? "首帧：@[node:" + mvKeyframeNodes[index].id + "]\n" + buildProductMotionPrompt(shot, effTvcName, effTvcAppearance, effTvcScene, effectiveShotSeconds, runRatio) : assembleCinemaPrompt({
                     shotPrompt: shot.prompt,
                     scene: sceneText,
                     genre,
@@ -3844,6 +3847,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         generationMode: "video",
                         // 商品大片必须走「首帧图生视频 (frames)」强锁商业首帧，避免全能参考模式被文字漂移成无关物品
                         videoMode: isProductRun ? "frames" : "reference",
+                        requiresProductFrame: isProductRun || undefined,
                         size: targetVideoSize,
                         seconds: String(effectiveShotSeconds),
                         prompt: fullSeg,
@@ -4164,6 +4168,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return;
             }
 
+            if (isProductRun && !continueRequested && segmentTakes.length !== configs.length) {
+                const missing = configs.flatMap((_, i) => segmentTakes.some(seg => seg.segmentIndex === i && seg.takes.length) ? [] : [i + 1]);
+                throw new Error("第 " + missing.join("、") + " 镜视频缺失，已保留其他片段，暂停合成以免广告缺镜。");
+            }
             const filmCtx = {
                 sceneText,
                 shots,
@@ -4201,7 +4209,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         try {
                             const clip = await readStoredBlob(take.metadata?.storageKey, take.metadata?.content);
                             if (!clip || !source) throw new Error("缺少素材");
-                            seg.reviews[take.id] = await reviewProductClip(source, clip);
+                            const frame = nodesRef.current.find(n => n.id === mvKeyframeNodes[seg.segmentIndex]?.id);
+                            const still = await readStoredBlob(frame?.metadata?.storageKey, frame?.metadata?.content);
+                            if (!still) throw new Error("缺少首帧");
+                            const adjacent = segmentTakes.find(s => s.segmentIndex === (seg.segmentIndex === 0 ? 1 : seg.segmentIndex - 1))?.takes[0];
+                            const other = adjacent ? await readStoredBlob(adjacent.metadata?.storageKey, adjacent.metadata?.content).catch(() => null) : null;
+                            seg.reviews[take.id] = await reviewProductClip(source, clip, still, other);
                         } catch {
                             seg.reviews[take.id] = { status: "未完成", note: "无法读取素材或连接 Codex，请手动核对" };
                         }
@@ -4212,7 +4225,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 filmSelectContextRef.current = filmCtx;
                 setFilmSelectSegments(segmentTakes);
                 setFilmSelectOpen(true);
-                jobsStore.updateJob(jobId, { detail: `已生成 ${segmentTakes.length} 段多候选，等待挑片合成…`, progress: 86 });
+                jobsStore.updateJob(jobId, { detail: `已生成 ${segmentTakes.length} 段视频，等待挑片合成…`, progress: 86 });
                 message.success(reviewEnabled ? "请核对审片结果后再合成" : "请挑选每段的最佳候选后合成");
                 return;
             }
@@ -4292,7 +4305,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     shotSeconds: autoShotSeconds,
                 });
                 setAutoDirectorPlan(plan);
-                shots = plan.shots;
+                shots = segCount === 3 && isProductCharm(tvcProductName) ? productTrio(tvcProductName, autoShotSeconds) : plan.shots;
             } else if (autoFilmMode === "music" && mvAnalysis) {
                 const effectiveSegs = mvCustomLyrics.trim()
                     ? applyCustomLyricsToSegments(mvAnalysis.segments, mvCustomLyrics).segments
@@ -4373,7 +4386,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("请先选择可用的图片模型");
             return;
         }
-        const imgConfig = { ...buildGenerationConfig(effectiveConfig, undefined, "image"), model: imageModel, aspectRatio: autoRatio, count: "1" };
+        const imgConfig = { ...buildGenerationConfig(effectiveConfig, undefined, "image"), model: imageModel, aspectRatio: autoRatio, ...(autoFilmMode === "product" ? { size: productFrameSize(effectiveConfig.size, autoRatio) } : {}), count: "1" };
         if (!isAiConfigReady(imgConfig, imgConfig.model)) {
             message.warning("当前图片模型尚未配置就绪");
             return;
@@ -4388,7 +4401,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                   total: list.length,
                   productName: tvcProductName,
                   sellingPoints: [
-                      tvcSellingPoints.trim(), creatorNotes,
+                      tvcSellingPoints.trim(), creatorMemory,
                       buildProductBriefExtras({ scene: tvcScene, audience: tvcAudience, slogan: tvcSlogan, appearance: tvcAppearance }),
                   ].filter(Boolean).join("；"),
                   tone: tvcTone,
@@ -6344,6 +6357,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const doneSourceIds = new Set(connectionsRef.current.filter((conn) => doneNodeIds.has(conn.toNodeId)).map((conn) => conn.fromNodeId));
 
             try {
+                if (mode === "video" && (sourceNode?.metadata?.requiresProductFrame || (generationConfig.videoMode === "frames" && prompt.includes("以输入首帧直接起拍"))) && (generationConfig.videoMode !== "frames" || generationContext.referenceImages.length !== 1 || !generationContext.referenceImages[0].dataUrl)) {
+                    throw new Error("商品视频需要一张有效首帧，请检查对应镜头的图片与连线。未提交生成。");
+                }
                 if (mode === "image") {
                     const count = getGenerationCount(generationConfig.count);
                     const isConfigNode = sourceNode?.type === CanvasNodeType.Config;
@@ -8926,7 +8942,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     <label className="flex items-center gap-2"><input type="checkbox" checked={autoReview} onChange={e=>setAutoReview(e.target.checked)} />Codex 自动审片</label>
                                 </div>
                                 {ugc && <p className="text-xs opacity-75">竖屏生活演示 · 第一人称旁白。已有台词会保留，可在配音区点击 AI 重写。</p>}
-                                {autoReview && <p className="text-xs opacity-75">每条候选将商品原图和首中尾帧发给 Codex 对比，消耗模型额度。审片后由你确认合成。</p>}
+                                {autoReview && <p className="text-xs opacity-75">将商品原图、分镜首帧、视频首中尾帧及可用的相邻镜头画面发给 Codex，检查商品变化和重复构图，消耗模型额度。审片后由你确认合成。</p>}
                                 <details>
                                     <summary className="cursor-pointer">商品创作偏好 · {creatorMemory ? "已记住" : "未设置"}</summary>
                                     <textarea className="my-2 w-full rounded border border-stone-500/40 bg-transparent p-2" maxLength={500} value={memoryDraft} onChange={e=>setMemoryDraft(e.target.value)} placeholder="例如：少用广告腔，先拍使用动作，再说卖点" />
@@ -10022,4 +10038,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
             </section>
         </main>
     );
+}
+
+function productFrameSize(size: string, ratio: string) {
+    const scale = inferMediaScale(size);
+    return computeMediaSize(scale === "auto" ? "2k" : scale, ratio) || computeVideoSize("1080", ratio);
 }

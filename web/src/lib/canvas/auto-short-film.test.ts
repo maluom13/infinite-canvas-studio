@@ -283,3 +283,14 @@ test("导演分镜看板：自动补齐差异化景别/角度/运镜并生成单
     assert.match(kf3d, /单帧电影分镜剧照/);
     assert.match(kf3d, /严禁平视正面大特写/);
 });
+test("商品视频使用本镜首帧，新旧商品配置均携带图片，删除连线不会误选其他图片", () => {
+    const frame: CanvasNodeData = {id:"kf", type:CanvasNodeType.Image, title:"首帧", position:{x:0,y:0}, width:100,height:100,metadata:{content:"data:image/png;base64,AAA",mimeType:"image/png"}};
+    const motion = "以输入首帧直接起拍";
+    for (const prompt of [motion, "首帧：@[node:kf]\n"+motion]) {
+        const cfg: CanvasNodeData = {...frame,id:"cfg",type:CanvasNodeType.Config,metadata:{videoMode:"frames",composerContent:prompt}};
+        const ctx = buildNodeGenerationContext(cfg.id,[frame,cfg],[{id:"e",fromNodeId:frame.id,toNodeId:cfg.id}],prompt);
+        assert.deepEqual(ctx.referenceImages.map(i=>i.id),["kf"]);
+        assert.ok(!ctx.prompt.includes("@[node:"));
+        assert.equal(buildNodeGenerationContext(cfg.id,[frame,cfg],[],prompt).referenceImages.length,0);
+    }
+});

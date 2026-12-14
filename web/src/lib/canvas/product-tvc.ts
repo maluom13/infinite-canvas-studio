@@ -417,11 +417,30 @@ export function buildProductTvcDirectorPrompt(options: {
         "画幅与质感：" + ratio + "，" + styleMeta.badge + "，" + toneMeta.label + "。布光参考：" + toneMeta.lighting,
         "先确定一套拍摄空间、光源方向、色温和商品朝向，贯穿全片。保留原图的比例、材质、颜色、已有图案和商标，不加字幕或新标志。",
         "按所选镜数分配内容：先让观众看清商品轮廓，再用侧光揭示一处可辨识的工艺，然后在真实环境展示用途，最后回到完整商品并留出干净背景。镜数少时合并目的，镜数多时各拍不同细节。",
+        segments === 3 ? "三镜须能剪成一条宣传片。第一镜俯拍完整轮廓，商品静置，交代是什么；第二镜侧面极近特写，画面只容纳一处真实细节，用焦点变化展示卖点；第三镜拉开到使用环境，展示用途后静止一秒留出文案位置。禁止三次手持展示。旁白各镜一句，分别对应实物、细节、用途。" : "",
         "一个镜头只演示一个可见变化。机位移动时商品保持稳定；演示商品动作时固定镜头。避免给出备选动作、无关装饰、参数堆砌和抽象赞美。没有依据时不加人物、手、水雾或特效。",
         "只输出合法 JSON。shots 按顺序写满 " + segments + " 项，每项填入具体画面，不照抄格式说明。",
         narrationGuide,
-        JSON.stringify({ title: "短片名", style: "统一的场景、主光和色调", hero: "", rival: "", narration: "四句自然旁白，每行以旁白（语气）：开头", shots: [shot] }),
+        JSON.stringify({ title: "短片名", style: "统一的场景、主光和色调", hero: "", rival: "", narration: segments + "句自然旁白，每镜一句，每行以旁白（语气）：开头", shots: [shot] }),
     ].join("\n");
+}
+
+export function isProductCharm(name: string) {
+    return /钥匙扣|钥匙链|挂件|包挂|挂饰/.test(name);
+}
+
+/** 使用同一组实物约束生成首帧和动作，避免把整条广告的描述重复塞给每镜。 */
+export function productTrio(name: string, seconds: number): DirectorShot[] {
+    const charm = isProductCharm(name);
+    const frames = [
+        ["亮相", "全景", "正上方俯拍", "缓慢推近", "商品静置于干净的承托面，完整轮廓占画面一半，四周留白，无人手", "向商品最具辨识度的正面细节推近，焦点落在该细节"],
+        ["细节", "微距细节", "侧前方斜拍", "固定机位", charm ? "画面只截取挂环与主体的连接处，侧光勾出连接结构，主体边缘虚化，无人手" : "仅取原图最有辨识度的一处纹理或结构，局部铺满画面，轮廓越出画边，无人手", "焦点从近侧边缘移到可见结构，显出原有纹理"],
+        ["用途与收尾", "中景", "平视", "平稳后拉", charm ? "同一挂件已通过原有挂环挂在素色包的拉链上，包放在同一承托面，挂件正面朝镜头，右侧留白" : "商品完整出现在实际使用位置，环境交代用途，主体偏左，右侧背景干净", charm ? "挂件轻摆一次后自然停稳，镜头后拉露出包的局部，挂件保持清晰" : "后拉揭示使用环境，保留完整商品与右侧留白"],
+    ];
+    return frames.map(([role, shotScale, cameraAngle, cameraMove, opening, action], i) => ({
+        title: "镜" + (i+1) + "·" + role, beatRole: role, shotScale, cameraAngle, cameraMove,
+        prompt: "【起始画面】" + opening + "。沿用同一空间、主光方向和色温。\n0-" + (seconds-1) + "秒：" + action + "。\n最后1秒：稳定构图，不加文字。",
+    }));
 }
 
 /** 本地离线高质量商业大片分镜兜底（不依赖外部 API Key 也能直接生成大牌级广告分镜）。 */
@@ -445,8 +464,8 @@ export function buildProductTvcFallbackPlan(options: {
     const count = Math.max(1, Math.round(segments || 4));
     const tMid = Math.max(2, Math.round(shotSeconds * 0.5));
 
-    const shots: DirectorShot[] = Array.from({ length: count }, (_, idx) => {
-        const bp = pool[idx % pool.length];
+    const shots: DirectorShot[] = count === 3 && resolvedCat !== "drinkware" ? productTrio(name, shotSeconds) : Array.from({ length: count }, (_, idx) => {
+        const bp = pool[count === 3 && idx === 2 ? pool.length - 1 : idx % pool.length];
         const prompt = [
             "【起始画面】" + bp.shotScale + "，" + bp.cameraAngle + "，" + (resolvedCat === "drinkware" ? bp.action.split("。")[0] : name + "，" + bp.title.replace(/^镜\d+·/, "")),
             `【商品外观锁】严格锁定首帧与参考图中「${name}」的几何造型、主色、材质肌理、纹理与比例 100% 不变，严禁变形、换色或增删任何配件。`,
@@ -511,7 +530,7 @@ export function buildProductMotionPrompt(shot: DirectorShot, name: string, appea
     return [
         ratio + "，" + seconds + " 秒，一镜到底。以输入首帧直接起拍，保持「" + (name || "主商品") + "」的结构、颜色、纹理、部件和已有标识连续稳定。",
         appearance && "外观核对：" + appearance,
-        scene && "场景：" + scene,
+        scene && "场景：" + scene + "。只延续首帧中可见的环境，首帧没有的人脸、手和物品不得进入画面。",
         "运镜：" + (shot.cameraMove || "缓慢稳定推进") + "。沿首帧视角平顺运动，避免突然旋转到参考图没有展示的背面。",
         shot.prompt.replace(/【商品外观锁】[^\n【]*/g, "").replace(/无任何文字\/Logo\/水印/g, "无新增叠字、标志或水印"),
         "保持真实尺度、接触和重力。商品保持原形，动作只发生在分镜指定的部位。无额外切镜、闪烁、凭空出现的道具或字幕。",
