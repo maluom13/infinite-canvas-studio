@@ -84,6 +84,32 @@ function shortPath(value: string) {
     return parts.slice(-2).join("\\");
 }
 
+function MuseMonitor() {
+    const [state, setState] = useState<{minutes:number;checked:number;checking:boolean;results:string[]}>();
+    const [error,setError] = useState("");
+    const refresh = useCallback(async (minutes?:number) => {
+        try {
+            const res = await fetch("/muse2api/monitor" + (minutes ? "?minutes=" + minutes : ""), minutes ? {method:"POST",headers:{"X-Canvas-Local":"1"}} : {});
+            if (!res.ok) throw new Error();
+            setState(await res.json());
+            setError("");
+        } catch { setError(minutes ? "检查间隔保存失败" : "无法读取检查状态，请检查画布后台"); }
+    },[]);
+    useEffect(() => {
+        void refresh();
+        const timer = window.setInterval(() => void refresh(), 10000);
+        return () => window.clearInterval(timer);
+    },[refresh]);
+    return <div className="space-y-1 text-xs">
+        <div className="flex flex-wrap items-center gap-2">后台自动检查
+            <Select size="small" value={state?.minutes} options={[1,2,3,4,5].map(value=>({value,label:"每 "+value+" 分钟"}))} onChange={value=>void refresh(value)} />
+            {state?.checking ? "正在验证账号…" : state?.checked ? "上次检查 " + new Date(state.checked).toLocaleTimeString() : "等待首次检查"}
+        </div>
+        {error ? <div role="alert">{error}</div> : state?.results.map((line,i)=><div key={i}>{line}</div>)}
+        <div className="opacity-70">检查登录和工作区，尝试唤醒休眠环境。额度取自缓存，不提交生成任务。</div>
+    </div>;
+}
+
 export function ConfigMuse2api() {
     const [probeDone, setProbeDone] = useState(false);
     const [available, setAvailable] = useState(false);
@@ -459,6 +485,7 @@ export function ConfigMuse2api() {
         const setupLog = (setup.log || []).slice(-6);
         return (
             <div className="space-y-3 rounded-lg border border-amber-300/60 bg-amber-50/40 p-4 dark:border-amber-800/60 dark:bg-amber-950/20">
+                <MuseMonitor />
                 <div className="flex flex-wrap items-center gap-2">
                     <span className="text-base font-semibold">Muse 账号</span>
                     <Tag color="warning">未连接</Tag>
@@ -542,6 +569,7 @@ export function ConfigMuse2api() {
 
     return (
         <div className="space-y-3 rounded-lg border border-cyan-300/60 bg-cyan-50/50 p-4 dark:border-cyan-800 dark:bg-cyan-950/20">
+            <MuseMonitor />
             <div className="flex flex-wrap items-center gap-2">
                 <span className="text-base font-semibold">Muse 账号</span>
                 <Tag color={overview.usable > 0 ? "success" : accounts.length ? "warning" : "default"}>

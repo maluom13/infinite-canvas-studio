@@ -1,3 +1,4 @@
+import { isWeeklyQuotaExhausted } from "../src/lib/muse-account-health";
 /**
  * Muse2API 接入：让画布的「Muse」面板直接管理 Muse2API 的账号，并让 Muse 模型
  * 出现在画布的模型下拉里。
@@ -816,6 +817,69 @@ export function muse2apiBridge(): Plugin {
     return {
         name: "lingjing-muse2api-bridge",
         configureServer(server) {
+            const config = resolve(canvasStateDir(), "muse-check-minutes.txt");
+            let minutes = 3;
+            try {
+                const value = Number(readFileSync(config, "utf8"));
+                if ([1,2,3,4,5].includes(value)) minutes = value;
+            } catch { /* first launch */ }
+            let started = 0;
+            let checked = 0;
+            let checking = false;
+            let results: string[] = [];
+            async function checkMuse() {
+                if (checking || Date.now() - started < minutes * 60000) return;
+                started = Date.now();
+                checking = true;
+                try {
+                    const home = findMuse2apiHome();
+                    const base = resolveMuse2apiBase(home);
+                    const key = readMuse2apiKey(home);
+                    if (!key) { results = ["缺少本机 Muse 服务密钥，请检查安装"]; return; }
+                    const response = await callAdmin(base, key, "/admin/accounts");
+                    if (!response.ok) { results = [response.status === 401 || response.status === 403 ? "本机 Muse 密钥不匹配" : "账号服务异常 HTTP " + response.status]; return; }
+                    const data = await response.json() as {accounts: RawAccount[]};
+                    const accounts = data.accounts.map(normalizeAccount).filter(a => a.enabled && a.id);
+                    const lines: string[] = [];
+                    for (const a of accounts) {
+                        let reason = "";
+                        try {
+                            const res = await callAdmin(base, key, "/admin/accounts/" + encodeURIComponent(a.id) + "/keepalive", {method:"POST"}, 45000);
+                            const info = await res.json() as {ok?:boolean; busy?:boolean; wake_ok?:boolean; vm_state?:string; error?:string};
+                            const err = info.error || "";
+                            if (info.busy || res.status === 409) reason = "账号忙，下轮重试";
+                            else if (!res.ok) reason = "检查接口异常 HTTP " + res.status;
+                            else if (info.ok) reason = info.wake_ok === true ? "登录有效，工作区就绪" : info.vm_state === "DISABLED" ? "登录有效，工作区已停用" : info.vm_state === "UNKNOWN" ? "登录有效，工作区状态未知" : "登录有效，工作区尚未确认就绪";
+                            else if (/proxy|代理/i.test(err)) reason = "经代理验证失败，请检查账号代理及工作区连接";
+                            else if (/timeout|timed out|超时|network|connect|dns|ssl/i.test(err)) reason = "Muse 网络连接异常或超时";
+                            else if (/401|cookie|expired|过期|登录|失效/i.test(err) || a.status === "expired") reason = "登录失效，请重新登录";
+                            else if (/403|captcha|验证/i.test(err)) reason = "访问受限，请在官网检查验证提示";
+                            else reason = "会话验证失败，请点账号体检查看详情";
+                        } catch (e) { reason = e instanceof Error && e.name === "TimeoutError" ? "验证超时，下轮重试" : "检查接口连接或响应异常"; }
+                        lines.push((a.label || "账号 " + (lines.length + 1)) + " · " + reason + (isWeeklyQuotaExhausted(a.quota) ? "（缓存显示周额度耗尽，请刷新额度）" : ""));
+                        results = [...lines];
+                    }
+                    results = lines.length ? lines : ["没有启用的账号，请登录或启用账号"];
+                } catch (e) {
+                    results = [e instanceof Error && e.name === "TimeoutError" ? "本机 Muse 服务响应超时" : "本机 Muse 服务不可达或账号列表异常，请检查服务"];
+                } finally { checked = Date.now(); checking = false; }
+            }
+            const monitor = setInterval(() => void checkMuse(), 5000);
+            server.httpServer?.once("close", () => clearInterval(monitor));
+            server.middlewares.use("/muse2api/monitor", (req,res) => {
+                if (!isLocalRequest(req)) return reply(res,403,{error:"只允许本机画布访问"});
+                if (req.method === "POST") {
+                    const value = Number(new URL(req.url || "/", "http://localhost").searchParams.get("minutes"));
+                    if (![1,2,3,4,5].includes(value) || req.headers["x-canvas-local"] !== "1") return reply(res,400,{error:"参数错误"});
+                    try {
+                        mkdirSync(canvasStateDir(), {recursive:true});
+                        writeFileSync(config, String(value));
+                        minutes = value;
+                    } catch { return reply(res,500,{error:"保存失败"}); }
+                } else if (req.method !== "GET") return reply(res,405,{error:"method not allowed"});
+                res.setHeader("Cache-Control","no-store");
+                return reply(res,200,{minutes,checked,checking,results});
+            });
             // Muse 偶尔会被系统或安装器发一个 Ctrl+C 带走（logs/service.log 里只剩一个 ^C），
             // 画布这边只表现为「连不上 127.0.0.1:18610」，得让客户自己去面板点启动。
             // 装好之后每 45 秒探一次，掉了就自己拉起来。
