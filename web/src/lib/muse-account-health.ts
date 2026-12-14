@@ -135,10 +135,20 @@ export function isWeeklyQuotaExhausted(quota?: MuseQuotaInfo | null, nowMs = Dat
     return !hasWeeklyResetPassed(quota, nowMs);
 }
 
-/** 真正可立即出片的账号：会话就绪、已启用、未过期，且未触达周限额 100%。 */
+export function hasMuseExtraQuota(quota?: MuseQuotaInfo | null, nowMs = Date.now()): boolean {
+    const expiry = quota?.extraExpires?.trim() || "";
+    if (/已过期|^expired$/i.test(expiry)) return false;
+    const date = /^(\d{4})[-年/](\d{1,2})[-月/](\d{1,2})日?$/.exec(expiry);
+    if (date && new Date(+date[1], +date[2] - 1, +date[3] + 1).getTime() <= nowMs) return false;
+    const left = parseMuseTokenCount(quota?.extraLeft);
+    if (left != null) return left > 0;
+    return typeof quota?.extraUsedPct === "number" && quota.extraUsedPct >= 0 && quota.extraUsedPct < 100;
+}
+
+/** 周额度用完后仍可使用剩余赠送词元。 */
 export function isMuseAccountUsable(account: MuseAccountInfo, nowMs = Date.now()): boolean {
     if (!account.ready) return false;
-    return !isWeeklyQuotaExhausted(account.quota, nowMs);
+    return !isWeeklyQuotaExhausted(account.quota, nowMs) || hasMuseExtraQuota(account.quota, nowMs);
 }
 
 /** 「剩余 8.9 亿个词元」→ 词元数（用于汇总与排序）。 */
@@ -176,7 +186,7 @@ export function summarizeMuseAccounts(accounts: MuseAccountInfo[], nowMs = Date.
 
     for (const item of readyList) {
         const weekly = item.quota?.weeklyUsedPct;
-        const isExhausted = isWeeklyQuotaExhausted(item.quota, nowMs);
+        const isExhausted = !isMuseAccountUsable(item, nowMs);
         const freshness = getQuotaFreshness(item.quota, nowMs);
         if (freshness.stale) stale += 1;
         if (isExhausted) {
@@ -188,7 +198,7 @@ export function summarizeMuseAccounts(accounts: MuseAccountInfo[], nowMs = Date.
             weeklySum += weekly;
             weeklyKnown += 1;
         }
-        if (!isExhausted) {
+        if (!isExhausted && hasMuseExtraQuota(item.quota, nowMs)) {
             const tokens = parseMuseTokenCount(item.quota?.extraLeft);
             if (tokens != null) {
                 tokenTotal += tokens;
@@ -223,7 +233,7 @@ export function sortMuseAccounts<T extends MuseAccountInfo>(
 ): T[] {
     const rank = (item: T) => {
         if (!item.ready) return 2;
-        if (isWeeklyQuotaExhausted(item.quota, nowMs)) return 1;
+        if (!isMuseAccountUsable(item, nowMs)) return 1;
         return 0;
     };
     const metric = (item: T) => {

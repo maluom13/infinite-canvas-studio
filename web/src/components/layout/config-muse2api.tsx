@@ -6,6 +6,7 @@ import {
     classifyAccountNote,
     getQuotaFreshness,
     isWeeklyQuotaExhausted,
+    hasMuseExtraQuota,
     sortMuseAccounts,
     summarizeMuseAccounts,
 } from "@/lib/muse-account-health";
@@ -578,7 +579,7 @@ export function ConfigMuse2api() {
                 {accounts.length ? (
                     <Tag color={overview.usable > 0 ? "success" : "warning"}>{overview.usable} 个可出片</Tag>
                 ) : null}
-                {overview.exhausted ? <Tag color="warning">{overview.exhausted} 个周限额已满</Tag> : null}
+                {overview.exhausted ? <Tag color="warning">{overview.exhausted} 个周额度已满且未确认赠送余额</Tag> : null}
                 {overview.stale ? <Tag color="processing">{overview.stale} 个额度待更新</Tag> : null}
                 {stats?.expiring ? <Tag color="warning">{stats.expiring} 个 7 天内到期</Tag> : null}
                 {stats?.error ? <Tag color="error">{stats.error} 个会话异常</Tag> : null}
@@ -592,7 +593,7 @@ export function ConfigMuse2api() {
                         <div className="opacity-55">可用账号剩余额度合计</div>
                         <div className="text-sm font-semibold">
                             {overview.tokenTotal != null ? formatTokenCount(overview.tokenTotal) : "还没读到额度"}
-                            {overview.exhausted ? <span className="ml-1 text-xs font-normal opacity-60">（{overview.exhausted} 个周限额已满，未计入）</span> : null}
+                            {overview.exhausted ? <span className="ml-1 text-xs font-normal opacity-60">（{overview.exhausted} 个周额度已满且未确认赠送余额，未计入）</span> : null}
                         </div>
                     </div>
                     <div>
@@ -740,7 +741,7 @@ export function ConfigMuse2api() {
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
                                 {account.ready && weeklyExhausted ? (
-                                    <Tag color="warning">周限额已满</Tag>
+                                    hasMuseExtraQuota(account.quota) ? <Tag color="success">周额度已满 · 赠送额度可用</Tag> : <Tag color="warning">周额度已满 · 请核对赠送余额</Tag>
                                 ) : (
                                     <StatusTag status={account.status} />
                                 )}

@@ -1,4 +1,4 @@
-import { isWeeklyQuotaExhausted } from "../src/lib/muse-account-health";
+import { isMuseAccountUsable, hasMuseExtraQuota, isWeeklyQuotaExhausted } from "../src/lib/muse-account-health";
 /**
  * Muse2API 接入：让画布的「Muse」面板直接管理 Muse2API 的账号，并让 Muse 模型
  * 出现在画布的模型下拉里。
@@ -856,7 +856,7 @@ export function muse2apiBridge(): Plugin {
                             else if (/403|captcha|验证/i.test(err)) reason = "访问受限，请在官网检查验证提示";
                             else reason = "会话验证失败，请点账号体检查看详情";
                         } catch (e) { reason = e instanceof Error && e.name === "TimeoutError" ? "验证超时，下轮重试" : "检查接口连接或响应异常"; }
-                        lines.push((a.label || "账号 " + (lines.length + 1)) + " · " + reason + (isWeeklyQuotaExhausted(a.quota) ? "（缓存显示周额度耗尽，请刷新额度）" : ""));
+                        lines.push((a.label || "账号 " + (lines.length + 1)) + " · " + reason + (isWeeklyQuotaExhausted(a.quota) ? hasMuseExtraQuota(a.quota) ? "（周额度已满，赠送额度" + (a.quota?.extraLeft || "仍有剩余") + "）" : "（周额度已满，未确认有赠送余额，请刷新额度）" : ""));
                         results = [...lines];
                     }
                     results = lines.length ? lines : ["没有启用的账号，请登录或启用账号"];
@@ -1089,7 +1089,7 @@ export function muse2apiBridge(): Plugin {
                     const accounts = (payload.accounts || []).map(normalizeAccount);
                     const upstream = payload.stats || {};
                     const usable = accounts.filter(
-                        (account) => account.ready && !(typeof account.quota?.weeklyUsedPct === "number" && account.quota.weeklyUsedPct >= 100),
+                        (account) => isMuseAccountUsable(account),
                     ).length;
                     return reply(res, 200, {
                         accounts,

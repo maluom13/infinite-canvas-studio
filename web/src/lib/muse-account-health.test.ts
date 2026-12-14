@@ -37,7 +37,7 @@ test("hasWeeklyResetPassed & getQuotaFreshness：识别跨过重置日与过期�
     assert.equal(freshInfo.resetPassed, false);
 });
 
-test("summarizeMuseAccounts & sortMuseAccounts：可出片排第一、周限额已满不虚报可用", () => {
+test("summarizeMuseAccounts & sortMuseAccounts：周额度用完后继续统计赠送余额", () => {
     const now = new Date(2026, 11, 12, 19, 57, 0).getTime();
     const freshChecked = Math.floor(now / 1000) - 300;
     const accounts: MuseAccountInfo[] = [
@@ -64,15 +64,25 @@ test("summarizeMuseAccounts & sortMuseAccounts：可出片排第一、周限额�
         },
     ];
 
-    assert.equal(isMuseAccountUsable(accounts[0], now), false);
+    assert.equal(isMuseAccountUsable(accounts[0], now), true);
     assert.equal(isMuseAccountUsable(accounts[1], now), true);
 
     const summary = summarizeMuseAccounts(accounts, now);
     assert.equal(summary.ready, 2);
-    assert.equal(summary.usable, 1);
-    assert.equal(summary.exhausted, 1);
-    assert.equal(summary.tokenTotal, 5e8);
+    assert.equal(summary.usable, 2);
+    assert.equal(summary.exhausted, 0);
+    assert.equal(summary.tokenTotal, 14.8e8);
 
     const sorted = sortMuseAccounts(accounts, "quota", now);
-    assert.deepEqual(sorted.map((a) => a.id), ["usable", "capped", "broken"]);
+    assert.deepEqual(sorted.map((a) => a.id), ["capped", "usable", "broken"]);
+});
+
+test("周满后按实际赠送余额判断，不预设每个账号还有十亿", () => {
+    const usable = (extraLeft: string, extraExpires = "从不过期") =>
+        isMuseAccountUsable({ ready: true, quota: { weeklyUsedPct: 100, extraLeft, extraExpires } });
+    assert.equal(usable("剩余 10 亿个词元"), true);
+    assert.equal(usable("1B tokens left"), true);
+    assert.equal(usable("0 亿个词元"), false);
+    assert.equal(usable(""), false);
+    assert.equal(usable("1B", "2020-01-01"), false);
 });
