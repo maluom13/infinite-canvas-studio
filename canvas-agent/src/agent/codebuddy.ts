@@ -602,7 +602,7 @@ function permissionMode(_mode?: string) {
 }
 
 /** 组装子进程环境：清掉代理变量，避免 CLI 拉配置失败后误判为「未登录」。 */
-function buildEnv() {
+export function buildEnv() {
     const env: NodeJS.ProcessEnv = { ...process.env };
     // 这个安装只带 lite-wb 产物；父进程没带开关时会走 headless 分支并报
     // "Cannot find module '../dist/codebuddy'"，所以这里显式指定

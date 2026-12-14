@@ -146,3 +146,25 @@ test("广告重写按时长分配字数并切换叙述视角", () => {
     assert.match(prompts[0], /旧开场/);
     assert.match(prompts[0], /72 字/);
 });
+
+test("商品识别回填声音、字幕和时长，缺失商品资料时禁止随机补写", () => {
+    const facts = {
+        productName: "红苹果", appearance: "红色果皮，黄色条纹", sellingPoints:"果皮有细密光点",
+        scene:"窗边白桌", audience:"水果爱好者", slogan:"一颗刚刚好", segments:3, shotSeconds:10,
+        matchBgm:false, burnSubtitles:false, voiceGender:"female", voiceSpeed:1.15,
+        narration:["旁白（轻声）：红苹果摆在窗边。","旁白（平静）：看看这些自然的条纹。","旁白（轻快）：一颗刚刚好。"],
+    };
+    const result = parseProductRecognition(JSON.stringify(facts));
+    assert.ok(result);
+    assert.equal(result.matchBgm,false);
+    assert.equal(result.burnSubtitles,false);
+    assert.equal(result.voiceGender,"female");
+    assert.equal(result.voiceSpeed,1.15);
+    assert.equal(result.shotSeconds,10);
+    assert.equal(result.segments,3);
+    assert.equal(result.narration,facts.narration.join("\n"));
+    for (const field of ["productName","appearance","sellingPoints","narration","slogan","audience","scene"]) {
+        assert.equal(parseProductRecognition(JSON.stringify({...facts,[field]:""})),null);
+    }
+    assert.equal(parseProductRecognition(JSON.stringify({...facts,clear:false})),null);
+});

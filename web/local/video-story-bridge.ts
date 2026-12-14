@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -231,12 +232,13 @@ export function videoStoryBridge(): Plugin {
                 try {
                     const chunks: Buffer[] = [];
                     for await (const chunk of req) chunks.push(Buffer.from(chunk));
-                    const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { image?: string; prompt?: string };
+                    const input = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { image?: string; prompt?: string; engine?: string };
+                    const engine = input.engine === "workbuddy" ? "workbuddy" : "codex";
                     const image = String(input.image || "");
                     const prompt = String(input.prompt || "").trim();
                     const imgMatch = /^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/.exec(image);
                     if (!imgMatch || !prompt) throw new Error("缺少商品图片或识别提示词");
-                    const cacheKey = createHash("sha256").update(`${image}|${prompt}`).digest("hex");
+                    const cacheKey = createHash("sha256").update(`${engine}|${image}|${prompt}`).digest("hex");
                     const cached = recognizeCache.get(cacheKey);
                     if (cached && Date.now() - cached.at < STORY_CACHE_MS) {
                         if (!res.destroyed) { res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify({ text: cached.text, source: "cache" })); }
@@ -247,24 +249,54 @@ export function videoStoryBridge(): Plugin {
                     const imgPath = path.join(dir, `product.${ext}`);
                     const output = path.join(dir, "result.txt");
                     await writeFile(imgPath, Buffer.from(imgMatch[2], "base64"));
-                    const { executable, cli } = resolveCodexRunner();
-                    const args = [...cli, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'model_reasoning_effort="low"', "--output-last-message", output, "-i", imgPath, "-"];
-                    child = spawn(executable, args, { windowsHide: true, cwd: dir, env: codexEnv(dir), stdio: ["pipe", "ignore", "pipe"] });
-                    let stderr = "";
-                    child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
-                    child.stdin?.end(prompt);
-                    await new Promise<void>((resolve, reject) => {
-                        child!.once("error", reject);
-                        child!.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(timedOut ? "商品识别超时（80 秒）" : stderr.trim().slice(-300) || "商品识别失败"))));
-                    });
-                    if (timedOut) throw new Error("商品识别超时（80 秒）");
-                    const text = (await readFile(output, "utf8")).trim();
+                    let text = "";
+                    if (engine === "workbuddy") {
+                        const entry = pathToFileURL(projectPath("canvas-agent","dist","agent","codebuddy.js")).href;
+                        const wb = await import(/* @vite-ignore */ entry);
+                        const runtime = wb.resolveCodebuddyRuntime();
+                        if (!runtime) throw new Error("未找到 WorkBuddy，请先在 Agent 面板连接");
+                        const args = [runtime.cliPath, "-p", "--tools", "", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--max-turns", "1", "--model", "kimi-k2.8-preview"];
+                        child = spawn(runtime.nodePath, args, {cwd:dir, env:wb.buildEnv(), windowsHide:true, stdio:["pipe","pipe","pipe"]});
+                        let outputJson = "";
+                        child.stdout!.setEncoding("utf8").on("data", chunk => { outputJson += chunk; });
+                        child.stderr!.resume();
+                        const done = new Promise<void>((resolve,reject)=>{
+                            child!.once("error",reject);
+                            child!.once("close",code=>code===0 ? resolve() : reject(new Error(timedOut ? "WorkBuddy 识别超时" : "WorkBuddy 识别失败，请检查登录及视觉模型额度")));
+                        });
+                        child.stdin!.on("error",()=>{});
+                        child.stdin!.end(JSON.stringify({type:"user",message:{role:"user",content:[
+                            {type:"image",source:{type:"base64",media_type:"image/"+ext,data:imgMatch[2]}},
+                            {type:"text",text:prompt},
+                        ]}})+"\n");
+                        await done;
+                        for (const line of outputJson.split("\n")) {
+                            try {
+                                const item = JSON.parse(line);
+                                if (item.type === "result" && !item.is_error && typeof item.result === "string") text = item.result.trim();
+                            } catch { /* Ignore CLI logs. */ }
+                        }
+                        if (!text) throw new Error("WorkBuddy 未返回识别结果，请检查视觉模型权限");
+                    } else {
+                        const { executable, cli } = resolveCodexRunner();
+                        const args = [...cli, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'model_reasoning_effort="low"', "--output-last-message", output, "-i", imgPath, "-"];
+                        child = spawn(executable, args, { windowsHide: true, cwd: dir, env: codexEnv(dir), stdio: ["pipe", "ignore", "pipe"] });
+                        let stderr = "";
+                        child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
+                        child.stdin?.end(prompt);
+                        await new Promise<void>((resolve, reject) => {
+                            child!.once("error", reject);
+                            child!.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(timedOut ? "商品识别超时（80 秒）" : /401|not logged|sign in|login|authentication|unauthorized/i.test(stderr) ? "Codex 未登录或授权失效，请登录或切换 WorkBuddy" : "Codex 看图失败，请检查命令行登录和网络，或切换 WorkBuddy"))));
+                        });
+                        if (timedOut) throw new Error("商品识别超时（80 秒）");
+                        text = (await readFile(output, "utf8")).trim();
+                    }
                     if (!text) throw new Error("识别结果为空");
                     recognizeCache.set(cacheKey, { at: Date.now(), text });
                     if (recognizeCache.size > 30) recognizeCache.delete(recognizeCache.keys().next().value as string);
                     if (!res.destroyed) {
                         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-                        res.end(JSON.stringify({ text, source: "codex-vision" }));
+                        res.end(JSON.stringify({ text, source: engine + "-vision" }));
                     }
                 } catch (error) {
                     if (!res.destroyed && !res.headersSent) {

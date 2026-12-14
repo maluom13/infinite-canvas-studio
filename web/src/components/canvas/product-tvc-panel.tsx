@@ -93,7 +93,7 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
                 <Select className="w-full" allowClear disabled={recognizing} placeholder="从画布选择商品图" aria-label="画布商品图"
                     value={productNodeId || undefined} onChange={(id) => onSelectCanvasImage(id || "")}
                     options={imageNodes.map((n) => ({ value: n.id, label: n.title || "图片节点" }))} />
-                <Button block loading={recognizing} disabled={!productPreviewUrl} onClick={onRecognize}>{recognizing ? "正在识别商品" : "AI 识别商品"}</Button>
+                <Button block loading={recognizing} disabled={!productPreviewUrl && !productNodeId} onClick={onRecognize}>{recognizing ? "正在自动填写" : "AI 自动填写"}</Button>
             </div>
             <div className="min-w-0 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">

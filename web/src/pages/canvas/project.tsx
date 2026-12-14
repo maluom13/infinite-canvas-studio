@@ -1,4 +1,4 @@
-import { quickProductPlan, quickProductPrompt } from "@/lib/canvas/quick-product";
+import { readAgentEngine, type AgentEngine } from "@/lib/agent/agent-engine";
 import { creatorBrief, creatorMemoryKey, reviewProductClip } from "@/lib/canvas/product-creator";
 import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistency";
 
@@ -2595,7 +2595,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
         async (
             ordered: CanvasNodeData[],
             ctx: {
-                quick?: boolean;
                 sceneText: string;
                 shots: DirectorShot[];
                 genre: FilmGenre;
@@ -2622,7 +2621,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 : null;
             const clips: TimelineClip[] = ordered.map((node, index) => {
                 const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
-                const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : (ctx.quick ? 6 : autoShotSeconds);
+                const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : autoShotSeconds;
                 if (mvStitch && mvStitch.segmentDurations[index]) {
                     const targetEnd = Math.min(duration, Math.max(1.2, mvStitch.segmentDurations[index]));
                     return { id: node.id, title: node.title || `MV段${index + 1}`, url: node.metadata?.content || "", storageKey: node.metadata?.storageKey, thumb: "", duration, start: 0, end: targetEnd, keepFull: false };
@@ -2661,16 +2660,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
                 jobsStore.updateJob(ctx.jobId, { detail: "正在按音乐节拍精准裁切并合成 MV 成片…", progress: 94 });
                 await exportTimeline(clips, {
-                    ratio: (ctx.quick ? "9:16" : autoRatio),
+                    ratio: autoRatio,
                     transition: mvStitch.transition,
                     transitionStyle: mvStitch.transitionStyle,
                     music: mvMusic,
                     burnSubtitles: ctx.musicCtx.burnLyrics && mvStitch.subtitleCues.length > 0,
-                    subtitleStyle: (ctx.quick ? "outline" : autoSubtitleStyle),
+                    subtitleStyle: autoSubtitleStyle,
                     subtitleCues: mvStitch.subtitleCues.length > 0 ? mvStitch.subtitleCues : undefined,
                     // MV 模式遵循主歌曲母版法则：不插入片头黑幕卡，保证第 1 帧严格对齐音乐拍点
-                    outroFade: ctx.quick || autoOutroFade,
-                    letterbox: !ctx.quick && autoLetterbox,
+                    outroFade: autoOutroFade,
+                    letterbox: autoLetterbox,
                 });
                 const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
                 if (finalVideo && ctx.musicCtx.trackNodeId) {
@@ -2685,11 +2684,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return;
             }
 
-            const musicNode = !ctx.quick && autoMusicNodeId ? nodesRef.current.find(node => node.id === autoMusicNodeId) : undefined;
+            const musicNode = autoMusicNodeId ? nodesRef.current.find((node) => node.id === autoMusicNodeId) : undefined;
             let music: TimelineMusic | null = musicNode?.metadata?.content
                 ? { url: musicNode.metadata.content, storageKey: musicNode.metadata.storageKey, name: musicNode.title || "背景音乐", loop: true, musicVolume: 0.35, originalVolume: 1, duck: true, duckDepth: 14 }
                 : null;
-            if (!music && (ctx.quick || autoMatchBgm)) {
+            if (!music && autoMatchBgm) {
                 const totalDurationSec = clips.reduce((sum, clip) => sum + Math.max(1, clip.end - clip.start), 0);
                 let profile = buildVideoBgmProfile({ premise: ctx.sceneText, shots: ctx.shots, genre: ctx.genre, totalDurationSec });
                 jobsStore.updateJob(ctx.jobId, { detail: `正在分析成片画面与节奏，匹配「${profile.label}」配乐…`, progress: 88 });
@@ -2801,13 +2800,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
             let voice: TimelineVoice | null = null;
             let exactSubtitleCues: Array<{ start: number; end: number; text: string }> | undefined;
-            if (!ctx.quick && autoVoiceMode === "custom") {
+            if (autoVoiceMode === "custom") {
                 if (autoVoiceLocalFile) {
                     voice = {
                         file: autoVoiceLocalFile,
                         name: autoVoiceLocalFile.name || "本地配音",
                         voiceVolume: 1,
-                        originalVolume: (ctx.quick ? 0.15 : autoVoiceAmbient),
+                        originalVolume: autoVoiceAmbient,
                     };
                 } else if (autoVoiceNodeId) {
                     const vNode = nodesRef.current.find((node) => node.id === autoVoiceNodeId);
@@ -2817,12 +2816,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             storageKey: vNode.metadata.storageKey,
                             name: vNode.title || "画布配音",
                             voiceVolume: 1,
-                            originalVolume: (ctx.quick ? 0.15 : autoVoiceAmbient),
+                            originalVolume: autoVoiceAmbient,
                         };
                     }
                 }
-            } else if (ctx.quick || autoVoiceMode === "ai") {
-                const narrationScript = (ctx.quick ? "" : autoDraftNarration.trim()) || ctx.directorPlan?.narration || buildFilmNarration(ctx.sceneText, ctx.genre);
+            } else if (autoVoiceMode === "ai") {
+                const narrationScript = autoDraftNarration.trim() || ctx.directorPlan?.narration || buildFilmNarration(ctx.sceneText, ctx.genre);
                 if (narrationScript.trim()) {
                     jobsStore.updateJob(ctx.jobId, { detail: "正在合成电影配音轨…", progress: 92 });
                     const hideVoice = message.loading("智能成片：正在合成电影配音 / 多角色对白…", 0);
@@ -2846,7 +2845,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             body: JSON.stringify({
                                 text: narrationScript,
                                 engine,
-                                speed: (ctx.quick ? 1 : autoVoiceSpeed),
+                                speed: autoVoiceSpeed,
                                 voices: voicePreset,
                             }),
                         }).then((response) => response.json())) as { audio?: string; segments?: Array<{ start: number; end: number; text: string }>; error?: { message?: string } };
@@ -2877,7 +2876,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 storageKey: uploadedVoice.storageKey,
                                 name: voiceNode.title || "电影配音",
                                 voiceVolume: 1,
-                                originalVolume: (ctx.quick ? 0.15 : autoVoiceAmbient),
+                                originalVolume: autoVoiceAmbient,
                             };
                         } else if (voiceResult.error?.message) {
                             message.warning(`配音合成跳过：${voiceResult.error.message}`);
@@ -2890,26 +2889,25 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
             }
 
-            const transitionChoice = ctx.quick ? "dissolve" : autoTransition;
-            const resolvedTrans = transitionChoice === "auto"
+            const resolvedTrans = autoTransition === "auto"
                 ? defaultTransitionForGenre(ctx.genre)
-                : transitionChoice === "none"
+                : autoTransition === "none"
                     ? { transition: 0, transitionStyle: "fade" as const }
-                    : { transition: transitionChoice === "dissolve" ? 0.25 : 0.2, transitionStyle: transitionChoice };
+                    : { transition: autoTransition === "dissolve" ? 0.25 : 0.2, transitionStyle: autoTransition };
             const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
             jobsStore.updateJob(ctx.jobId, { detail: "正在拼接最终成片…", progress: 94 });
             await exportTimeline(clips, {
-                ratio: (ctx.quick ? "9:16" : autoRatio),
+                ratio: autoRatio,
                 transition: resolvedTrans.transition,
                 transitionStyle: resolvedTrans.transitionStyle,
                 voice,
                 music,
-                burnSubtitles: ctx.quick || autoBurnSubtitles,
-                subtitleStyle: (ctx.quick ? "outline" : autoSubtitleStyle),
+                burnSubtitles: autoBurnSubtitles,
+                subtitleStyle: autoSubtitleStyle,
                 subtitleCues: exactSubtitleCues,
-                introTitle: (ctx.quick ? "" : autoIntroTitle).trim() || undefined,
-                outroFade: ctx.quick || autoOutroFade,
-                letterbox: !ctx.quick && autoLetterbox,
+                introTitle: autoIntroTitle.trim() || undefined,
+                outroFade: autoOutroFade,
+                letterbox: autoLetterbox,
             });
             const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
             jobsStore.finishJob(ctx.jobId, `已完成 ${ordered.length} 段电影成片`, finalVideo?.id);
@@ -3089,25 +3087,37 @@ const loadedProjectIdRef = useRef<string | null>(null);
         ],
     );
 
+    const [productEngine, setProductEngine] = useState<AgentEngine>(readAgentEngine);
+    const productRequest = useRef(0);
+    useEffect(() => {
+        if (autoFilmOpen) setProductEngine(readAgentEngine());
+    }, [autoFilmOpen]);
     const recognizeTvcProduct = useCallback(
-        async (source?: { file?: File | null; nodeId?: string; fileName?: string }) => {
+        async (source?: { file?: File | null; nodeId?: string }) => {
             const file = source?.file !== undefined ? source.file : tvcImageFile;
             const nodeId = source?.nodeId !== undefined ? source.nodeId : tvcImageNodeId;
             if (!file && !nodeId) {
                 message.warning("请先上传商品图或选择画布图片");
                 return;
             }
+            const request = ++productRequest.current;
+            const engineLabel = productEngine === "workbuddy" ? "WorkBuddy" : "Codex";
+            narrationVariation.current++;
+            if (source) {
+                setTvcProductName(""); setTvcSellingPoints(""); setTvcScene(""); setTvcAudience(""); setTvcSlogan("");
+                setTvcAppearance(""); setAutoDraftNarration(""); setAutoIntroTitle(""); setTvcCategory("auto");
+                setAutoDraftOpen(false); setAutoDirectorPlan(null); setBoardCards([]);
+            }
             setTvcRecognizing(true);
-            setTvcRecognizeNote("正在 AI 识别商品外观、品类与卖点…");
+            setTvcRecognizeNote(engineLabel + " 正在看图并填写广告文案、生成参数与声音设置…");
             try {
                 let dataUrl = "";
-                let fileName = source?.fileName || "";
+
                 if (file) {
-                    fileName = fileName || file.name;
                     dataUrl = await blobToRenderDataUrl(file, 960);
                 } else if (nodeId) {
                     const node = nodesRef.current.find((n) => n.id === nodeId && n.type === CanvasNodeType.Image);
-                    fileName = fileName || node?.title || "";
+
                     if (node?.metadata?.storageKey) {
                         const blob = await getImageBlob(node.metadata.storageKey);
                         if (blob) dataUrl = await blobToRenderDataUrl(blob, 960);
@@ -3122,46 +3132,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                 }
                 if (!dataUrl) throw new Error("未能读取商品图内容");
-                const prompt = buildProductRecognizePrompt(fileName) + "\n" + creatorNotes;
-                let raw = "";
-                try {
-                    const res = await fetch("/local-product-recognize", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
-                        body: JSON.stringify({ image: dataUrl, prompt }),
-                    });
-                    if (res.ok) {
-                        const data = (await res.json()) as { text?: string };
-                        raw = String(data.text || "");
-                    }
-                } catch {
-                    // 本地视觉通道不可用时尝试外部视觉文本渠道
-                }
-                if (!raw) {
-                    const textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
-                    if (isAiConfigReady(textConfig, textConfig.model)) {
-                        try {
-                            await requestImageQuestion(
-                                textConfig,
-                                [
-                                    {
-                                        role: "user",
-                                        content: [
-                                            { type: "text", text: prompt },
-                                            { type: "image_url", image_url: { url: dataUrl } },
-                                        ],
-                                    },
-                                ],
-                                (delta) => {
-                                    raw += delta;
-                                },
-                            );
-                        } catch {
-                            // 降级本地品类兜底
-                        }
-                    }
-                }
-                const parsed = parseProductRecognition(raw);
+                if (request !== productRequest.current) return;
+                const prompt = [buildProductRecognizePrompt(), creatorNotes].filter(Boolean).join("\n");
+                const response = await fetch("/local-product-recognize", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" },
+                    body: JSON.stringify({image:dataUrl, prompt, engine:productEngine}),
+                });
+                const data = await response.json() as {text?: string; error?: string};
+                if (request !== productRequest.current) return;
+                if (!response.ok) throw new Error(data.error || engineLabel + " 看图失败，请检查登录");
+                const parsed = parseProductRecognition(data.text || "");
                 if (parsed) {
                     setTvcProductName(parsed.productName);
                     setTvcCategory(parsed.category);
@@ -3173,117 +3154,57 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     setTvcTone(parsed.tone);
                     // 直接应用视觉 AI 看图决策的整套成片参数 + 定制四幕广告旁白（不再套固定模板）
                     setAutoSegments(parsed.segments || 4);
-                    setAutoShotSeconds(6);
+                    setAutoShotSeconds(parsed.shotSeconds || 6);
                     setAutoTakes(1);
                     setAutoPickBeforeStitch(false);
                     if (ugc) setAutoRatio("9:16"); else if (parsed.ratio) setAutoRatio(parsed.ratio);
                     if (parsed.transition) setAutoTransition(parsed.transition);
                     if (parsed.visualStyle) setAutoVisualStyle(parsed.visualStyle);
                     setAutoMusicNodeId("");
-                    setAutoMatchBgm(true);
+                    setAutoMatchBgm(parsed.matchBgm !== false);
+                    setShowProductAudio(true);
                     setAutoVoiceMode("ai");
-                    setAutoVoiceSpeed(parsed.tone === "kinetic" ? 1.15 : 1);
+                    setAutoRoleVoices({});
+                    setAutoVoiceSpeed(parsed.voiceSpeed || 1);
                     setAutoVoiceAmbient(0.25);
                     if (parsed.narration) setAutoDraftNarration(parsed.narration);
-                    setAutoBurnSubtitles(true);
+                    setAutoBurnSubtitles(parsed.burnSubtitles !== false);
                     if (parsed.subtitleStyle) setAutoSubtitleStyle(parsed.subtitleStyle);
                     setAutoOutroFade(true);
                     setAutoLetterbox(Boolean(parsed.letterbox));
                     setAutoIntroTitle((parsed.slogan || parsed.productName).slice(0, 12));
-                    if (!autoVoiceId) {
+                    {
                         const useCosy = autoVoiceEngine === "cosy" || (autoVoiceEngine === "auto" && autoVoiceCatalog.cosyReady);
                         if (useCosy && autoVoiceCatalog.cosyVoices.length) {
-                            const preferRe = parsed.tone === "luxury" || parsed.tone === "studio3d" ? /男|沉|稳|播/ : /女|柔|甜|暖/;
+                            const preferRe = (parsed.voiceGender ? parsed.voiceGender === "male" : parsed.tone === "luxury" || parsed.tone === "studio3d") ? /男|沉|稳|播/ : /女|柔|甜|暖/;
                             const picked = autoVoiceCatalog.cosyVoices.find((v) => preferRe.test(v)) || autoVoiceCatalog.cosyVoices[0];
                             if (picked) setAutoVoiceId(picked);
                         } else if (autoVoiceCatalog.edgeVoices.length) {
-                            const preferRe = parsed.tone === "luxury" || parsed.tone === "studio3d" ? /云扬|云希|男/ : /晓晓|晓伊|女/;
+                            const preferRe = (parsed.voiceGender ? parsed.voiceGender === "male" : parsed.tone === "luxury" || parsed.tone === "studio3d") ? /云扬|云希|男/ : /晓晓|晓伊|女/;
                             const picked = autoVoiceCatalog.edgeVoices.find((v) => preferRe.test(v.label)) || autoVoiceCatalog.edgeVoices[0];
                             if (picked) setAutoVoiceId(picked.id);
                         }
                     }
+                    setAutoDraftOpen(false);
                     setAutoDirectorPlan(null);
                     setBoardCards([]);
-                    setTvcRecognizeNote(`✨ AI 已识别：${parsed.productName}（已按实物自动配好画幅/画风/转场/字幕与定制四幕旁白）`);
+                    setTvcRecognizeNote(engineLabel + " 已填写商品文案、画幅、分段、配音、配乐与字幕。请核对后点击「开始生成」。");
                 } else {
-                    const cleanBase = fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
-                    const cat = detectProductCategory(cleanBase, tvcCategory);
-                    const fallback = randomizeProductBrief({ category: cat, keepName: cleanBase || undefined });
-                    setTvcProductName(fallback.productName);
-                    setTvcCategory(fallback.category);
-                    setTvcSellingPoints(fallback.sellingPoints);
-                    setTvcScene(fallback.scene);
-                    setTvcAudience(fallback.audience);
-                    setTvcSlogan(fallback.slogan);
-                    setTvcTone(fallback.tone);
-                    applyAutoProductionParams(fallback, true);
-                    setTvcRecognizeNote(`已按品类自动填充卖点、场景与全套成片参数（可随时点随机换一批）`);
+                    setTvcRecognizeNote(engineLabel + " 未识别到完整商品资料。请换清晰单品图或切换引擎重试，未填入随机文案。");
                 }
             } catch (err) {
-                setTvcRecognizeNote(err instanceof Error ? `识别未完成：${err.message}` : "识别未完成，可手动填写或点随机");
+                if (request === productRequest.current) setTvcRecognizeNote(err instanceof Error ? "识别未完成：" + err.message : "请稍后重试");
             } finally {
-                setTvcRecognizing(false);
+                if (request === productRequest.current) setTvcRecognizing(false);
             }
         },
-        [creatorNotes, ugc, applyAutoProductionParams, tvcImageFile, tvcImageNodeId, tvcCategory, effectiveConfig, message],
+        [productEngine, creatorNotes, ugc, tvcImageFile, tvcImageNodeId, autoVoiceEngine, autoVoiceCatalog, message],
     );
-
-    const [quickFile, setQuickFile] = useState<File | null>(null);
-    const quickRequest = useRef<AbortController | null>(null);
-    const quickInput = useRef<HTMLInputElement>(null);
-    const [quickPreview, setQuickPreview] = useState("");
-    useEffect(() => {
-        if (!quickFile) { setQuickPreview(""); return; }
-        const url = URL.createObjectURL(quickFile);
-        setQuickPreview(url);
-        return () => URL.revokeObjectURL(url);
-    }, [quickFile]);
-    const [quickBusy, setQuickBusy] = useState(false);
-    const [quickError, setQuickError] = useState("");
-    useEffect(() => () => quickRequest.current?.abort(), []);
-    const prepareQuickFilm = async () => {
-        if (quickRequest.current || quickBusy) return;
-        const controller = new AbortController();
-        quickRequest.current = controller;
-        setQuickBusy(true);
-        setQuickError("");
-        try {
-            const node = nodesRef.current.find(n => n.id === tvcImageNodeId);
-            const source = quickFile || tvcImageFile || await readStoredBlob(node?.metadata?.storageKey, node?.metadata?.content);
-            if (!source || !source.type.startsWith("image/")) throw new Error("请先选择一张清晰的商品原图");
-            const file = source instanceof File ? source : new File([source], "product.png", {type:source.type});
-            for (const mode of ["image", "video"] as const) {
-                const config = buildGenerationConfig(effectiveConfig, undefined, mode);
-                const model = (mode === "image" ? autoImageModel : autoVideoModel) || config.model;
-                if (!model || !isAiConfigReady({ ...config, model }, model)) {
-                    throw new Error((mode === "image" ? "图片" : "视频") + "模型未就绪，请在 Muse 面板检查登录，并在生成设置选择可用模型。未提交生成。");
-                }
-            }
-            const image = await blobToRenderDataUrl(file, 1280);
-            const response = await fetch("/local-product-recognize", {
-                method:"POST", signal:controller.signal, headers:{"Content-Type":"application/json","X-Canvas-Local":"1"},
-                body:JSON.stringify({image, prompt:quickProductPrompt}),
-            });
-            if (!response.ok) throw new Error("Codex 看图失败，请检查登录或稍后重试。未提交生成。");
-            const plan = quickProductPlan((await response.json()).text || "");
-            if (controller.signal.aborted) return;
-            await autoShortFilm(undefined, undefined, {
-                file, quickPlan:plan, productName:plan.title, appearance:plan.appearance, scene:plan.style,
-                category:"auto", sellingPoints:"", audience:"", slogan:"", tone:"fresh", visualStyle:"realistic", ratio:"9:16",
-            });
-        } catch (e) {
-            if (!controller.signal.aborted) setQuickError(e instanceof Error ? e.message : "识别失败，请重试");
-        } finally {
-            setQuickBusy(false);
-            quickRequest.current = null;
-        }
-    };
 
     const autoShortFilm = useCallback(async (
         randomOverride?: RandomFilmPreset,
         boardOverride?: StoryboardCardState[],
         productOverride?: {
-            quickPlan?: DirectorPlan;
             file?: File;
             productName?: string;
             sellingPoints?: string;
@@ -3308,7 +3229,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
     ) => {
         const isMusicRun = Boolean(musicOverride) || (!randomOverride && !productOverride && autoFilmMode === "music");
         const isProductRun = Boolean(productOverride) || (!randomOverride && !musicOverride && autoFilmMode === "product");
-        const quick = productOverride?.quickPlan;
         const effTvcFile = productOverride?.file ?? tvcImageFile;
         const effTvcNodeId = productOverride?.file ? "" : tvcImageNodeId;
         const effTvcName = (productOverride?.productName ?? tvcProductName).trim();
@@ -3320,7 +3240,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const effTvcCategory = productOverride?.category ?? tvcCategory;
         const effTvcTone = productOverride?.tone ?? tvcTone;
         const effTvcFullSelling = [
-            effTvcSelling, quick ? "" : creatorNotes,
+            effTvcSelling, creatorNotes,
             buildProductBriefExtras({ scene: effTvcScene, audience: effTvcAudience, slogan: effTvcSlogan, appearance: effTvcAppearance }),
         ].filter(Boolean).join("；");
         if (isProductRun && !effTvcFile && !effTvcNodeId) {
@@ -3368,7 +3288,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("生成器还没准备好，请稍后重试");
             return;
         }
-        const segmentCount = quick ? quick.shots.length : boardOverride?.length
+        const segmentCount = boardOverride?.length
             ? boardOverride.length
             : isMusicRun && enrichedMvAnalysis
               ? enrichedMvAnalysis.segments.length
@@ -3376,7 +3296,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
         // Muse 原生仅支持 6s / 10s，若当前选中 Muse 但时长为 5s/8s，自动对齐到 6s/10s
-        const effectiveShotSeconds = filmShotDuration(videoModel, quick ? 6 : autoShotSeconds);
+        const effectiveShotSeconds = filmShotDuration(videoModel, autoShotSeconds);
         const activeChars = skipCharacters
             ? []
             : runChars.length > 0
@@ -3424,7 +3344,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ? `商品大片 TVC · ${segmentCount} 段${speedTag}`
                 : isMusicRun
                   ? `听歌成片 MV · ${segmentCount} 段卡点${speedTag}`
-                  : `智能成片 · ${segmentCount} 段×${effectiveShotSeconds}s${speedTag}`,
+                  : `智能成片 · ${segmentCount} 段×${autoShotSeconds}s${speedTag}`,
             isProductRun
                 ? "正在规划品牌商业大片分镜并锁定商品外观…"
                 : isMusicRun
@@ -3441,7 +3361,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             0,
         );
         try {
-            let directorPlan: DirectorPlan | null = quick || (!randomOverride && autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null);
+            let directorPlan: DirectorPlan | null = !randomOverride && autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
             if (!directorPlan) {
                 const promptText = isProductRun
                     ? buildProductTvcDirectorPrompt({
@@ -3656,7 +3576,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
             // 可选：主场景参考图（本地上传 / 复用画布图 / 自动生成空镜场景图）
             let sceneRefNode: CanvasNodeData | undefined;
-            if (!quick && autoSceneLocalFile) {
+            if (autoSceneLocalFile) {
                 const uploadedScene = await uploadImage(autoSceneLocalFile);
                 sceneRefNode = {
                     id: nanoid(),
@@ -3667,7 +3587,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     metadata: imageMetadata(uploadedScene),
                 };
                 newNodesToPlace.push(sceneRefNode);
-            } else if (!quick && autoSceneRefMode === "auto") {
+            } else if (autoSceneRefMode === "auto") {
                 const scenePrompt = buildSceneConceptPrompt(premise, autoGenre, autoVisualStyle, autoRatio);
                 sceneRefNode = createCanvasNode(
                     CanvasNodeType.Image,
@@ -3677,7 +3597,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 sceneRefNode.title = "主场景·概念图";
                 newNodesToPlace.push(sceneRefNode);
                 nodesToGenerate.push(sceneRefNode);
-            } else if (!quick && autoSceneRefMode && autoSceneRefMode !== "none") {
+            } else if (autoSceneRefMode && autoSceneRefMode !== "none") {
                 sceneRefNode = nodesRef.current.find((item) => item.id === autoSceneRefMode && item.type === CanvasNodeType.Image);
             }
 
@@ -3720,7 +3640,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 useExternalVoice
                     ? text.replace(/，?台词：[^。\n]+[。]?/g, "，无对白，纯写实环境与动作声效。")
                     : text;
-            const userEditedShots = !quick && !randomOverride && autoDraftOpen && autoDraftShots.length === segmentCount && autoDraftShots.every((item) => item.prompt.trim().length > 0);
+            const userEditedShots = !randomOverride && autoDraftOpen && autoDraftShots.length === segmentCount && autoDraftShots.every((item) => item.prompt.trim().length > 0);
             const rawShots = boardOverride?.length
                 ? boardOverride.map((card, index) => {
                       const camTag = [card.shotScale, card.cameraAngle, card.cameraMove].filter(Boolean).join(" · ");
@@ -3746,7 +3666,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const useMvKeyframes = Boolean(hasBoardKeyframes || useProductKeyframes || (isMusicRun && mvGenerateKeyframes && enrichedMvAnalysis && imageModel));
             const keyframeColX = startX + imgSpec.width + 200;
             const baseX = useMvKeyframes ? keyframeColX + imgSpec.width + 200 : startX + imgSpec.width + 260;
-            const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", runRatio) || "720x1280";
+            const targetVideoSize = computeVideoSize(effectiveConfig.vquality || "720", autoRatio) || "720x1280";
             const rowGap = autoTakes > 1 ? Math.max(cfgSpec.height + 200, 520) : cfgSpec.height + 180;
             const sceneRefNodeId = sceneRefNode && (nodesRef.current.find((n) => n.id === sceneRefNode!.id)?.metadata?.content || nodesRef.current.find((n) => n.id === sceneRefNode!.id)?.metadata?.storageKey)
                 ? sceneRefNode.id
@@ -3799,7 +3719,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const kfNode = createCanvasNode(
                         CanvasNodeType.Image,
                         { x: keyframeColX, y: startY + index * rowGap },
-                        { prompt: kfPrompt, model: imageModel, ...(quick ? { count: 1, size: "720x1280" } : {}) },
+                        { prompt: kfPrompt, model: imageModel },
                     );
                     kfNode.title = `镜${index + 1}·大片首帧`;
                     mvKeyframeNodes.push(kfNode);
@@ -3885,7 +3805,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
 
             const configs = shots.map((shot, index) => {
-                const fullSeg = isProductRun ? buildProductMotionPrompt(shot, effTvcName, effTvcAppearance, effTvcScene, effectiveShotSeconds, runRatio) + (quick ? "" : "\n" + creatorNotes) : assembleCinemaPrompt({
+                const fullSeg = isProductRun ? buildProductMotionPrompt(shot, effTvcName, effTvcAppearance, effTvcScene, effectiveShotSeconds, runRatio) + "\n" + creatorNotes : assembleCinemaPrompt({
                     shotPrompt: shot.prompt,
                     scene: sceneText,
                     genre,
@@ -3910,7 +3830,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         prompt: fullSeg,
                         composerContent: fullSeg,
                         model: videoModel,
-                        count: quick ? 1 : autoTakes,
+                        count: autoTakes,
                     },
                 );
                 created.title = shot.title || `镜${index + 1}`;
@@ -3941,7 +3861,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
             const results: CanvasNodeData[] = [];
             const segmentTakes: FilmSegmentCandidates[] = [];
-            const targetTakes = quick ? 1 : Math.max(1, Math.min(4, autoTakes || 1));
+            const targetTakes = Math.max(1, Math.min(4, autoTakes || 1));
             const allHaveOwnKeyframe =
                 useMvKeyframes &&
                 mvKeyframeNodes.length === configs.length &&
@@ -3949,12 +3869,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const live = nodesRef.current.find((n) => n.id === kf.id);
                     return Boolean(live?.metadata?.content || live?.metadata?.storageKey);
                 });
-            if (quick && !allHaveOwnKeyframe) {
-                const issue = mvKeyframeNodes.map(kf => nodesRef.current.find(n=>n.id===kf.id)?.metadata?.errorDetails).find(Boolean);
-                throw new Error("商品首帧未全部生成，已停止。" + (issue || "请检查图片模型和原图。"));
-            }
             const hide2 = message.loading(
-                `智能成片：正在${videoConcurrency > 1 ? ` ${videoConcurrency} 路并发` : "逐段"}生成 ${configs.length} 段（每段 ${effectiveShotSeconds}s${targetTakes > 1 ? ` × ${targetTakes} 条候选` : ""}）…`,
+                `智能成片：正在${videoConcurrency > 1 ? ` ${videoConcurrency} 路并发` : "逐段"}生成 ${configs.length} 段（每段 ${autoShotSeconds}s${targetTakes > 1 ? ` × ${targetTakes} 条候选` : ""}）…`,
                 0,
             );
             const candidatesOf = (cfgId: string) => {
@@ -3998,7 +3914,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         if (continueRequested) return;
                         const cfg = nodesRef.current.find((item) => item.id === cfgItem.id) || cfgItem;
                         const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
-                        for (let attempt = 1; attempt <= (quick ? 1 : 2); attempt += 1) {
+                        for (let attempt = 1; attempt <= 2; attempt += 1) {
                             if (continueRequested) break;
                             const beforeIds = new Set(candidatesOf(cfg.id).map((n) => n.id));
                             if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -4040,7 +3956,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const cfg = nodesRef.current.find((item) => item.id === configs[index].id) || configs[index];
                     const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
                     jobsStore.updateJob(jobId, {
-                        detail: `正在生成 ${cfg.title || `镜${index + 1}`}（${index + 1}/${configs.length} · ${effectiveShotSeconds}s×${targetTakes}${videoConcurrency > 1 && targetTakes > 1 ? ` · ⚡${Math.min(videoConcurrency, targetTakes)}路并发` : ""}）…`,
+                        detail: `正在生成 ${cfg.title || `镜${index + 1}`}（${index + 1}/${configs.length} · ${autoShotSeconds}s×${targetTakes}${videoConcurrency > 1 && targetTakes > 1 ? ` · ⚡${Math.min(videoConcurrency, targetTakes)}路并发` : ""}）…`,
                         progress: Math.round(25 + (index / configs.length) * 60),
                     });
                     try {
@@ -4054,7 +3970,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 videoConcurrency,
                                 async (take) => {
                                     if (continueRequested) return;
-                                    for (let attempt = 1; attempt <= (quick ? 1 : 2); attempt += 1) {
+                                    for (let attempt = 1; attempt <= 2; attempt += 1) {
                                         if (continueRequested) break;
                                         const beforeIds = new Set(candidatesOf(cfg.id).map((n) => n.id));
                                         if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -4088,7 +4004,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 if (continueRequested) break;
                                 const beforeCount = candidatesOf(cfg.id).length;
                                 let produced = false;
-                                for (let attempt = 1; attempt <= (quick ? 1 : 2); attempt += 1) {
+                                for (let attempt = 1; attempt <= 2; attempt += 1) {
                                     if (continueRequested) break;
                                     jobsStore.updateJob(jobId, {
                                         detail: attempt === 1
@@ -4224,7 +4140,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
 
             const filmCtx = {
-                quick: Boolean(quick),
                 sceneText,
                 shots,
                 genre,
@@ -4249,8 +4164,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     : {}),
             };
             const hasMultiTakes = segmentTakes.some((seg) => seg.takes.length > 1);
-            if (quick && results.length !== 3) throw new Error("未收到完整的三段视频，已保留成功片段，未拼接残片。");
-            const reviewEnabled = !quick && isProductRun && autoReview;
+            const reviewEnabled = isProductRun && autoReview;
             if (reviewEnabled) {
                 const source = effTvcFile || await readStoredBlob(productRefNode?.metadata?.storageKey, productRefNode?.metadata?.content).catch(() => null);
                 let reviewed = 0;
@@ -4269,7 +4183,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                 }
             }
-            if (reviewEnabled || (!quick && autoPickBeforeStitch && hasMultiTakes)) {
+            if (reviewEnabled || (autoPickBeforeStitch && hasMultiTakes)) {
                 filmSelectContextRef.current = filmCtx;
                 setFilmSelectSegments(segmentTakes);
                 setFilmSelectOpen(true);
@@ -4285,8 +4199,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.error(err);
         }
     }, [creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
-
-
 
 
     const openDirectorBoard = useCallback(async (forceReplan = false) => {
@@ -8861,7 +8773,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 open={autoFilmOpen}
                 title="智能成片"
                 width={autoFilmMode === "product" ? 880 : 660}
-                onCancel={() => { quickRequest.current?.abort(); setAutoFilmOpen(false); }}
+                onCancel={() => setAutoFilmOpen(false)}
                 footer={
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         {autoFilmMode === "product" && (
@@ -8870,15 +8782,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 <span className="ml-3 font-medium">预计生成 {autoSegments * autoTakes} 条候选视频</span>
                             </div>
                         )}
-                        <Button disabled={autoFilmMode === "product" && (tvcRecognizing || quickBusy)} onClick={() => void triggerRandomSmartFilm(true)}>
+                        <Button disabled={autoFilmMode === "product" && tvcRecognizing} onClick={() => void triggerRandomSmartFilm(true)}>
                             {autoFilmMode === "product" ? "随机并生成" : "🎲 随机一键成片"}
                         </Button>
                         <div className="flex flex-wrap items-center gap-2">
-                            <Button onClick={() => { quickRequest.current?.abort(); setAutoFilmOpen(false); }}>取消</Button>
-                            <Button loading={autoPlanning} disabled={autoFilmMode === "product" && (tvcRecognizing || quickBusy)} onClick={() => void openDirectorBoard(false)}>
+                            <Button onClick={() => setAutoFilmOpen(false)}>取消</Button>
+                            <Button loading={autoPlanning} disabled={autoFilmMode === "product" && tvcRecognizing} onClick={() => void openDirectorBoard(false)}>
                                 预览分镜
                             </Button>
-                            <Button type="primary" disabled={autoFilmMode === "product" && (tvcRecognizing || quickBusy)} onClick={() => void autoShortFilm()}>开始生成</Button>
+                            <Button type="primary" disabled={autoFilmMode === "product" && tvcRecognizing} onClick={() => void autoShortFilm()}>开始生成</Button>
                         </div>
                     </div>
                 }
@@ -8938,7 +8850,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     {/* 顶部创作模式切换：剧情成片 vs 听歌成片 (AI MV) vs 商品大片 (TVC) */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <Segmented
-                            disabled={quickBusy}
                             value={autoFilmMode}
                             onChange={(val) => {
                                 const next = val as "story" | "music" | "product";
@@ -8971,25 +8882,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
                     {autoFilmMode === "product" ? (
                         <div className="space-y-3">
-                            <div className="space-y-2 rounded-xl border border-blue-400/40 bg-blue-500/5 p-4">
-                                <div className="flex flex-wrap items-center gap-3">
-                                    {(quickFile ? quickPreview : tvcPreviewUrl) && <img className="size-14 rounded-lg bg-black/10 object-contain" src={quickFile ? quickPreview : tvcPreviewUrl} alt="一键成片商品预览" />}
-                                    <strong>新手 · AI 一键成片</strong>
-                                    <input hidden type="file" ref={quickInput} accept="image/png,image/jpeg,image/webp" onChange={e=>{
-                                        const file = e.target.files?.[0];
-                                        if (file) { setQuickFile(file); setQuickError(""); }
-                                        e.target.value = "";
-                                    }} />
-                                    <Button disabled={quickBusy} onClick={()=>quickInput.current?.click()}>选择商品图</Button>
-                                    <span className="max-w-48 truncate">{quickFile?.name || tvcImageFile?.name || (tvcImageNodeId ? "使用已选画布图片" : "请选择单品原图")}</span>
-                                    {quickFile && <Button size="small" disabled={quickBusy} onClick={()=>setQuickFile(null)}>移除</Button>}
-                                    <Button type="primary" loading={quickBusy} disabled={tvcRecognizing || autoPlanning || !(quickFile || tvcImageFile || tvcImageNodeId)} onClick={()=>void prepareQuickFilm()}>AI 一键成片</Button>
-                                </div>
-                                <p className="text-xs opacity-80">按图制作约 18 秒竖屏短片 · 全貌、细节、收尾 · 自动配音配乐合成。消耗 Codex 看图和所选模型额度，预计 3 张首帧、3 段视频。独立使用快捷设置，不走下方审片和手动文案。</p>
-                                {quickBusy && <p role="status">正在处理商品成片，请勿重复提交…</p>}
-                                {quickError && <p role="alert" className="text-red-500">{quickError}</p>}
-                            </div>
                             <div className="space-y-2 rounded-lg border border-stone-500/30 p-3">
+                                <div className="flex flex-wrap items-center gap-3">
+                                    <span>商品识别 Agent</span>
+                                    <Segmented value={productEngine} options={[{label:"Codex",value:"codex"},{label:"WorkBuddy",value:"workbuddy"}]}
+                                        onChange={v=>{ productRequest.current++; setTvcRecognizing(false); setProductEngine(v as AgentEngine); setTvcRecognizeNote("已切换引擎。上传图片自动填写，已有图片请点「AI 自动填写」。"); }} />
+                                </div>
+                                <p className="text-xs opacity-80">上传原图或选择画布图片后，所选 Agent 自动填写下方表单，可修改后再生成。不会自动提交 Muse 任务。</p>
                                 <div className="flex flex-wrap items-center gap-3">
                                     <Segmented disabled={tvcRecognizing} value={ugc ? "ugc" : "tvc"} options={[{ label:"品牌广告", value:"tvc" },{ label:"真人带货 UGC", value:"ugc" }]} onChange={v => {
                                         editProductBrief(setUgc, v === "ugc");
@@ -9041,25 +8940,22 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 setTvcAppearance("");
                                 setTvcImageFile(file);
                                 setTvcImageNodeId("");
-                                if (!tvcProductName.trim()) setTvcProductName(file.name.replace(/\.[^.]+$/, ""));
-                                setQuickFile(null);
                                 setTvcPreviewUrl(URL.createObjectURL(file));
                                 setAutoDirectorPlan(null);
                                 setBoardCards([]);
-                                void recognizeTvcProduct({ file, fileName: file.name });
+                                void recognizeTvcProduct({ file });
                             }}
                             onSelectCanvasImage={(nodeId) => {
                                 setTvcAppearance("");
                                 setTvcImageNodeId(nodeId);
                                 setTvcImageFile(null);
                                 const found = autoImageNodes.find((n) => n.id === nodeId);
-                                setQuickFile(null);
                                 setTvcPreviewUrl(found?.metadata?.content || "");
-                                if (found?.title && !tvcProductName.trim()) setTvcProductName(found.title);
+
                                 setAutoDirectorPlan(null);
                                 setBoardCards([]);
-                                if (nodeId) void recognizeTvcProduct({ file: null, nodeId, fileName: found?.title || "" });
-                                else setTvcRecognizeNote("");
+                                if (nodeId) void recognizeTvcProduct({ file: null, nodeId });
+                                else { productRequest.current++; setTvcRecognizing(false); setTvcRecognizeNote(""); }
                             }}
                             onRecognize={() => void recognizeTvcProduct()}
                             onRandomCopy={() => {
@@ -9113,6 +9009,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 message.success(`🎲 已随机换品：《${brief.productName}》`);
                             }}
                             onClearImage={() => {
+                                productRequest.current++; setTvcRecognizing(false);
                                 setTvcImageFile(null);
                                 setTvcImageNodeId("");
                                 setTvcPreviewUrl("");
