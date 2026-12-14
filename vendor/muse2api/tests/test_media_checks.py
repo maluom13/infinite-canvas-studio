@@ -12,6 +12,20 @@ with tempfile.TemporaryDirectory() as home:
     os.environ["MUSE2API_HOME"] = home
     import app
 
+    accounts = [dict(id=str(i)) for i in range(5)]
+    gate = threading.Barrier(5)
+    def concurrent(prompt, kind, timeout, account_id, **kwargs):
+        with app.GEN_LOCK:
+            gate.wait(timeout=3)
+            return dict(kind=kind, size=100, filename="demo"), account_id
+
+    with patch.object(app.store, "list_accounts", return_value=accounts), patch.object(app, "_run_generation", side_effect=concurrent):
+        jobs = [dict(id=a["id"], kind="image") for a in accounts]
+        app._test_media_batch(jobs)
+        assert all(j["status"] == "done" for j in jobs), jobs
+        accounts[0]["enabled"] = False
+        assert app.GEN_LOCK.limit == 4
+
     barrier = threading.Barrier(2)
     def generate(prompt, kind, timeout, account_id, on_acquired, on_progress):
         on_acquired()

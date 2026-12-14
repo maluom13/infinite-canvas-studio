@@ -360,7 +360,7 @@ export function ConfigMuse2api() {
         const count = ids.length;
         const summary = [mode !== "video" && count + " 张图片", mode !== "image" && count + " 条约 5 秒视频"].filter(Boolean).join("、");
         return <Popconfirm disabled={disabled} title={"确认消耗 Muse 额度生成 " + summary + "？"}
-            description={count + " 个账号逐项实测，关闭面板后仍会继续。"} okText="确认生成" cancelText="取消"
+            description={count + " 个账号各用一路，同账号依次生成。关闭面板后仍会继续。"} okText="确认生成" cancelText="取消"
             onConfirm={async () => {
                 if (disabled) return;
                 setSubmitting(true);
@@ -612,7 +612,7 @@ export function ConfigMuse2api() {
                 <strong>真实生成测试</strong>
                 <Select value={mode} onChange={setMode} disabled={running || submitting} options={[{value:"both",label:"图片和视频"},{value:"image",label:"只测图片"},{value:"video",label:"只测视频"}]} />
                 {mediaButton()}
-                <span className="text-xs">消耗额度 · 仅已启用账号 · 红苹果静物</span>
+                <span className="text-xs">消耗额度 · {accounts.filter(a => a.id && a.enabled !== false).length} 路并发 · 红苹果静物</span>
                 {jobs.length > 0 && <span aria-live="polite">最近一批 · 成功 {jobs.filter(j=>j.status==="done").length} · 失败 {jobs.filter(j=>j.status==="failed").length} / 共 {jobs.length}</span>}
             </div>
             <div className="flex flex-wrap items-center gap-2">

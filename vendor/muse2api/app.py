@@ -144,36 +144,36 @@ engine.proxy_resolver = lambda aid: (store.get_account(aid) or {}).get("proxy")
 
 
 class ConcurrencyLock:
-    """多账号并发调度锁。
-    由 CFG.max_concurrency 限制最大并发槽位；
-    同时提供与标准 Lock 兼容的 acquire / release / locked 接口，
-    确保向下兼容历史单锁断言与管理端操作。"""
-    def __init__(self, limit: int = 2):
-        self.limit = max(1, limit)
-        self._sem = threading.Semaphore(self.limit)
-        self._count_lock = threading.Lock()
+    """每个启用账号一路。已在运行的任务不因账号停用而中断。"""
+    def __init__(self, limit=2):
+        self._capacity = limit
+        self._condition = threading.Condition()
         self._active_count = 0
 
+    @property
+    def limit(self):
+        return max(1, self._capacity() if callable(self._capacity) else self._capacity)
+
     def acquire(self, blocking: bool = True, timeout: float | None = -1) -> bool:
-        if timeout is None:
-            timeout = -1
-        if timeout < 0:
-            ok = self._sem.acquire(blocking=blocking)
-        else:
-            ok = self._sem.acquire(blocking=blocking, timeout=timeout)
-        if ok:
-            with self._count_lock:
-                self._active_count += 1
-        return ok
+        deadline = None if timeout is None or timeout < 0 else time.monotonic() + timeout
+        with self._condition:
+            while self._active_count >= self.limit:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if not blocking or (remaining is not None and remaining <= 0):
+                    return False
+                # Recheck when accounts are enabled without a task finishing.
+                self._condition.wait(1 if remaining is None else min(1, remaining))
+            self._active_count += 1
+            return True
 
     def release(self):
-        with self._count_lock:
-            if self._active_count > 0:
+        with self._condition:
+            if self._active_count:
                 self._active_count -= 1
-        self._sem.release()
+                self._condition.notify_all()
 
     def locked(self) -> bool:
-        with self._count_lock:
+        with self._condition:
             return self._active_count > 0
 
     def __enter__(self):
@@ -235,7 +235,7 @@ class AccountPoolManager:
             self.cond.notify_all()
 
 
-GEN_LOCK = ConcurrencyLock(limit=CFG.max_concurrency)
+GEN_LOCK = ConcurrencyLock(lambda: sum(1 for a in store.list_accounts() if a.get("enabled", True)))
 ACCOUNT_POOL = AccountPoolManager(store)
 IMAGE_TASK_LOCK = threading.Lock()
 QUEUE_POLICY = QueuePolicy(os.path.join(CFG.data_dir, "generation-queue.json"))
@@ -1511,7 +1511,7 @@ def _test_media_batch(rows):
     groups = {}
     for row in rows:
         groups.setdefault(row["id"], []).append(row)
-    with ThreadPoolExecutor(max_workers=min(3, CFG.max_concurrency)) as pool:
+    with ThreadPoolExecutor(max_workers=len(groups)) as pool:
         list(pool.map(_test_one_account, groups.values()))
 
 
