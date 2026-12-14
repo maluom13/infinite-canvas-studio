@@ -253,6 +253,11 @@ function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: C
     };
 }
 
+function filmShotDuration(model: string, seconds: 5 | 6 | 8 | 10) {
+    if (!/muse/i.test(model)) return seconds;
+    return seconds === 5 ? 6 : seconds === 8 ? 10 : seconds;
+}
+
 export default function CanvasPage() {
     const [mounted, setMounted] = useState(false);
 
@@ -418,6 +423,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [tvcImageFile, setTvcImageFile] = useState<File | null>(null);
     const [tvcImageNodeId, setTvcImageNodeId] = useState("");
     const [tvcPreviewUrl, setTvcPreviewUrl] = useState("");
+    const [showProductAudio, setShowProductAudio] = useState(false);
     const [tvcRecognizing, setTvcRecognizing] = useState(false);
     const [tvcRecognizeNote, setTvcRecognizeNote] = useState("");
     const [mvMode, setMvMode] = useState<MusicVideoMode>("story");
@@ -3298,10 +3304,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
         // Muse 原生仅支持 6s / 10s，若当前选中 Muse 但时长为 5s/8s，自动对齐到 6s/10s
-        const effectiveShotSeconds: 5 | 6 | 8 | 10 =
-            /muse/i.test(videoModel) && (autoShotSeconds === 5 || autoShotSeconds === 8)
-                ? (autoShotSeconds === 5 ? 6 : 10)
-                : autoShotSeconds;
+        const effectiveShotSeconds = filmShotDuration(videoModel, autoShotSeconds);
         const activeChars = skipCharacters
             ? []
             : runChars.length > 0
@@ -8757,20 +8760,26 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 <CanvasJobCapsule onLocate={focusNode} />
             <Modal
                 open={autoFilmOpen}
-                title="智能成片（一键全流程）"
-                width={660}
+                title="智能成片"
+                width={autoFilmMode === "product" ? 880 : 660}
                 onCancel={() => setAutoFilmOpen(false)}
                 footer={
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Button onClick={() => void triggerRandomSmartFilm(true)}>
-                            🎲 随机一键成片
+                        {autoFilmMode === "product" && (
+                            <div className="w-full border-t border-current/10 py-2 text-left text-sm">
+                                {autoSegments} 段 · 每段 {filmShotDuration(autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model, autoShotSeconds)} 秒 · 约 {autoSegments * filmShotDuration(autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model, autoShotSeconds)} 秒
+                                <span className="ml-3 font-medium">预计生成 {autoSegments * autoTakes} 条候选视频</span>
+                            </div>
+                        )}
+                        <Button disabled={autoFilmMode === "product" && tvcRecognizing} onClick={() => void triggerRandomSmartFilm(true)}>
+                            {autoFilmMode === "product" ? "随机并生成" : "🎲 随机一键成片"}
                         </Button>
                         <div className="flex flex-wrap items-center gap-2">
                             <Button onClick={() => setAutoFilmOpen(false)}>取消</Button>
-                            <Button loading={autoPlanning} onClick={() => void openDirectorBoard(false)}>
-                                🎬 分镜看板（先审图再开机）
+                            <Button loading={autoPlanning} disabled={autoFilmMode === "product" && tvcRecognizing} onClick={() => void openDirectorBoard(false)}>
+                                预览分镜
                             </Button>
-                            <Button type="primary" onClick={() => void autoShortFilm()}>开始生成</Button>
+                            <Button type="primary" disabled={autoFilmMode === "product" && tvcRecognizing} onClick={() => void autoShortFilm()}>开始生成</Button>
                         </div>
                     </div>
                 }
@@ -8855,7 +8864,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             {autoFilmMode === "music" ? (
                                 <span className="text-[11px] text-blue-500">音乐母版直出 · 自动卡点切镜</span>
                             ) : autoFilmMode === "product" ? (
-                                <span className="text-[11px] text-amber-500">单图绝对锁品 · 品牌广告四幕</span>
+                                <span className="text-[11px] text-amber-500">商品广告 · 四幕分镜</span>
                             ) : null}
                         </div>
                     </div>
@@ -9035,6 +9044,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         />
                     ) : null}
 
+                    {autoFilmMode === "product" && <div className="pt-1 font-medium">生成设置</div>}
                     {/* 系列剧模板栏：一键保存/套用全套画风、多角色、场景与配音设置 */}
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200/70 px-2.5 py-1.5 dark:border-white/10">
                         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -9199,7 +9209,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 </button>
                             ))}
                         </div>
-                        <span>预计总长约 {autoSegments * autoShotSeconds} 秒</span>
+                        {autoFilmMode !== "product" && <span>预计总长约 {autoSegments * autoShotSeconds} 秒</span>}
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                         <div className="flex items-center gap-2">
@@ -9410,6 +9420,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <span className="text-xs text-stone-500" title="开启后，每段生成多条候选时会停下来弹出挑片窗口，让你播放对比选出最好的一条再合成">出完先让我挑候选再合成（多候选推荐）</span>
                         <Switch checked={autoPickBeforeStitch} onChange={setAutoPickBeforeStitch} disabled={autoTakes <= 1} />
                     </div>
+                    {autoFilmMode === "product" && (
+                        <button type="button" aria-expanded={showProductAudio} onClick={() => setShowProductAudio((open) => !open)}
+                            className="flex w-full cursor-pointer justify-between border-t border-current/10 py-2 text-sm font-medium">
+                            配乐、旁白与字幕<span>{showProductAudio ? "收起 −" : "展开 ＋"}</span>
+                        </button>
+                    )}
+                    <div className={autoFilmMode === "product" && !showProductAudio ? "hidden" : "contents"}>
                     {autoFilmMode !== "music" ? (
                         <>
                             <div className="flex items-center gap-2">
@@ -9711,6 +9728,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 placeholder="留空不加；填写片名自动生成 1.8 秒黑幕渐显电影片头（如：雨夜密旨）"
                             />
                         </div>
+                    </div>
                     </div>
                     {autoFilmMode !== "product" ? (
                         <>
