@@ -85,6 +85,9 @@ function shortPath(value: string) {
     return parts.slice(-2).join("\\");
 }
 
+type MediaTest = { id: string; kind: "image" | "video"; status: "queued" | "running" | "failed" | "done"; filename?: string; error?: string };
+const mediaTestUrl = "/muse2api/v1/media-tests";
+
 function MuseMonitor() {
     const [state, setState] = useState<{minutes:number;checked:number;checking:boolean;results:string[]}>();
     const [error,setError] = useState("");
@@ -131,6 +134,25 @@ export function ConfigMuse2api() {
     const [orderBy, setOrderBy] = useState<"quota" | "expiry" | "recent">("quota");
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState("");
+    const [mode,setMode] = useState("both");
+    const [jobs,setJobs] = useState<MediaTest[]>([]);
+    const [submitting,setSubmitting] = useState(false);
+    const running = jobs.some(j => j.status === "queued" || j.status === "running");
+    useEffect(() => {
+        let active = true;
+        const poll = async () => {
+            try {
+                const res = await fetch(mediaTestUrl, {cache:"no-store"});
+                if (!res.ok) return;
+                const data = await res.json();
+                if (active && Array.isArray(data)) setJobs(data);
+            } catch { /* Retry when the local service returns. */ }
+        };
+        if (!submitting) void poll();
+        const timer = window.setInterval(() => { if (!submitting) void poll(); }, running ? 4000 : 20000);
+        return () => { active = false; window.clearInterval(timer); };
+    },[running,submitting]);
+
     const [checkProgress, setCheckProgress] = useState("");
     const [label, setLabel] = useState("");
     // 登录窗口开着的时候别去抢浏览器读额度，两件事会打架
@@ -284,60 +306,75 @@ export function ConfigMuse2api() {
         setBusy("");
     };
 
-    const testAccount = async (account: Account) => {
-        if (!account.id) return;
-        const name = account.label || account.id.slice(0, 8);
-        setBusy(`test:${account.id}`);
-        setCheckProgress(`正在检测 ${name}（验证会话并拉取最新额度）…`);
+    const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
+    const [testingId, setTestingId] = useState("");
+    const runTests = async (single?: Account) => {
+        if (busy || polling) return;
+        const targets = (single ? [single] : accounts.filter(a => a.enabled !== false))
+            .filter((a): a is Account & { id: string } => Boolean(a.id));
+        if (!targets.length) return setMessage("没有可测试的已启用账号。");
+        setBusy(single ? "test:" + single.id : "test:all");
         setMessage("");
+        if (!single) setTestResults({});
+        let passed = 0;
+        let updated = 0;
         try {
-            const params = new URLSearchParams({ base, id: account.id });
-            const response = await fetch(`/muse2api/account/test?${params.toString()}`, { method: "POST" });
-            const data = (await response.json()) as { ok?: boolean; message?: string; error?: string; quota?: Quota | null; quotaError?: string };
-            await loadAccounts(true);
-            if (!response.ok || data.error) {
-                setMessage(`${name} 检测失败：${data.error || data.message || "请稍后重试"}`);
-            } else if (!data.ok) {
-                setMessage(`${name} 会话异常：${data.message || "请重新登录"}`);
-            } else {
-                setMessage(`${name} 检测正常${data.quota ? "，实时额度已更新" : data.quotaError ? `（${data.quotaError}）` : ""}。`);
+            for (const [i, account] of targets.entries()) {
+                const id = account.id;
+                setTestingId(id);
+                setCheckProgress("正在测试 " + (i + 1) + "/" + targets.length + " · " + (account.label || id.slice(0,8)) + "（验证登录并读取额度）");
+                let ok = false;
+                let text = "";
+                try {
+                    const params = new URLSearchParams({ base, id });
+                    const response = await fetch("/muse2api/account/test?" + params, { method: "POST", signal: AbortSignal.timeout(125000) });
+                    const data = await response.json() as { ok?: boolean; message?: string; error?: string; quota?: Quota | null; quotaError?: string };
+                    ok = response.ok && data.ok === true && !data.error;
+                    if (ok) {
+                        passed++;
+                        if (data.quota && !data.quotaError) {
+                            updated++;
+                            text = "登录有效，额度已更新";
+                        } else text = "登录有效，" + (data.quotaError || "未读到最新额度");
+                    } else text = "测试未通过 · " + (data.error || data.message || "请检查 Muse 服务");
+                } catch (error) {
+                    text = error instanceof Error && error.name === "TimeoutError" ? "测试超时，请稍后重试" : "无法读取测试结果，请检查画布后台";
+                }
+                const result = { ok, text: new Date().toLocaleTimeString() + " · " + text };
+                setTestResults(prev => ({ ...prev, [id]: result }));
             }
-        } catch (error) {
-            setMessage(`${name} 检测失败：${error instanceof Error ? error.message : String(error)}`);
+            setTestingId("");
+            setCheckProgress("正在刷新账号列表…");
+            await loadAccounts(true);
+            setMessage("测试完成 · 登录有效 " + passed + "/" + targets.length + "，额度更新 " + updated + " 个，未通过 " + (targets.length - passed) + " 个。");
         } finally {
+            setTestingId("");
             setCheckProgress("");
             setBusy("");
         }
     };
 
-    const testAllAccounts = async () => {
-        const targets = accounts.filter((account) => account.id && account.enabled !== false);
-        if (!targets.length) {
-            setMessage("没有可检测的启用账号，请先登录。");
-            return;
-        }
-        setBusy("test:all");
-        setMessage("");
-        let okCount = 0;
-        let failCount = 0;
-        for (let i = 0; i < targets.length; i += 1) {
-            const account = targets[i];
-            const name = account.label || account.id?.slice(0, 8) || `账号${i + 1}`;
-            setCheckProgress(`正在检测 ${i + 1}/${targets.length}（${name}）…`);
-            try {
-                const params = new URLSearchParams({ base, id: account.id! });
-                const response = await fetch(`/muse2api/account/test?${params.toString()}`, { method: "POST" });
-                const data = (await response.json()) as { ok?: boolean };
-                if (response.ok && data.ok) okCount += 1;
-                else failCount += 1;
-            } catch {
-                failCount += 1;
-            }
-            await loadAccounts(true);
-        }
-        setCheckProgress("");
-        setMessage(`全部检测完成：${okCount} 个会话正常${failCount ? `，${failCount} 个异常（建议重新登录）` : ""}，额度已同步。`);
-        setBusy("");
+    const mediaButton = (single?: Account) => {
+        const ids = (single ? [single] : accounts).filter(a => a.id && a.enabled !== false).map(a => a.id);
+        const disabled = !ids.length || running || submitting || Boolean(busy) || polling;
+        const count = ids.length;
+        const summary = [mode !== "video" && count + " 张图片", mode !== "image" && count + " 条约 5 秒视频"].filter(Boolean).join("、");
+        return <Popconfirm disabled={disabled} title={"确认消耗 Muse 额度生成 " + summary + "？"}
+            description={count + " 个账号逐项实测，关闭面板后仍会继续。"} okText="确认生成" cancelText="取消"
+            onConfirm={async () => {
+                if (disabled) return;
+                setSubmitting(true);
+                try {
+                    const res = await fetch(mediaTestUrl, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ids,mode})});
+                    const data = await res.json();
+                    if (!res.ok || !Array.isArray(data)) throw new Error(res.status === 404 ? "请更新并重启 Muse 服务后再测试" : data.detail || "测试提交失败");
+                    setJobs(data);
+                    setMessage("");
+                } catch (e) { setMessage(e instanceof Error ? e.message : "无法确认提交结果，请先查看测试进度"); }
+                finally { setSubmitting(false); }
+            }}>
+            <Button type="primary" size={single ? "small" : "middle"} disabled={disabled}>{single ? "实测此账号" : "实测全部账号"}</Button>
+        </Popconfirm>;
     };
 
     const toggleAccount = async (account: Account) => {
@@ -572,6 +609,13 @@ export function ConfigMuse2api() {
         <div className="space-y-3 rounded-lg border border-cyan-300/60 bg-cyan-50/50 p-4 dark:border-cyan-800 dark:bg-cyan-950/20">
             <MuseMonitor />
             <div className="flex flex-wrap items-center gap-2">
+                <strong>真实生成测试</strong>
+                <Select value={mode} onChange={setMode} disabled={running || submitting} options={[{value:"both",label:"图片和视频"},{value:"image",label:"只测图片"},{value:"video",label:"只测视频"}]} />
+                {mediaButton()}
+                <span className="text-xs">消耗额度 · 仅已启用账号 · 红苹果静物</span>
+                {jobs.length > 0 && <span aria-live="polite">最近一批 · 成功 {jobs.filter(j=>j.status==="done").length} · 失败 {jobs.filter(j=>j.status==="failed").length} / 共 {jobs.length}</span>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
                 <span className="text-base font-semibold">Muse 账号</span>
                 <Tag color={overview.usable > 0 ? "success" : accounts.length ? "warning" : "default"}>
                     {accounts.length ? `${accounts.length} 个账号` : "还没有账号"}
@@ -626,12 +670,12 @@ export function ConfigMuse2api() {
                 </Button>
                 {accounts.length ? (
                     <Button
-                        icon={<ShieldCheck className="size-3.5" />}
+                        title="逐个验证已启用账号的登录与额度，不生成作品" icon={<ShieldCheck className="size-3.5" />}
                         loading={busy === "test:all"}
                         disabled={Boolean(busy && busy !== "test:all") || polling}
-                        onClick={() => void testAllAccounts()}
+                        onClick={() => void runTests()}
                     >
-                        一键检测全部
+                        检查全部登录
                     </Button>
                 ) : null}
                 {accounts.length ? (
@@ -735,7 +779,8 @@ export function ConfigMuse2api() {
                         const weeklyExhausted = isWeeklyQuotaExhausted(account.quota);
                         const freshness = getQuotaFreshness(account.quota);
                         const noteKind = classifyAccountNote(account.note, account.status);
-                        const rowBusy = busy === `test:${account.id}` || busy === `quota:${account.id}` || busy === `toggle:${account.id}` || busy === `delete:${account.id}`;
+                        const result = account.id ? testResults[account.id] : undefined;
+                        const rowBusy = busy === `quota:${account.id}` || busy === `toggle:${account.id}` || busy === `delete:${account.id}`;
                         return (
                         <div key={account.id} className="space-y-2 rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
                             <div className="flex flex-wrap items-center gap-2">
@@ -801,16 +846,27 @@ export function ConfigMuse2api() {
                                 </div>
                             ) : null}
 
+                            {jobs.filter(j=>j.id===account.id).map(j=><div key={j.kind} className="text-xs break-words">
+                                {j.kind === "image" ? "图片" : "视频"}实测 · {j.status === "done" && j.filename
+                                    ? <a target="_blank" rel="noreferrer" className="underline" href={"/muse2api/v1/media/" + encodeURIComponent(j.filename)}>成功，查看作品</a>
+                                    : j.status === "failed" ? <span className="text-red-500">{j.error || "生成失败"}</span> : j.status === "running" ? "生成中…" : "排队中"}
+                            </div>)}
+                            {result && testingId !== account.id ? (
+                                <div role="status" className={result.ok ? "text-xs text-emerald-600 dark:text-emerald-400" : "text-xs text-red-500"}>
+                                    上次手动测试 · {result.text}
+                                </div>
+                            ) : null}
                             <div className="flex flex-wrap items-center gap-2">
                                 <Button
                                     size="small"
                                     icon={<ShieldCheck className="size-3.5" />}
-                                    loading={busy === `test:${account.id}`}
-                                    disabled={Boolean(busy && !rowBusy) || polling}
-                                    onClick={() => void testAccount(account)}
+                                    loading={testingId === account.id}
+                                    disabled={!account.id || Boolean(busy) || polling}
+                                    onClick={() => void runTests(account)}
                                 >
-                                    检测账号
+                                    {testingId === account.id ? "测试中" : "检查登录"}
                                 </Button>
+                                {mediaButton(account)}
                                 <Button
                                     size="small"
                                     icon={<Gauge className="size-3.5" />}

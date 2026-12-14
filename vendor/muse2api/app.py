@@ -1380,6 +1380,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
         attempt_limit, busy_used, attempt, first_busy = 2, 0, -1, None
         while True:
             attempt += 1
+            if attempt and account_id:  # Pinned diagnostics must never retry on another account.
+                break
             busy = isinstance(last_exc, MuseServiceBusyError)
             if busy:
                 first_busy = first_busy or last_exc
@@ -1498,6 +1500,52 @@ def readyz():
     return {"status": "ready" if accs else "no_account",
             "accounts": len(accs),
             "browser_running": bool(engine.proc and engine.proc.poll() is None)}
+
+
+_test_lock = threading.Lock()
+_media_tests = []
+
+
+def _test_media_batch(rows):
+    for row in rows:
+        aid, kind = row["id"], row["kind"]
+        row["status"] = "running"
+        try:
+            if kind == "image":
+                prompt = build_image_prompt(ImageRequest(prompt="白色桌面上一颗红苹果，自然窗光，静物摄影，无文字"))
+                timeout = CFG.image_timeout
+            else:
+                prompt = build_video_prompt(VideoRequest(prompt="固定机位，白色桌面上一颗红苹果缓慢滚动，无文字", duration=5))
+                timeout = CFG.video_timeout
+            result, used = _run_generation(prompt, kind, timeout, account_id=aid)
+            if used != aid or result.get("kind") != kind or not result.get("size") or not result.get("filename"):
+                raise MuseGenerationError("未获得指定账号对应类型的有效媒体")
+            row.update(status="done", filename=result["filename"])
+        except Exception as exc:
+            row.update(status="failed", error=str(exc)[:180] or type(exc).__name__)
+
+
+@app.get("/v1/media-tests")
+def media_test_status(_=Depends(auth)):
+    return _media_tests
+
+
+@app.post("/v1/media-tests")
+def start_media_tests(payload: dict = Body(...), _=Depends(auth)):
+    global _media_tests
+    ids, mode = payload.get("ids"), payload.get("mode")
+    enabled = {a["id"] for a in store.list_accounts() if a.get("enabled", True)}
+    if (not isinstance(ids, list) or not ids or any(not isinstance(i, str) or not i or i not in enabled for i in ids)
+            or mode not in ("image", "video", "both")):
+        raise HTTPException(400, "请确认测试类型和已启用的账号")
+    with _test_lock:
+        if any(r["status"] in ("queued", "running") for r in _media_tests):
+            raise HTTPException(409, "已有生成测试正在运行")
+        kinds = ["image", "video"] if mode == "both" else [mode]
+        rows = [dict(id=i, kind=k, status="queued") for i in dict.fromkeys(ids) for k in kinds]
+        threading.Thread(target=_test_media_batch, args=(rows,), daemon=True).start()
+        _media_tests = rows
+        return rows
 
 
 @app.get("/v1/models")
