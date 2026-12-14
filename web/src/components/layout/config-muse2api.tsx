@@ -85,7 +85,7 @@ function shortPath(value: string) {
     return parts.slice(-2).join("\\");
 }
 
-type MediaTest = { id: string; kind: "image" | "video"; status: "queued" | "running" | "failed" | "done"; filename?: string; error?: string };
+type MediaTest = { stage?: string; id: string; kind: "image" | "video"; status: "queued" | "running" | "failed" | "done"; filename?: string; error?: string };
 const mediaTestUrl = "/muse2api/v1/media-tests";
 
 function MuseMonitor() {
@@ -849,7 +849,7 @@ export function ConfigMuse2api() {
                             {jobs.filter(j=>j.id===account.id).map(j=><div key={j.kind} className="text-xs break-words">
                                 {j.kind === "image" ? "图片" : "视频"}实测 · {j.status === "done" && j.filename
                                     ? <a target="_blank" rel="noreferrer" className="underline" href={"/muse2api/v1/media/" + encodeURIComponent(j.filename)}>成功，查看作品</a>
-                                    : j.status === "failed" ? <span className="text-red-500">{j.error || "生成失败"}</span> : j.status === "running" ? "生成中…" : "排队中"}
+                                    : j.status === "failed" ? <span className="text-red-500">{j.error || "生成失败"}</span> : j.status === "running" ? (j.stage || "生成中…") : "排队中"}
                             </div>)}
                             {result && testingId !== account.id ? (
                                 <div role="status" className={result.ok ? "text-xs text-emerald-600 dark:text-emerald-400" : "text-xs text-red-500"}>

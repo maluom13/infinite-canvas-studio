@@ -1507,9 +1507,18 @@ _media_tests = []
 
 
 def _test_media_batch(rows):
+    from concurrent.futures import ThreadPoolExecutor
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["id"], []).append(row)
+    with ThreadPoolExecutor(max_workers=min(3, CFG.max_concurrency)) as pool:
+        list(pool.map(_test_one_account, groups.values()))
+
+
+def _test_one_account(rows):
     for row in rows:
         aid, kind = row["id"], row["kind"]
-        row["status"] = "running"
+        row.update(status="running", stage="等待生成空位")
         try:
             if kind == "image":
                 prompt = build_image_prompt(ImageRequest(prompt="白色桌面上一颗红苹果，自然窗光，静物摄影，无文字"))
@@ -1517,7 +1526,10 @@ def _test_media_batch(rows):
             else:
                 prompt = build_video_prompt(VideoRequest(prompt="固定机位，白色桌面上一颗红苹果缓慢滚动，无文字", duration=5))
                 timeout = CFG.video_timeout
-            result, used = _run_generation(prompt, kind, timeout, account_id=aid)
+            result, used = _run_generation(
+                prompt, kind, timeout, account_id=aid,
+                on_acquired=lambda: row.update(stage="准备会话与页面"),
+                on_progress=lambda progress: row.update(stage=f"生成中 {progress}%"))
             if used != aid or result.get("kind") != kind or not result.get("size") or not result.get("filename"):
                 raise MuseGenerationError("未获得指定账号对应类型的有效媒体")
             row.update(status="done", filename=result["filename"])
