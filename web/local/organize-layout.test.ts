@@ -276,3 +276,27 @@ test("智能成片多角色共享参考图 + 尾帧 + 多条候选视频自动�
         }
     }
 });
+
+test("商品原图居中，同镜两个候选横排，另十张首帧独立排成两列", () => {
+    const nodes = [node("source", CanvasNodeType.Image, 0, 0, 640, 628), node("product", CanvasNodeType.Image, 0, 0)];
+    const edges = [link("source", "product")];
+    for (let i = 0; i < 3; i++) {
+        nodes.push(node("frame"+i, CanvasNodeType.Image, 0, 0, 140+i*50), node("cfg"+i, CanvasNodeType.Config, 0, 0),
+            node("a"+i, CanvasNodeType.Video, 0, 0, 135+i*30, 420), node("b"+i, CanvasNodeType.Video, 0, 0));
+        edges.push(link("product","frame"+i), link("frame"+i,"cfg"+i), link("cfg"+i,"a"+i), link("cfg"+i,"b"+i));
+    }
+    for (let i=0;i<10;i++) {
+        nodes.push(node("new"+i, CanvasNodeType.Image, 0, 0));
+        edges.push(link("product","new"+i));
+    }
+    const result = organizeLayout(nodes, edges, new Set())!;
+    const at = (id:string) => result.find(n=>n.id===id)!.position;
+    expect(at("source").y+314).toBe(at("product").y+120);
+    expect(at("cfg0").x).toBe(at("cfg2").x);
+    expect(at("b0").x).toBe(at("b2").x);
+    expect(at("a2").y).toBe(at("b2").y);
+    expect(at("new0").x).toBe(at("new4").x);
+    expect(at("new5").y).toBe(at("new0").y);
+    expect(at("new5").x).toBeGreaterThan(at("new0").x);
+    expect(organizeLayout(result,edges,new Set())).toEqual(result);
+});

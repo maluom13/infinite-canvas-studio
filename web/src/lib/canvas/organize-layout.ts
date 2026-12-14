@@ -192,6 +192,14 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
         place(id, row, x);
         let cursor = x + widthOf(id) + COLUMN_GAP;
         const available = inside(children.get(id)).filter((child) => !xOf.has(child));
+        // 同镜候选共用一行，不能在第 5 行换块时把候选甩到下一块。
+        if (byId.get(id)?.type === CanvasNodeType.Config && available.length > 1 &&
+            available.length <= MAX_REFS_PER_ROW && available.every(child =>
+                !children.has(child) && parents.get(child)?.length === 1 &&
+                (byId.get(child)?.type === CanvasNodeType.Image || byId.get(child)?.type === CanvasNodeType.Video))) {
+            for (const child of available) cursor = walk(child, row, cursor);
+            return cursor;
+        }
         // 片段同时连到首帧和配置。优先走能带出配置的首帧，忽略布局里的捷径，
         // 否则旧项目先记录的「片段 → 配置」会让首帧自己占一行。
         const siblings = new Set(available);
@@ -428,29 +436,76 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
         const startX = panelX;
         const firstPanel = panels.length;
         // 主文件独占最左列。行高只由右侧素材决定，高主文件不会撑开第一行。
-        const branches = mainFile ? members.filter((node) => node !== mainFile) : [];
+        // 导入图 → 商品原图 → 多镜：把分叉前的公共素材都放在左侧中线。
+        const spine = mainFile ? [mainFile] : [];
+        if (mainFile && mainFile.type === CanvasNodeType.Image) {
+            let head = mainFile;
+            while (children.get(head.id)?.length === 1) {
+                const child = byId.get(children.get(head.id)![0])!;
+                if (child.type !== CanvasNodeType.Image || parents.get(child.id)?.length !== 1 || !children.has(child.id)) break;
+                spine.push(child);
+                head = child;
+            }
+        }
+        const spineIds = new Set(spine.map(node => node.id));
+        const spineWidth = spine.reduce((w, node) => w + node.width + COLUMN_GAP, 0);
+        const branches = mainFile ? members.filter((node) => !spineIds.has(node.id)) : [];
         const branchLeft = mainFile ? Math.min(...branches.map((node) => cells.get(node.id)!.x)) : 0;
-        let first = true;
+        const flowRows: { id: string; x: number }[][] = [], pendingRows: typeof flowRows = [];
+        const fork = spine.at(-1);
         for (const row of rows.values()) {
+            const line = row.filter(cell => !spineIds.has(cell.id)).sort((a,b) => a.x - b.x);
+            if (!line.length) continue;
+            const leaf = line[0].id;
+            if (fork?.type === CanvasNodeType.Image && line.length === 1 && byId.get(leaf)?.type === CanvasNodeType.Image &&
+                parents.get(leaf)?.[0] === fork.id && !children.has(leaf)) pendingRows.push(line);
+            else flowRows.push(line);
+        }
+        // 对齐同一流程的首帧、配置及各候选列，列宽按实际最宽的素材计算。
+        const columns: number[] = [];
+        const regular = mainFile && flowRows.every(line => line[0].x === branchLeft &&
+            line.some(cell => byId.get(cell.id)?.type === CanvasNodeType.Config));
+        if (regular) for (const line of flowRows) line.forEach((cell, i) => {
+            columns[i] = Math.max(columns[i] || 0, byId.get(cell.id)!.width);
+        });
+        let first = true;
+        for (const row of flowRows) {
             if (rowCount === MAX_ROWS) nextPanel();
-            const branch = mainFile ? row.filter((cell) => cell.id !== mainFile.id).map((cell) => ({
-                ...cell, x: cell.x - branchLeft + (panelX === startX ? mainFile.width + COLUMN_GAP : 0),
-            })) : row;
-            if (!branch.length) continue;
+            let offset = 0;
+            const branch = mainFile ? row.map((cell, i) => {
+                const x = (regular ? offset : cell.x - branchLeft) + (panelX === startX ? spineWidth : 0);
+                offset += (columns[i] || 0) + COLUMN_GAP;
+                return { id: cell.id, x };
+            }) : row;
             placeRow(branch, first ? ROW_GAP : 0);
             first = false;
+        }
+        // 待生成的独立首帧按列填充，每两列组成一块，不穿插进已有分镜。
+        for (let start = 0; start < pendingRows.length; start += MAX_ROWS * 2) {
+            nextPanel();
+            const batch = pendingRows.slice(start, start + MAX_ROWS * 2);
+            const secondX = COLUMN_GAP + Math.max(...batch.slice(0, MAX_ROWS).map(([cell]) => byId.get(cell.id)!.width));
+            for (let i = 0; i < Math.min(MAX_ROWS, batch.length); i++) {
+                const line = [{ id: batch[i][0].id, x: 0 }];
+                if (batch[i + MAX_ROWS]) line.push({ id: batch[i + MAX_ROWS][0].id, x: secondX });
+                placeRow(line);
+            }
         }
         if (mainFile || isRemake) {
             nextPanel();
             const parts = panels.splice(firstPanel);
-            tile(parts, startX + (mainFile ? mainFile.width + COLUMN_GAP : 0));
+            tile(parts, startX + spineWidth);
             panels.push(members.map((node) => node.id));
         }
         if (mainFile) {
             // 换列后按实际排完的分支外框取中心；各行可以有不同高度。
             const top = Math.min(...branches.map((node) => positions.get(node.id)!.y));
             const bottom = Math.max(...branches.map((node) => positions.get(node.id)!.y + node.height));
-            positions.set(mainFile.id, { x: startX, y: (top + bottom - mainFile.height) / 2 });
+            let x = startX;
+            for (const node of spine) {
+                positions.set(node.id, { x, y: (top + bottom - node.height) / 2 });
+                x += node.width + COLUMN_GAP;
+            }
         }
     }
     const widths = Array.from({ length: GRID_COLUMNS }, () => 0);
