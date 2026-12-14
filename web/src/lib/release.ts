@@ -19,6 +19,11 @@ export function parseChangelog(content: string): ReleaseInfo[] {
                     items.push({ type: match[1], content: match[2] });
                     continue;
                 }
+                // 缺少分类的首条说明也要展示，保留历史多行说明的拼接规则。
+                if (!items.length && /^[+-]\s+\S/.test(line)) {
+                    items.push({ type: "调整", content: line.replace(/^[+-]\s+/, "") });
+                    continue;
+                }
                 // 续行（缩进的空格被 trim 掉了，这里按「上一行没写完」判断）：
                 // 以前只取第一行，一条更新被截成半句，看的人得猜后半段是什么。
                 // 续行开头的 "+ " / "- " 只是 Markdown 的列表记号，拼进来会变成「… + 另外…」，要去掉。
