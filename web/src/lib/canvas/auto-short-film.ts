@@ -210,7 +210,7 @@ export function buildDirectorPlanPrompt(
         `主题/剧本：\n${topic.slice(0, 2500)}`,
         ...(charLine ? [charLine] : []),
         "只输出合法 JSON，不要输出任何解释，格式如下：",
-        `{"title":"片名","style":"≤40字摄影美学（贴合${styleMeta.badge}，写明色温/光比/焦段/实景主光源与空气质感）","hero":"主角具体年龄段、性别、发型、服装面料颜色与随身道具","rival":"第二角色具体年龄段、性别、发型、服装面料颜色与随身道具","narration":"2~4句贴合本剧情与时代语境的电影旁白或对白，每行「旁白（语气）：...」或「角色名（语气）：...」","shots":[{"title":"镜1·简名","beatRole":"开场钩子/铺陈推进/冲突升级/反转高潮/余韵留白","shotScale":"大远景/全景/中景/中近景/近景/特写/微距细节","cameraAngle":"侧45°/过肩/低机位仰拍/高机位俯拍/侧面逆光/平视","cameraMove":"稳态缓推/低机位跟拍/缓慢横移/弧形环绕/手持呼吸感/缓慢后拉","stateTransition":"进镜姿态与持物 → 出镜姿态与持物","prompt":"【站位声明】...\\n【场景与光影】...\\n【时间轴分镜】\\n${beatSpec}\\n【尾帧衔接】...\\n【声音设计】..."}]}`,
+        `{"title":"片名","style":"≤40字摄影美学（贴合${styleMeta.badge}，写明色温/光比/焦段/实景主光源与空气质感）","hero":"主角具体年龄段、性别、发型、服装面料颜色与随身道具","rival":"第二角色具体年龄段、性别、发型、服装面料颜色与随身道具","narration":"恰好 ${segments} 句电影旁白或对白，与本片 ${segments} 个镜头一一对应（第 N 句配第 N 镜），每句 12~22 字、以中文句号收尾，每行严格写成「旁白（语气）：...」或「角色名（语气）：...」，语气用两字词（低沉/温柔/沉缓/克制/平静/坚定/轻笑/低语等），不要写「用XX语气说」这类指令","shots":[{"title":"镜1·简名","beatRole":"开场钩子/铺陈推进/冲突升级/反转高潮/余韵留白","shotScale":"大远景/全景/中景/中近景/近景/特写/微距细节","cameraAngle":"侧45°/过肩/低机位仰拍/高机位俯拍/侧面逆光/平视","cameraMove":"稳态缓推/低机位跟拍/缓慢横移/弧形环绕/手持呼吸感/缓慢后拉","stateTransition":"进镜姿态与持物 → 出镜姿态与持物","prompt":"【站位声明】...\\n【场景与光影】...\\n【时间轴分镜】\\n${beatSpec}\\n【尾帧衔接】...\\n【声音设计】..."}]}`,
         "硬性院线级分镜细致度要求（每段缺一不可）：",
         beatRule,
         "2. 3 秒开场强钩子与四幕结构：第 1 镜严禁空镜慢摇或平铺介绍，必须直接切入「动作/冲突/异常正在发生」的进行时瞬间；中段递进升级，高潮段给出视觉或情感反转重锤，尾镜留白余韵。",
@@ -946,7 +946,8 @@ export function pickBestBgmTrack(tracks: BgmCandidate[], profile: VideoBgmProfil
     return best;
 }
 
-/** 根据题材生成配套电影旁白/简短对白（可直接交给「配全本」/tts/script 合成多角色真人人声）。 */
+/** 根据题材生成配套电影旁白/简短对白（可直接交给「配全本」/tts/script 合成多角色真人人声）。
+ *  这是导演规划拿不到 LLM 结果时的兜底，只给三句；正常路径用的是 LLM 按分镜数生成的 narration。 */
 export function buildFilmNarration(premise: string, genre: FilmGenre = detectFilmGenre(premise)): string {
     const topic = premise.trim();
     switch (genre) {

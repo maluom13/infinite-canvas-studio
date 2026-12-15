@@ -25,6 +25,10 @@ import traceback
 PROTO = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
 sys.stdout = sys.stderr
 
+# CosyVoice 的 instruct 文本分隔符：指令必须是「...<|endofprompt|>」这种形式，
+# 模型才知道指令在哪结束。这是官方 utils/common.py 里 instruct_list 的写法。
+END_OF_PROMPT = "<|endofprompt|>"
+
 SRC = "D:/CodexData/.codex/infinite-canvas/venvs/cosy-src"
 sys.path.insert(0, SRC)
 sys.path.insert(0, os.path.join(SRC, "third_party", "Matcha-TTS"))
@@ -175,7 +179,12 @@ def synth(req):
         cache = build_prompt_cache(model, ref)
         extra = {}
         if instruct:
-            instruct_token, instruct_len = frontend._extract_text_token(instruct)
+            # instruct 是「对参考音频的说明」，会和正文拼成一条序列一起喂给 LLM
+            # （llm.py: text = concat([prompt_text, text])）。官方 instruct 文本必须以
+            # <|endofprompt|> 收尾，告诉模型「指令到此为止，后面才是要念的字」；
+            # 少了这个分隔符，模型分不清边界，会把「用轻声的语气说这句话」当成台词念出来。
+            marked = instruct if END_OF_PROMPT in instruct else f"{instruct}{END_OF_PROMPT}"
+            instruct_token, instruct_len = frontend._extract_text_token(marked)
             extra = {"prompt_text": instruct_token, "prompt_text_len": instruct_len}
 
         def generate(sentence):

@@ -400,6 +400,18 @@ if (-not (Test-Path -LiteralPath $asrModel) -and (Test-Path -LiteralPath $asrScr
     }
 }
 
+# pip 升级大包（torch / scipy 这类）一旦中途被打断，会在 site-packages 里留下
+# 「~ + 包名去掉首字母」的残留目录（实测 ~orch 白占 6.9GB）。
+# 每次启动后台扫一遍：只删「正版包也存在」的残留，静默写日志，24 小时最多扫一次。
+$pipCleanScript = Join-Path $root 'tools\clean-pip-remnants.ps1'
+if (Test-Path -LiteralPath $pipCleanScript) {
+    try {
+        Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$pipCleanScript`"", '-State', "`"$state`"", '-Apply', '-Quiet', '-ThrottleHours', '24'
+        ) -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
+    } catch { }
+}
+
 # 端口以 .env 为准：18610 被别的程序占着时，画布会自动换到 18612 之类，
 # 这里再写死 18610 就会启动到别人的端口上（起不来，或者干脆连到别人的服务）。
 $musePort = 18610

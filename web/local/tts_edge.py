@@ -16,11 +16,15 @@ async def main() -> None:
     text = str(payload.get("text") or "").strip()
     voice = str(payload.get("voice") or "zh-CN-XiaoxiaoNeural").strip()
     rate = str(payload.get("rate") or "+0%").strip()
+    # Edge 没有 instruct（理解不了"用低沉的语气"），只能靠这三个旋钮造起伏：
+    # 上面把语气词映射成 rate/pitch/volume 的偏移，这里透传给 edge-tts。
+    pitch = str(payload.get("pitch") or "+0Hz").strip()
+    volume = str(payload.get("volume") or "+0%").strip()
     output = str(payload.get("out") or "").strip()
     if not text or not output:
         raise SystemExit("text/out 不能为空")
 
-    communicate = edge_tts.Communicate(text, voice, rate=rate)
+    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, volume=volume)
     await communicate.save(output)
 
 

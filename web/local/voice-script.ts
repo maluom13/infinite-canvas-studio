@@ -53,9 +53,59 @@ export function assignVoices(segments: ScriptSegment[], pool: string[], preset: 
     return map;
 }
 
-/** 语气括号转成 CosyVoice 的 instruct 指令；没写就不给。 */
+/**
+ * 语气括号转成 CosyVoice2 的 instruct 指令；没写就不给。
+ *
+ * 必须是「You are a helpful assistant. 用XX的语气说。<|endofprompt|>」这个形式：
+ * CosyVoice2 会把 instruct 和正文拼成一条文本序列喂给 LLM，只有 <|endofprompt|>
+ * 能划出「指令结束」的界线。少了它模型会把这句指令当台词一起念出来。
+ */
+export const END_OF_PROMPT = "<|endofprompt|>";
+
 export function moodInstruction(mood: string) {
-    return mood ? `用${mood}的语气说这句话` : "";
+    const text = String(mood || "").trim();
+    if (!text) return "";
+    return `You are a helpful assistant. 用${text}的语气说。${END_OF_PROMPT}`;
+}
+
+/**
+ * Edge 版语气：它没有 instruct 能力（不能理解「用低沉的语气」），
+ * 只有 rate / pitch / volume 三个旋钮。把语气词映射成这三个量的偏移，
+ * 至少让声音有起伏、别一路平着念成机械音。
+ *
+ * 返回的是「相对量」：rate 是百分比字符串，pitch / volume 是 Hz / 百分比字符串。
+ * 认不出的语气词给一点中性微调（略微放慢 + 略降音高），比完全不动更有人味。
+ */
+export type EdgeTone = { rate: string; pitch: string; volume: string };
+
+const EDGE_TONE_RULES: Array<{ test: RegExp; rate: number; pitch: number; volume: number }> = [
+    // 低沉 / 压抑：音高下压，速度略慢
+    { test: /低沉|压抑|沉郁|阴郁|低语|轻声|耳语|小声/, rate: -8, pitch: -4, volume: -3 },
+    // 温柔 / 柔和：放慢一点、音高微降
+    { test: /温柔|柔和|轻柔|温暖|亲切|微笑|轻快/, rate: -6, pitch: 2, volume: 0 },
+    // 沉缓 / 缓慢：主要靠速度
+    { test: /沉缓|缓慢|从容|舒缓|平静|冷静|淡然/, rate: -12, pitch: -1, volume: 0 },
+    // 克制 / 冷硬：稍微收紧
+    { test: /克制|冷硬|冷静带刃|冷淡|淡漠|理性/, rate: -4, pitch: -2, volume: -2 },
+    // 坚定 / 坚决：提速一点、音高微降，显得有底气
+    { test: /坚定|坚决|果断|有力|沉稳|低沉有力/, rate: 4, pitch: -3, volume: 2 },
+    // 激昂 / 爆发：升调提速
+    { test: /激昂|激动|愤怒|紧张|急促|高昂|强烈|激烈/, rate: 12, pitch: 5, volume: 3 },
+    // 轻蔑 / 冷笑
+    { test: /轻蔑|冷笑|嘲讽|不屑|讥讽/, rate: 2, pitch: 3, volume: 0 },
+    // 震撼 / 颤抖
+    { test: /震撼|颤抖|发抖|惊恐|惊恐不安/, rate: 6, pitch: 4, volume: -2 },
+];
+
+export function edgeMoodTone(mood: string): EdgeTone {
+    const text = String(mood || "").trim();
+    const sign = (value: number) => `${value >= 0 ? "+" : ""}${value}`;
+    const rule = text ? EDGE_TONE_RULES.find((item) => item.test.test(text)) : undefined;
+    // 认不出但确实写了语气：给中性微调，别让人白白写括号
+    const rate = rule ? rule.rate : text ? -5 : 0;
+    const pitch = rule ? rule.pitch : text ? -1 : 0;
+    const volume = rule ? rule.volume : 0;
+    return { rate: `${sign(rate)}%`, pitch: `${sign(pitch)}Hz`, volume: `${sign(volume)}%` };
 }
 
 export type TimelineCue = { start: number; end: number; role: string; text: string };

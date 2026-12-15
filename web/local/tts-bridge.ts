@@ -10,7 +10,7 @@ import type { Plugin } from "vite";
 
 import { runFfmpeg } from "./ffmpeg-run";
 import { FFMPEG, PYTHON, dataPath } from "./runtime-paths";
-import { assignVoices, moodInstruction, parseVoiceScript } from "./voice-script";
+import { assignVoices, edgeMoodTone, moodInstruction, parseVoiceScript } from "./voice-script";
 
 /**
  * 画布音频节点的本地语音合成。
@@ -123,8 +123,9 @@ function contentTypeOf(format: string) {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Edge 通道：拉起一次性 python 进程合成到临时文件，读完即删。 */
-async function synthesizeEdge(text: string, voice: string, rate: string) {
+/** Edge 通道：拉起一次性 python 进程合成到临时文件，读完即删。
+ *  tone 是语气映射出来的音高/音量偏移（Edge 没有 instruct，只能靠参数造起伏）。 */
+async function synthesizeEdge(text: string, voice: string, rate: string, tone?: { pitch?: string; volume?: string }) {
     const dir = path.join(tmpdir(), "canvas-tts");
     await mkdir(dir, { recursive: true });
     const output = path.join(dir, `${randomUUID()}.mp3`);
@@ -141,7 +142,14 @@ async function synthesizeEdge(text: string, voice: string, rate: string) {
                 if (code === 0) resolve();
                 else reject(new Error(stderr.trim() || `语音合成进程退出（code ${code}）`));
             });
-            child.stdin.end(JSON.stringify({ text, voice, rate, out: output }));
+            child.stdin.end(JSON.stringify({
+                text,
+                voice,
+                rate,
+                ...(tone?.pitch ? { pitch: tone.pitch } : {}),
+                ...(tone?.volume ? { volume: tone.volume } : {}),
+                out: output,
+            }));
         });
         return await readFile(output);
     } finally {
@@ -501,9 +509,13 @@ async function synthesizeScript(body: ScriptRequest) {
         const voice = voices[segment.role];
         let pcm: Buffer;
         try {
-            pcm = cosy
-                ? await toPcm(await synthesizeCosy(segment.text, voice, speed, moodInstruction(segment.mood)), "wav")
-                : await toPcm(await synthesizeEdge(segment.text, edgeVoiceOf(voice), edgeRateOf(speed)), "mp3");
+            if (cosy) {
+                pcm = await toPcm(await synthesizeCosy(segment.text, voice, speed, moodInstruction(segment.mood)), "wav");
+            } else {
+                // Edge 没有 instruct，但可以把语气映射成音高/音量，别让括号白写、也别一路平着念
+                const tone = edgeMoodTone(segment.mood);
+                pcm = await toPcm(await synthesizeEdge(segment.text, edgeVoiceOf(voice), edgeRateOf(speed), tone), "mp3");
+            }
         } catch (error) {
             throw new Error(`第 ${index + 1} 句（${segment.role}）没配出来：${error instanceof Error ? error.message : String(error)}`);
         }
