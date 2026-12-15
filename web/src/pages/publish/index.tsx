@@ -1,3 +1,4 @@
+import { CreatorAccounts } from "@/components/creator-accounts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { App, Button, DatePicker, Empty, Input, Modal, Select, Spin } from "antd";
 import dayjs from "dayjs";
@@ -259,6 +260,7 @@ export default function PublishPage() {
                         })}
                     </div>
                     <p className="mt-2 text-xs text-stone-500 dark:text-stone-500">点卡片选择/取消发布平台；扫码登录会打开独立窗口，完成后回到本页刷新。</p>
+                    <CreatorAccounts />
                 </section>
 
                 <section className="mt-8">
