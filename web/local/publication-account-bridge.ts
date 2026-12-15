@@ -21,12 +21,19 @@ const MAX_VIDEO_BYTES = 300 * 1024 * 1024;
 const PUBLISH_TIMEOUT = 20 * 60 * 1000;
 const progress = new Map<Platform, { start: number; stage: string }>();
 
+function ksStage(output: string) {
+    return output.match(/(?:^|\n)KS_STAGE [^\r\n]+/g)?.at(-1)?.trim().slice(9,65);
+}
+
 export function publicationStage(output: string) {
+    if (output.includes("快手上传检查停止：")) return "快手上传异常，停止发布";
     if (/视频发布成功|发表成功/.test(output)) return "平台已返回成功，正在保存结果";
     if (/验证码|安全验证/.test(output)) return "平台要求验证，请检查创作者后台";
     if (/已点击发表|冲刺发布视频|正在发布中/.test(output)) return "已进入发表环节，等待平台确认";
     if (/视频已经传完|视频上传完毕|上传完成啦/.test(output)) return "上传完成，正在核对发布设置";
     if (/检测到上传失败|马上重新上传/.test(output)) return "上传失败，正在重新上传";
+    const ks = ksStage(output);
+    if (ks) return "快手 · " + ks;
     if (/努力上传视频|正在上传视频|搬运视频|添加.*话题/.test(output)) return "正在上传视频，等待平台处理";
     return "正在检查登录和视频文件";
 }
@@ -184,6 +191,11 @@ const expiredPatterns = [/cookie[^\n]{0,40}(missing|expired|invalid|失效|过�
 
 /** 把 SAU 的输出翻译成人能看懂的原因和处理建议。 */
 export function classifyFailure(code: number, output: string, timedOut: boolean): Failure {
+    const stopped = output.match(/快手上传检查停止：([^\r\n]{1,30})/);
+    if (stopped) return {kind:"unknown",hint:"快手提示：" + stopped[1] + "。未点击发布。"};
+    const ks = ksStage(output);
+    if (ks && (timedOut || /上传完成超时/.test(output)) && !/视频已经传完|冲刺发布视频/.test(output))
+        return {kind:"timeout",hint:"快手等待超时，最后状态：" + ks + "。未点击发布，请先检查创作者后台。"};
     if (/AI 声明未能设置|自主声明.*设置失败/.test(output)) return {kind:"unknown", hint:"平台 AI 标注设置失败，请到创作者后台检查，勿重复提交。"};
     if (/发表结果待核对|发表后 10s 页面未变化|已点击发表|未确认发表按钮|发布未在预期时间内完成|视频号页面提示/.test(output)) {
         const detail = output.match(/(?:视频号页面提示|发表后出现|未确认发表按钮)[^\n]{1,110}/)?.[0];

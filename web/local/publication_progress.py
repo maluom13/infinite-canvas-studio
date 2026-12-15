@@ -36,7 +36,27 @@ def configure_upload(platform):
         from uploader.ks_uploader import main as ks
         ks.KUAISHOU_UPLOAD_TIMEOUT_SECONDS = 1050
         ks.KUAISHOU_PUBLISH_ATTEMPTS = 1
-        selectors = {"text=上传中": ':text("上传中"):visible', "text=上传失败": ':text("上传失败"):visible'}
+        thumbnail = ks.KSVideo.set_thumbnail
+
+        async def checked_thumbnail(self, page):
+            # SAU catches exceptions in its polling loop. Enforce the gate again
+            # at the first step outside that loop, before any publish click.
+            if not getattr(page, "_ks_ready", False):
+                raise RuntimeError("快手上传检查停止：" + getattr(page, "_ks_reason", "未确认上传完成"))
+            return await thumbnail(self, page)
+
+        ks.KSVideo.set_thumbnail = checked_thumbnail
+
+        def ks_locator(page, selector, **kwargs):
+            locator = original(page, selector, **kwargs)
+            if selector == "text=上传中":
+                locator.count = lambda: check_ks_upload(page)
+            elif selector == "text=上传失败":
+                # Errors are handled by check_ks_upload, never reselect the file.
+                locator.count = lambda: asyncio.sleep(0, result=0)
+            return locator
+
+        Page.locator = ks_locator
     if platform == "douyin":
         selectors = {
             'div.progress-div > div:has-text("上传失败")': 'div.progress-div > div:has-text("上传失败"):visible',
@@ -46,3 +66,42 @@ def configure_upload(platform):
         def visible_status(page, selector, **kwargs):
             return original(page, selectors.get(selector, selector), **kwargs)
         Page.locator = visible_status
+
+
+async def check_ks_upload(page):
+    page._ks_ready = False
+    try:
+        state = await asyncio.wait_for(page.evaluate(r"""() => {
+          const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === 'visible'
+          const lines = [...document.querySelectorAll('span,div,p,button,[role=alert]')]
+            .filter(e => e.childElementCount < 5 && !e.closest('textarea,input,[contenteditable=true],[role=textbox]') && visible(e))
+            .map(e => e.innerText?.trim()).filter(t => t && t.length < 90)
+          const error = lines.find(t => /^(?:视频|文件)?(?:上传失败|转码失败|上传出错|文件过大|格式不支持|不支持该格式|网络异常|请完成安全验证)/.test(t))
+          if (error) return {error:error.split(/[，：,。\n]/)[0].slice(0,16)}
+          const active = lines.find(t => /^(?:视频|文件)?(?:正在上传|上传中|转码中|处理中|正在转码|等待上传)(?:$|[\s.·…，,:：\d])/.test(t) && !/请勿|请不要|不要关闭|上传中断/.test(t))
+          const pct = active?.match(/(\d{1,3}(?:\.\d+)?)\s*%/)?.[1]
+          const done = lines.some(t => /^(?:视频|文件)?(?:上传成功|上传完成|已上传完成|转码完成|上传完毕)[！!。]?$/.test(t))
+          const preview = [...document.querySelectorAll('video')].some(v => visible(v) && v.readyState >= 1 && v.duration > 0)
+          const replace = lines.some(t => /^(重新上传|更换视频|替换视频)$/.test(t))
+          const enabled = [...document.querySelectorAll('button,[role=button]')].some(e => visible(e) && e.innerText.trim()==='发布' && !e.disabled && e.getAttribute('aria-disabled')!=='true')
+          if (active && !(done && Number(pct)===100)) return {wait:/转码|处理/.test(active)?'平台处理中':'上传中',pct}
+          return done || (preview && replace && enabled) ? {ok:true} : {wait:'等待平台确认上传完成'}
+        }"""), 5)
+    except Exception:
+        state = {"wait": "无法读取上传页面"}
+    if state.get("error"):
+        page._ks_reason = state["error"]
+        print("快手上传检查停止：" + page._ks_reason, flush=True)
+        return 0
+    if state.get("ok"):
+        page._ks_ready = getattr(page, "_ks_seen", False)
+        page._ks_seen = True
+        if page._ks_ready:
+            return 0
+    else:
+        page._ks_seen = False
+    label = state.get("wait", "复核上传完成状态")
+    if state.get("pct"):
+        label += " " + state["pct"] + "%"
+    print("KS_STAGE " + label, flush=True)
+    return 1

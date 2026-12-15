@@ -40,3 +40,11 @@ test("分辨平台上传、上传完成和发表待核对", async () => {
     expect(classifyFailure(1,"发表后 10s 页面未变化",false).hint).toContain("作品列表");
     expect(classifyFailure(-1,"检测到上传失败",true).hint).toContain("上传失败");
 });
+test("快手保留最后进度并区分投稿阶段", async () => {
+    const {publicationStage} = await import("./publication-account-bridge");
+    const ks = "KS_STAGE 上传中 12%\nKS_STAGE 上传中 75%\n小人正在努力上传视频";
+    expect(publicationStage(ks)).toContain("75%");
+    expect(classifyFailure(1,ks+"\n上传完成超时",false).hint).toContain("75%");
+    expect(classifyFailure(1,ks+"\n快手上传检查停止：转码失败",false).hint).toContain("转码失败");
+    expect(classifyFailure(1,ks+"\n视频已经传完啦",true).hint).not.toContain("未点击发布");
+});
