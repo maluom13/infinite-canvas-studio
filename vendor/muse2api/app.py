@@ -1537,6 +1537,13 @@ def _test_one_account(rows):
             if kind == "image":
                 prompt = build_image_prompt(ImageRequest(prompt="白色桌面上一颗红苹果，自然窗光，静物摄影，无文字"))
                 timeout = CFG.image_timeout
+            elif row.get("duration"):
+                seconds = row["duration"]
+                prompt = build_video_prompt(VideoRequest(
+                    prompt=f"请生成一个恰好 {seconds} 秒（{seconds} seconds）的一镜到底视频，不要生成 10 秒版本。"
+                           "固定机位，溪水持续流过灰色卵石，水面反射晨光，保持自然连续运动，无字幕，无拼接或循环。",
+                    duration=seconds, size="16:9", resolution="720p"))
+                timeout = CFG.video_timeout
             else:
                 prompt = build_video_prompt(VideoRequest(prompt="固定机位，白色桌面上一颗红苹果缓慢滚动，无文字", duration=5))
                 timeout = CFG.video_timeout
@@ -1546,6 +1553,15 @@ def _test_one_account(rows):
                 on_progress=lambda progress: row.update(stage=f"生成中 {progress}%"))
             if used != aid or result.get("kind") != kind or not result.get("size") or not result.get("filename"):
                 raise MuseGenerationError("未获得指定账号对应类型的有效媒体")
+            if kind == "video":
+                try:
+                    import mmap
+                    from engine import _mp4_duration
+                    path = result.get("path") or os.path.join(CFG.media_dir, result["filename"])
+                    with open(path, "rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                        row["actual_seconds"] = _mp4_duration(data)
+                except (OSError, ValueError, OverflowError):
+                    row["actual_seconds"] = None
             row.update(status="done", filename=result["filename"])
         except Exception as exc:
             row.update(status="failed", error=str(exc)[:180] or type(exc).__name__)
@@ -1560,6 +1576,9 @@ def media_test_status(_=Depends(auth)):
 def start_media_tests(payload: dict = Body(...), _=Depends(auth)):
     global _media_tests
     ids, mode = payload.get("ids"), payload.get("mode")
+    duration = payload.get("duration")
+    if duration is not None and (mode != "video" or type(duration) is not int or duration not in (15, 20, 30)):
+        raise HTTPException(400, "时长实测仅适用于视频，允许 15、20 或 30 秒")
     enabled = {a["id"] for a in store.list_accounts() if a.get("enabled", True)}
     if (not isinstance(ids, list) or not ids or any(not isinstance(i, str) or not i or i not in enabled for i in ids)
             or mode not in ("image", "video", "both")):
@@ -1569,6 +1588,9 @@ def start_media_tests(payload: dict = Body(...), _=Depends(auth)):
             raise HTTPException(409, "已有生成测试正在运行")
         kinds = ["image", "video"] if mode == "both" else [mode]
         rows = [dict(id=i, kind=k, status="queued") for i in dict.fromkeys(ids) for k in kinds]
+        if duration is not None:
+            for row in rows:
+                row["duration"] = duration
         threading.Thread(target=_test_media_batch, args=(rows,), daemon=True).start()
         _media_tests = rows
         return rows

@@ -196,3 +196,21 @@ with tempfile.TemporaryDirectory() as home:
     assert Path(res["path"]).read_bytes() == result_bytes
     assert "blob:upload" in seen_baselines[1]
     print("PASS: uploaded reference is never delivered as the generated result")
+
+    from unittest.mock import patch
+    for seconds in [15, 20, 30]:
+        row = dict(id="one", kind="video", duration=seconds)
+        mock_result = dict(kind="video", filename="clip.mp4", size=len(result_bytes), path=res["path"])
+        with patch.object(app, "_run_generation", return_value=(mock_result, "one")) as generate:
+            app._test_one_account([row])
+            assert generate.call_args.kwargs["account_id"] == "one"
+            assert f"恰好 {seconds} 秒" in generate.call_args.args[0]
+            assert row["status"] == "done" and row["actual_seconds"] == 5
+    for bad in (True, 0, 31, "15"):
+        try:
+            app.start_media_tests(dict(ids=["one"], mode="video", duration=bad))
+        except app.HTTPException as err:
+            assert err.status_code == 400 and "时长" in err.detail
+        else:
+            raise AssertionError("bad duration")
+    print("PASS: pinned duration tests measure returned media independently")

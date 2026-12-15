@@ -85,7 +85,7 @@ function shortPath(value: string) {
     return parts.slice(-2).join("\\");
 }
 
-type MediaTest = { stage?: string; id: string; kind: "image" | "video"; status: "queued" | "running" | "failed" | "done"; filename?: string; error?: string };
+type MediaTest = { duration?:number; actual_seconds?:number|null; stage?: string; id: string; kind: "image" | "video"; status: "queued" | "running" | "failed" | "done"; filename?: string; error?: string };
 const mediaTestUrl = "/muse2api/v1/media-tests";
 
 function MuseMonitor() {
@@ -134,6 +134,7 @@ export function ConfigMuse2api() {
     const [orderBy, setOrderBy] = useState<"quota" | "expiry" | "recent">("quota");
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState("");
+    const [testSeconds,setTestSeconds] = useState(5);
     const [mode,setMode] = useState("both");
     const [jobs,setJobs] = useState<MediaTest[]>([]);
     const [submitting,setSubmitting] = useState(false);
@@ -358,14 +359,14 @@ export function ConfigMuse2api() {
         const ids = (single ? [single] : accounts).filter(a => a.id && a.enabled !== false).map(a => a.id);
         const disabled = !ids.length || running || submitting || Boolean(busy) || polling;
         const count = ids.length;
-        const summary = [mode !== "video" && count + " 张图片", mode !== "image" && count + " 条约 5 秒视频"].filter(Boolean).join("、");
+        const summary = [mode !== "video" && count + " 张图片", mode !== "image" && count + " 条视频（请求 " + (mode==="video"?testSeconds:5) + " 秒）"].filter(Boolean).join("、");
         return <Popconfirm disabled={disabled} title={"确认消耗 Muse 额度生成 " + summary + "？"}
             description={count + " 个账号各用一路，同账号依次生成。关闭面板后仍会继续。"} okText="确认生成" cancelText="取消"
             onConfirm={async () => {
                 if (disabled) return;
                 setSubmitting(true);
                 try {
-                    const res = await fetch(mediaTestUrl, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ids,mode})});
+                    const res = await fetch(mediaTestUrl, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ids,mode,duration:mode==="video" && testSeconds!==5 ? testSeconds : undefined})});
                     const data = await res.json();
                     if (!res.ok || !Array.isArray(data)) throw new Error(res.status === 404 ? "请更新并重启 Muse 服务后再测试" : data.detail || "测试提交失败");
                     setJobs(data);
@@ -610,6 +611,7 @@ export function ConfigMuse2api() {
             <MuseMonitor />
             <div className="flex flex-wrap items-center gap-2">
                 <strong>真实生成测试</strong>
+                {mode==="video" && <Select aria-label="实测请求时长" value={testSeconds} onChange={setTestSeconds} disabled={running || submitting} options={[5,15,20,30].map(value=>({value,label:value+" 秒"+(value>15?"（探索）":"")}))} />}
                 <Select value={mode} onChange={setMode} disabled={running || submitting} options={[{value:"both",label:"图片和视频"},{value:"image",label:"只测图片"},{value:"video",label:"只测视频"}]} />
                 {mediaButton()}
                 <span className="text-xs">消耗额度 · {accounts.filter(a => a.id && a.enabled !== false).length} 路并发 · 红苹果静物</span>
@@ -848,7 +850,7 @@ export function ConfigMuse2api() {
 
                             {jobs.filter(j=>j.id===account.id).map(j=><div key={j.kind} className="text-xs break-words">
                                 {j.kind === "image" ? "图片" : "视频"}实测 · {j.status === "done" && j.filename
-                                    ? <a target="_blank" rel="noreferrer" className="underline" href={"/muse2api/v1/media/" + encodeURIComponent(j.filename)}>成功，查看作品</a>
+                                    ? <a target="_blank" rel="noreferrer" className="underline" href={"/muse2api/v1/media/" + encodeURIComponent(j.filename)}>{j.kind==="video" ? "请求 "+(j.duration??5)+" 秒 · "+(j.actual_seconds ? "实际 "+Number(j.actual_seconds.toFixed(2))+" 秒" : "时长未知") : "成功"}，查看作品</a>
                                     : j.status === "failed" ? <span className="text-red-500">{j.error || "生成失败"}</span> : j.status === "running" ? (j.stage || "生成中…") : "排队中"}
                             </div>)}
                             {result && testingId !== account.id ? (
