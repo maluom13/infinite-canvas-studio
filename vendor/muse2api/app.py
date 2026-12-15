@@ -55,7 +55,7 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     MAX_REFERENCE_IMAGES, MAX_REFERENCE_TOTAL_BYTES,
                     REFERENCE_MIME_EXT, MuseAuthError, MuseEngine, MuseGenerationError,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
-from engine import MuseProxyError, MuseServiceBusyError, MuseSessionUnavailable
+from engine import MuseProxyError, MuseServiceBusyError, MuseSessionUnavailable, MuseRetrievalError
 from store import Store, account_expiry, min_expiry
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
 from proxy import normalize_server, request_proxy_context, split_proxy_url
@@ -1471,6 +1471,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 if cancelled():
                     # Stopped on purpose: not an account fault and never retried.
                     raise MuseCancelledError("另一路并行生成已先出片，本路已取消") from exc
+                if isinstance(exc, MuseRetrievalError):
+                    raise
                 if isinstance(exc, MuseServiceBusyError):
                     _note_overload()
                 last_exc = _record_generation_failure(cur_acc, exc)

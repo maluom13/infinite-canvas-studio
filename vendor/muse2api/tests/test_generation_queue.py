@@ -92,6 +92,12 @@ class GenerationQueueTests(unittest.TestCase):
             self.assertTrue(renew.call_args.kwargs["require_workspace"])
             generate.assert_not_called()
 
+    def test_download_failure_does_not_regenerate(self):
+        with patch.object(app.engine,"generate",side_effect=app.MuseRetrievalError("download")) as generate:
+            with self.assertRaises(app.MuseRetrievalError):
+                app._run_generation("时长严格为 15 秒","video",600)
+            generate.assert_called_once()
+
     def test_failed_job_keeps_account_and_durations(self):
         with patch.object(app.engine,'generate',side_effect=app.MuseModelRefusalError('只有文字，无媒体')):
             async def body():return {"prompt":"x","seconds":"15"}

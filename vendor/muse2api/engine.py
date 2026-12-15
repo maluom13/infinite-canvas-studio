@@ -237,6 +237,10 @@ class MuseSessionUnavailable(MuseGenerationError):
         self.rotated = rotated
 
 
+class MuseRetrievalError(MuseGenerationError):
+    """An existing result must not be regenerated after a download failure."""
+
+
 class MuseModelRefusalError(MuseGenerationError):
     """Muse completed the turn with text instead of the requested media."""
 
@@ -2191,6 +2195,29 @@ class MuseEngine:
             except Exception:  # noqa: BLE001
                 self._debug_dump("extract-fail")
 
+            if expect == "video" and not data:
+                # Reopen only this card. A late player can replace an expired blob URL.
+                for delay in (1, 3):
+                    remaining = deadline - time.monotonic() - delay
+                    if remaining <= 0:
+                        break
+                    if stop_event is not None:
+                        if stop_event.wait(delay):
+                            raise MuseGenerationError("任务已取消")
+                    else:
+                        time.sleep(delay)
+                    try:
+                        player = self._full_video_src(att, baseline_sources, timeout=min(12, remaining))
+                        if player and player.get("src"):
+                            data, mime, url = self.extract_bytes(player["src"], expect="video")
+                            if data:
+                                out_w, out_h = player.get("w") or out_w, player.get("h") or out_h
+                                break
+                    except Exception as exc:
+                        log.warning("视频重新读取失败: %s", type(exc).__name__)
+                    finally:
+                        self._close_viewer()
+
             if data and hashlib.sha256(data).hexdigest() in upload_hashes:
                 log.warning("命中的附件是本次上传的参考素材，忽略并继续等待: %s", selected_src[:80])
                 baseline_sources |= {att.get(k) for k in ("src", "vSrc", "iSrc") if att.get(k)}
@@ -2211,7 +2238,14 @@ class MuseEngine:
                         "via": "blob", "attachment": att.get("tid"),
                         "w": out_w, "h": out_h}
 
-            path = self._download_fallback(selected_src)
+            try:
+                path = self._download_fallback(selected_src)
+            except Exception as exc:
+                if expect != "video":
+                    raise
+                raise MuseRetrievalError("视频下载失败，未重新生成，请到 Muse 原会话查看") from exc
+            if not path and expect == "video":
+                raise MuseRetrievalError("已有视频卡片但未取回文件，未重新生成，请到 Muse 原会话查看")
             if not path:
                 raise MuseGenerationError("已生成但未能取回文件")
             with open(path, "rb") as f:

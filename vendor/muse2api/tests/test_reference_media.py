@@ -198,6 +198,12 @@ with tempfile.TemporaryDirectory() as home:
     print("PASS: uploaded reference is never delivered as the generated result")
 
     from unittest.mock import patch
+    with patch.object(guard, "_wait_attachment", return_value={"src":"poster","_posterOnly":True}), \
+         patch.object(guard, "_full_video_src", side_effect=[None, {"src":"blob:late"}]) as reopen, \
+         patch.object(guard, "_close_viewer"), patch.object(guard, "_send", return_value="clicked") as send, patch("time.sleep"):
+        late = guard._generate_attached("x", "video", float("inf"), None, None, set())
+        assert Path(late["path"]).read_bytes() == result_bytes
+        assert send.call_count == 1 and reopen.call_count == 2
     for seconds in [15, 20, 30]:
         row = dict(id="one", kind="video", duration=seconds)
         mock_result = dict(kind="video", filename="clip.mp4", size=len(result_bytes), path=res["path"])
