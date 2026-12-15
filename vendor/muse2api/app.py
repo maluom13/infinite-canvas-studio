@@ -1073,6 +1073,16 @@ def parse_tool_calls(text: str) -> tuple[list[dict] | None, str]:
     return None, text
 
 
+def _validated_video_prompt(req: VideoRequest, prepared: list[str], frames_note: str) -> str:
+    kinds = _reference_kinds(prepared)
+    if "以输入首帧直接起拍" in req.prompt and (kinds != ["image"] or req.last_frame or not _video_references(req)):
+        raise HTTPException(422, "商品视频需要一张可用首帧，未创建 Muse 任务。")
+    prompt = build_video_prompt(req, kinds)
+    if frames_note and (not req.first_frame or any(k != "image" for k in kinds)):
+        prompt = f"{frames_note}\n{prompt}"
+    return prompt
+
+
 def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     user_prompt = r.prompt.strip()
     ar = (r.aspect_ratio or "").strip().lower()
@@ -1087,6 +1097,10 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
             f"基于我本次上传的参考素材（{_describe_kinds(kinds)}）生成视频"
             f"（{_reference_legend(kinds)}；只使用本次上传的这些附件，严禁使用历史素材；"
             "各附件的用途以下面的描述为准）")
+    elif r.first_frame and r.last_frame and len(refs) == 2:
+        reference_instruction = "只使用本次两张图片。第一张精确对应开场，第二张精确对应结束。沿主体原有结构和运动方向连贯过渡，不跳切"
+    elif r.first_frame and len(refs) == 1:
+        reference_instruction = "只用本次上传图片作为第一帧参考图。从该帧原始景别、机位和主体位置直接起拍，保留可见特征，按下文动作自然延续"
     elif len(refs) > 1 and _REFERENCE_TOKEN.search(user_prompt):
         reference_instruction = (
             f"基于我本次上传的 {len(refs)} 张参考图片生成视频（{_reference_legend(kinds)}；"
@@ -1107,9 +1121,9 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     parts = []
     if is_vertical:
         if has_ref:
-            parts.append(f"{reference_instruction}：生成一个严格9:16竖屏手机满屏的动态{gen_word}（9:16 vertical portrait video，720x1280，高大于宽的手机全屏竖版画面，严禁生成横屏或黑边，时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"{reference_instruction}：生成一个严格9:16竖屏手机满屏的动态{gen_word}（9:16 vertical portrait video，高大于宽的手机全屏竖版画面，严禁生成横屏或黑边，时长严格为 {dur} 秒）：{user_prompt}")
         else:
-            parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个严格9:16竖屏手机满屏视频（9:16 vertical portrait video，720x1280，高大于宽的手机全屏竖版画面，严禁生成横屏或带有左右黑边，保持垂直构图，时长严格为 {dur} 秒）：{user_prompt}")
+            parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个严格9:16竖屏手机满屏视频（9:16 vertical portrait video，高大于宽的手机全屏竖版画面，严禁生成横屏或带有左右黑边，保持垂直构图，时长严格为 {dur} 秒）：{user_prompt}")
     elif ratio == "16:9":
         if has_ref:
             parts.append(f"{reference_instruction}：生成一个16:9宽屏横屏{gen_word}（16:9 widescreen landscape video，时长严格为 {dur} 秒）：{user_prompt}")
@@ -1122,7 +1136,7 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
             parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个视频（时长严格为 {dur} 秒）：{user_prompt}")
 
     if ratio and ratio not in ("9:16", "16:9"):
-        parts.append(f"【画面比例】：严格 {ratio} 画幅，不要输出正方形或 16:9")
+        parts.append(f"【画面比例】：严格 {ratio} 画幅，保持原始比例，不拉伸或添加黑边")
     if r.resolution:
         parts.append(f"画质规格：{r.resolution}")
     if r.extra:
@@ -1883,9 +1897,7 @@ async def create_video(request: Request, _=Depends(auth)):
     ref_images = await asyncio.to_thread(
         _prepare_reference_images, _video_references(req))
 
-    prompt = build_video_prompt(req, _reference_kinds(ref_images))
-    if frames_note:
-        prompt = f"{frames_note}\n{prompt}"
+    prompt = _validated_video_prompt(req, ref_images, frames_note)
     timeout = req.timeout or CFG.video_timeout
     task = store.create_task("video", req.prompt)
     store.update_task(task["id"], api_prompt=prompt, queue_elapsed=0.0)

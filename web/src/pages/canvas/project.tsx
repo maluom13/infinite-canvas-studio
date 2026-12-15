@@ -1,4 +1,5 @@
 import { StudioRail, StartStudio, type Mode as StudioMode } from "./director-studio";
+import { museMotion } from "@/lib/canvas/muse-motion";
 import { inspectFrames } from "@/lib/canvas/frame-check";
 import { readAgentEngine, type AgentEngine } from "@/lib/agent/agent-engine";
 import { creatorBrief, creatorMemoryKey, reviewProductClip } from "@/lib/canvas/product-creator";
@@ -3904,6 +3905,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     throw new Error(`第 ${missing.join("、")} 镜首帧未就绪，已保留成功图片，未提交视频。请重试缺失首帧，再从对应配置生成视频。`);
                 }
             }
+            const museRun=/muse/i.test(videoModel);
+            const museProduct=museRun && isProductRun && !boardOverride && !userEditedShots;
+            const anchors:string[]=[];
+            const maxAttempts=museRun?1:2;
+            const takePrompt=(prompt:string,index:number,take:number)=>museProduct && prompt===configs[index]?.metadata?.composerContent
+                ? museMotion({prompt,index,take,total:configs.length,seconds:effectiveShotSeconds,anchor:anchors[index],automatic:true})
+                : prompt;
             if (isProductRun && inspectProduct && !useMvKeyframes) throw Error("已开启首帧审图，请配置图片模型或提供分镜首帧。");
             if (isProductRun && useMvKeyframes) {
                 jobsStore.updateJob(jobId,{detail:inspectProduct?"正在核对商品原图和首帧":"正在检查重复首帧",progress:29});
@@ -3914,8 +3922,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 try {
                     const source=inspectProduct ? effTvcFile || await readStoredBlob(productRefNode?.metadata?.storageKey, productRefNode?.metadata?.content) : null;
                     if(inspectProduct && !source) throw Error("缺少商品原图");
-                    warnings=await inspectFrames(frames as Blob[],source||null,productEngine,shots.map(s=>s.prompt));
+                    warnings=await inspectFrames(frames as Blob[],source||null,productEngine,shots.map(s=>s.prompt),museProduct?anchors:undefined);
                 } catch {
+                    anchors.length=0;
                     warnings=["检查未完成，请手动核对首帧，或检查 Agent 连接后重试。"];
                 }
                 if(warnings.length){
@@ -3981,13 +3990,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         if (continueRequested) return;
                         const cfg = nodesRef.current.find((item) => item.id === cfgItem.id) || cfgItem;
                         const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
-                        for (let attempt = 1; attempt <= 2; attempt += 1) {
+                        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
                             if (continueRequested) break;
                             const beforeIds = new Set(candidatesOf(cfg.id).map((n) => n.id));
                             if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
                             if (continueRequested) break;
                             try {
-                                await gen(cfg.id, "video", prompt, { parallelSlot: `seg${segIdx}-take${take}-a${attempt}` });
+                                await gen(cfg.id, "video", takePrompt(prompt,segIdx,take), { parallelSlot: `seg${segIdx}-take${take}-a${attempt}` });
                             } catch (attemptErr) {
                                 console.warn(`智能成片：${cfg.title || `镜${segIdx + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
                             }
@@ -4002,7 +4011,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         if (continueRequested) return;
                         finishedJobs += 1;
                         jobsStore.updateJob(jobId, {
-                            detail: `⚡ 并发出片中：已完成 ${finishedJobs}/${flatJobs.length} 条视频…`,
+                            detail: `⚡ 并发出片中：已处理 ${finishedJobs}/${flatJobs.length}，已出片 ${configs.reduce((sum,c)=>sum+candidatesOf(c.id).length,0)} 条…`,
                             progress: Math.round(28 + (finishedJobs / Math.max(1, flatJobs.length)) * 57),
                         });
                     },
@@ -4037,13 +4046,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 videoConcurrency,
                                 async (take) => {
                                     if (continueRequested) return;
-                                    for (let attempt = 1; attempt <= 2; attempt += 1) {
+                                    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
                                         if (continueRequested) break;
                                         const beforeIds = new Set(candidatesOf(cfg.id).map((n) => n.id));
                                         if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
                                         if (continueRequested) break;
                                         try {
-                                            await gen(cfg.id, "video", prompt, { parallelSlot: `seg${index}-take${take}-a${attempt}` });
+                                            await gen(cfg.id, "video", takePrompt(prompt,index,take), { parallelSlot: `seg${index}-take${take}-a${attempt}` });
                                         } catch (attemptErr) {
                                             console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
                                         }
@@ -4071,7 +4080,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 if (continueRequested) break;
                                 const beforeCount = candidatesOf(cfg.id).length;
                                 let produced = false;
-                                for (let attempt = 1; attempt <= 2; attempt += 1) {
+                                for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
                                     if (continueRequested) break;
                                     jobsStore.updateJob(jobId, {
                                         detail: attempt === 1
@@ -4082,7 +4091,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
                                     if (continueRequested) break;
                                     try {
-                                        await gen(cfg.id, "video", prompt);
+                                        await gen(cfg.id, "video", takePrompt(prompt,index,take));
                                     } catch (attemptErr) {
                                         console.warn(`智能成片：${cfg.title || `镜${index + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
                                     }
@@ -4200,7 +4209,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     message.info("已结束当前等待，目前还没有已生成的视频片段");
                     return;
                 }
-                const err = "一段都没生成成功，检查图片/视频模型配置后重试";
+                const err = museRun ? "Muse 尚无可用片段，未自动重发。请先核对任务记录，再重试缺失镜头。" : "一段都没生成成功，检查图片/视频模型配置后重试";
                 jobsStore.failJob(jobId, err);
                 message.error(err);
                 return;
@@ -6596,7 +6605,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     };
                     pendingChildIds = [videoId];
                     // 重跑视频前清掉这个配置下已经失败/为空的旧视频节点，避免新旧叠在一起
-                    const staleVideoIds = reuseVideoNode ? new Set<string>() : new Set(
+                    const staleVideoIds = reuseVideoNode || ((parallelSlot || sourceNode?.metadata?.requiresProductFrame) && /muse/i.test(generationConfig.model || "")) ? new Set<string>() : new Set(
                         connectionsRef.current
                             .filter((conn) => conn.fromNodeId === nodeId)
                             .map((conn) => conn.toNodeId)
@@ -8977,7 +8986,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     <strong>镜头检查</strong>
                                     <label><input type="checkbox" checked={inspectProduct} onChange={e=>setInspectProduct(e.target.checked)} /> AI 首帧审图</label>
                                     <label><input type="checkbox" checked={autoReview} onChange={e=>setAutoReview(e.target.checked)} /> AI 成片评分</label>
-                                    <p className="w-full text-xs opacity-75">本机自动比对首帧，发现相似画面时暂停确认。勾选后将商品图和对应画面交给所选 Agent，消耗模型额度。</p>
+                                    <p className="w-full text-xs opacity-75">本机比对首帧，发现相似画面时暂停。Muse 自动分镜按候选变化运镜节奏；开启审图后，按画面可见特征约束商品。勾选后将商品图和对应画面交给所选 Agent，消耗模型额度。</p>
                                 </div>
                                 {ugc && <p className="text-xs opacity-75">竖屏生活演示 · 第一人称旁白。已有台词会保留，可在配音区点击 AI 重写。</p>}
                                 {autoReview && <p className="text-xs opacity-75">按商品一致性、构图和画面完整度评分，优先选中通过审片且得分最高的候选。抽帧无法判断声音和连续运动，合成前请预览。</p>}

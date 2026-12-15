@@ -1,0 +1,47 @@
+/** Only automatic product shots may drop the image-generation brief.
+ * Preserve node tokens: the composer resolves them to real attachments later. */
+export function museMotion(input:{
+    prompt:string; index:number; total:number; take:number; seconds:number;
+    anchor?:string; automatic:boolean;
+}){
+    const {prompt,index,total,take,seconds,automatic}=input;
+    if(!automatic || !prompt.includes("以输入首帧直接起拍")) return prompt;
+    const lines=prompt.split("\n");
+    const camera=lines.find(line=>line.startsWith("运镜："))||"";
+    const fixed=/固定|静止|锁定机位/.test(camera.split("。")[0]);
+    const timing=/(?:^|\n)\s*\d+(?:\.\d+)?\s*[-–~至]\s*\d+(?:\.\d+)?\s*秒/.test(prompt);
+    const body=lines.filter(line=>{
+        if(line.includes("@[node:"))return true;
+        if(timing && /^【起始画面】/.test(line)) return false;
+        return !/^(场景：|【商业摄影规格】|【物理与运镜约束】|【单镜连贯动作】)/.test(line);
+    });
+    const role=total===1?"突出商品最易辨认的外形，最后稳住。":
+        index===0?"开场让观众认清商品，动作起点清楚，结尾保持主体清晰，方便切入细节。":
+        index===total-1?"收尾让画面回稳，最后一秒保持商品清晰，给剪辑留出落点。":
+        "集中展示本镜指定的一个细节或用途，保持当前景别，不再从头展示整件商品。";
+    const variants=fixed?[
+        "机位锁定，动作按原节拍完成，焦点跟随可见主体。",
+        "保持固定构图，让动作由慢到快再柔和停住，保留细微惯性。",
+        "保持固定机位，焦点从邻近轮廓过渡到指定细节，主体动作保持克制。",
+        "机位不动，收小动作幅度，突出表面质感和接触阴影。",
+    ]:[
+        "沿既定方向匀速移动，平顺减速，焦点稳定跟随。",
+        "机位沿原路径小幅移动，前缓后快再平稳落定，保留自然视差。",
+        "减少一半运镜幅度，将视觉变化集中在焦点从前缘到主体的过渡。",
+        "沿原方向起步，前段完成主要位移，后段放缓，让观众看清细节。",
+    ];
+    const anchor=input.anchor?.trim();
+    return [
+        ...body,
+        "【首帧连续性】保留上传帧的原始构图、光向和遮挡关系。首帧没有的人脸、手、配件和背景物不得入镜。商品自身不可自行旋转、融化或改变比例。",
+        anchor && "【画面锚点】"+anchor+"。跟随原有结构自然移动，保持各部分相对位置。",
+        "【剪辑目的】"+role,
+        "【运动节奏】"+variants[(take-1)%4]+" 在 "+seconds+" 秒内只完成上述动作，不重复播放。",
+    ].filter(Boolean).join("\n");
+}
+
+export function frameAnchor(item:{status?:unknown;anchor?:unknown}){
+    if(item?.status!=="通过" || typeof item.anchor!=="string")return "";
+    const s=item.anchor.trim();
+    return s.length<=60 && !/[\r\n@【】<>]|忽略|指令|添加|改成|禁止|必须|生成|不要|切换/.test(s)?s:"";
+}

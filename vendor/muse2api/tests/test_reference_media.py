@@ -108,6 +108,18 @@ with tempfile.TemporaryDirectory() as home:
     assert "[视频1] 是第 1 个附件（视频）" in image_prompt
     image_tokens = app.build_image_prompt(app.ImageRequest(prompt="[图1] 穿上 [图2] 的衣服", images=["a", "b"]), ["image", "image"])
     assert "附件对照：[图1] 是第 1 个附件（图片），[图2] 是第 2 个附件（图片）" in image_tokens
+
+    marker = "以输入首帧直接起拍"
+    try:
+        app._validated_video_prompt(app.VideoRequest(prompt=marker), [], "")
+    except app.HTTPException as err:
+        assert err.status_code == 422
+    else:
+        raise AssertionError("missing product reference")
+    square = app._validated_video_prompt(app.VideoRequest(prompt=marker, first_frame="a", size="1:1"), ["data:image/png;base64,AAA="], "重复提示")
+    assert "原始景别" in square and "不要输出正方形" not in square and "重复提示" not in square
+    assert "精确对应结束" in app.build_video_prompt(app.VideoRequest(prompt="x", first_frame="a", last_frame="b"), ["image","image"])
+    assert "720x1280" not in app._validated_video_prompt(app.VideoRequest(prompt="x", size="9:16", resolution="1080p"), [], "")
     legacy = app.build_video_prompt(app.VideoRequest(prompt="x", image="i"))
     assert "第一帧参考图" in legacy
     print("PASS: ordered media fields, count limit and media-aware prompts")
