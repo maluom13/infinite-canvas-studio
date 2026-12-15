@@ -7,7 +7,7 @@ import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import type { Plugin } from "vite";
 
-import { dataPath } from "./runtime-paths";
+import { dataPath, projectPath } from "./runtime-paths";
 
 const root = process.env.PUBLISHER_HOME || dataPath("publisher");
 const sauRoot = path.join(root, "social-auto-upload-main");
@@ -130,9 +130,12 @@ type Attempt = { code: number; output: string; timedOut: boolean; durationMs: nu
 type Failure = { kind: "expired" | "timeout" | "transient" | "unknown"; hint: string };
 
 /** 跑一次 sau 命令，收集输出；超时会杀掉进程。 */
-function runSau(args: string[], timeoutMs: number) {
+function runSau(args: string[], timeoutMs: number, ai: string) {
     return new Promise<{ code: number; output: string; timedOut: boolean }>((resolve) => {
-        const child = spawn(sauExe, args, { cwd: sauRoot, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+        const native = args[0] === "douyin" || args[0] === "tencent";
+        const exe = native ? path.join(root,"venv","Scripts","python.exe") : sauExe;
+        const command = native ? [projectPath("web","local","publication-declaration.py"), ai, ...args] : args;
+        const child = spawn(exe, command, { cwd: sauRoot, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
         let output = "";
         let settled = false;
         let timedOut = false;
@@ -161,6 +164,7 @@ const expiredPatterns = [/cookie[^\n]{0,40}(missing|expired|invalid|失效|过�
 
 /** 把 SAU 的输出翻译成人能看懂的原因和处理建议。 */
 export function classifyFailure(code: number, output: string, timedOut: boolean): Failure {
+    if (/AI 声明未能设置|自主声明.*设置失败/.test(output)) return {kind:"unknown", hint:"平台 AI 标注设置失败，请到创作者后台检查，勿重复提交。"};
     if (timedOut) {
         return { kind: "timeout", hint: "发布超时，平台可能仍在处理。先到创作者后台确认是否已发出，避免重复发布。" };
     }
@@ -211,7 +215,7 @@ function formatSchedule(date: Date) {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-type PublishInput = { id: string; platform: Platform; title: string; desc: string; tags: string[]; projectTitle?: string; file: string; schedule?: Date };
+type PublishInput = { ai: string; id: string; platform: Platform; title: string; desc: string; tags: string[]; projectTitle?: string; file: string; schedule?: Date };
 
 type PublishOutcome =
     | { ok: true; attempts: number; durationMs: number; logId: string; scheduled: boolean }
@@ -226,7 +230,7 @@ async function executePublish(input: PublishInput): Promise<PublishOutcome> {
     if (scheduleText) args.push("--schedule", scheduleText);
     const attempts: Attempt[] = [];
 
-    const first = await runSau(args, PUBLISH_TIMEOUT);
+    const first = await runSau(args, PUBLISH_TIMEOUT, input.ai);
     attempts.push({ ...first, durationMs: Date.now() - startedAt });
     let failure: Failure | null = first.code === 0 ? null : classifyFailure(first.code, first.output, first.timedOut);
 
@@ -235,7 +239,7 @@ async function executePublish(input: PublishInput): Promise<PublishOutcome> {
         await writeStatus(input.platform, "publishing", "第一次发布失败，5 秒后自动重试…");
         await sleep(5000);
         const retryStartedAt = Date.now();
-        const retry = await runSau(args, PUBLISH_TIMEOUT);
+        const retry = await runSau(args, PUBLISH_TIMEOUT, input.ai);
         attempts.push({ ...retry, durationMs: Date.now() - retryStartedAt });
         failure = retry.code === 0 ? null : classifyFailure(retry.code, retry.output, retry.timedOut);
     }
@@ -320,6 +324,8 @@ export function publicationAccountBridge(): Plugin {
                     }
                     if (simpleRoute?.[1] === "publish" && req.method === "POST") {
                         const platform = String(url.searchParams.get("platform") || "") as Platform;
+                        const ai = url.searchParams.get("ai") || "";
+                        if (!["generated","partial","none"].includes(ai)) return json(400,{error:"请确认 AI 声明后再发布"});
                         const title = String(url.searchParams.get("title") || "").trim();
                         if (!platforms.includes(platform)) return json(400, { error: "不支持的平台" });
                         if (!title) return json(400, { error: "标题不能为空" });
@@ -352,7 +358,7 @@ export function publicationAccountBridge(): Plugin {
                             const tags = String(url.searchParams.get("tags") || "").split(",").map((tag) => tag.replace(/^#+/, "").trim()).filter(Boolean).slice(0, 8);
                             const projectTitle = String(url.searchParams.get("projectTitle") || "").slice(0, 60);
                             const id = `${Date.now()}-${platform}`;
-                            const outcome = await executePublish({ id, platform, title, desc, tags, projectTitle, file, schedule });
+                            const outcome = await executePublish({ ai, id, platform, title, desc, tags, projectTitle, file, schedule });
                             if (outcome.ok) return json(200, { ok: true, platform, attempts: outcome.attempts, durationMs: outcome.durationMs, logId: outcome.logId, scheduled: outcome.scheduled, scheduledAt: schedule?.getTime() });
                             return json(502, {
                                 ok: false,

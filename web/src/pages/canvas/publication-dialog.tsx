@@ -8,7 +8,9 @@ import type { CanvasNodeData } from "@/types/canvas";
 import { copyPlatforms, limits, supportsSubmission, visualCopies, type CopyPlatform as PublicationPlatform, type PreviewCopy as PublicationCopy } from "@/services/api/visual-publication";
 import { publicationPlatforms, publishVideoToPlatform, type PublicationFailure } from "@/services/api/publication";
 
-type Draft = { context: string; selected: PublicationPlatform[]; copies: PublicationCopy[] };
+import { aiChoices, declaredDescription, type Disclosure } from "@/services/api/publication-disclosure";
+
+type Draft = { disclosure?: Disclosure; context: string; selected: PublicationPlatform[]; copies: PublicationCopy[] };
 type AccountState = { platform: string; state?: string; message: string; connected?: boolean; expired?: boolean };
 type PublishState = "idle" | "running" | "done" | "error";
 
@@ -41,6 +43,9 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     const videoRef = useRef<HTMLVideoElement>(null);
     const [engine,setEngine] = useState<"codex"|"workbuddy">("codex");
     const [draft, setDraft] = useState<Draft>({ context: node.metadata?.prompt || node.title || "", selected: initialSelected, copies: copyPlatforms.map((platform) => emptyCopy(platform.id)) });
+    const info = draft.disclosure || {};
+    const setInfo = (patch: Disclosure) => setDraft(prev=>({...prev,disclosure:{...prev.disclosure,...patch}}));
+    const description = (copy:PublicationCopy) => declaredDescription(copy.description,info);
     const [loaded, setLoaded] = useState(false);
     const [action, setAction] = useState<"copy" | "publish" | null>(null);
     const busy = action !== null;
@@ -88,7 +93,7 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
             nextStates[platform] = "running";
             setPublishStates({ ...nextStates });
             try {
-                await publishVideoToPlatform({ content, platform, copy: { ...copy, platform, title: copy.title.trim(), description: copy.description.trim() }, at: scheduleAt || undefined });
+                await publishVideoToPlatform({ content, platform, disclosure:info, copy: { ...copy, platform, title: copy.title.trim(), description: copy.description.trim() }, at: scheduleAt || undefined });
                 nextStates[platform] = "done";
                 nextResults[platform] = scheduleAt ? `${dayjs(scheduleAt).format("MM-DD HH:mm")} 已预约，到点由平台自动发布` : "发布成功";
             } catch (error) {
@@ -106,11 +111,31 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
         else message.success("发布完成");
     };
     const pendingCopies = draft.copies.filter((copy) => supportsSubmission(copy.platform) && draft.selected.includes(copy.platform) && publishStates[copy.platform] !== "done");
-    const canPublish = loaded && !busy && pendingCopies.length > 0 && pendingCopies.every((copy) => copy.title.trim());
+    const tooLong = pendingCopies.some(copy=>description(copy).length>600);
+    const canPublish = !!info.ai && !tooLong && loaded && !busy && pendingCopies.length > 0 && pendingCopies.every((copy) => copy.title.trim());
     return <Modal title="作品发布预览" open width="85vw" onCancel={onClose} footer={null}>
         <div className="grid gap-6 md:grid-cols-2">
             <div className="space-y-3"><video ref={videoRef} src={node.metadata?.content} controls preload="metadata" className="max-h-[60vh] w-full rounded-lg" /><p className="text-sm">{node.title}</p><div className="text-xs opacity-60">请完整预览成片。生成时将视频的 4 张抽帧与说明交给所选 Agent，消耗模型额度。可补充地名、产品名等画面无法确认的信息。</div><Input.TextArea aria-label="作品说明" rows={4} value={draft.context} disabled={!loaded || busy} placeholder="补充剧情、看点、作品类型，帮助生成准确的标题与标签" onChange={(event) => setDraft({ ...draft, context: event.target.value })} /><div className="flex flex-wrap items-center gap-2"><Select aria-label="文案引擎" value={engine} disabled={busy} onChange={setEngine} className="min-w-32" options={[{value:"codex",label:"Codex"},{value:"workbuddy",label:"WorkBuddy"}]}/><Button type="primary" loading={action === "copy"} disabled={!loaded || busy || !draft.selected.length} onClick={() => void generate()}>看视频生成标题、简介和标签</Button></div><div className="rounded-lg border px-3 py-2 text-xs leading-5 opacity-70" style={{ borderColor: "rgba(120,113,108,.25)" }}><div className="font-medium opacity-90">怎么写更容易有流量</div><ul className="mt-1 list-disc space-y-0.5 pl-4"><li>前 3 秒给冲突、悬念或结果，别做铺垫</li><li>标题给点击理由：人群/场景 + 收益、反差或数字</li><li>标签 1 个大类 + 2 个精准 + 1 个场景，别用「原片素材」这类泛词</li><li>简介结尾留一句提问或收藏引导，评论和收藏比点赞更值钱</li></ul></div></div>
             <div className="space-y-4">
+                <section className="space-y-2 rounded-xl border border-stone-500/25 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <strong>作品声明 <span className="text-xs font-normal opacity-70">所有平台共用</span></strong>
+                        <Select aria-label="是否使用 AI 生成" className="min-w-52" disabled={busy||!loaded} placeholder="是否使用 AI 生成？必选"
+                            options={[...aiChoices]} value={info.ai} onChange={ai=>setInfo({ai})}/>
+                    </div>
+                    <div className="text-xs opacity-70">按视频画面、配音等实际内容选择。仅用 AI 写发布文案不计入音视频创作。</div>
+                    <div className="flex flex-wrap items-center gap-3">
+                        <Select aria-label="作品来源" placeholder="作品来源（可选）" allowClear disabled={busy||!loaded} className="min-w-40" value={info.source}
+                            options={[{value:"original",label:"原创作品"},{value:"licensed",label:"授权转载"},{value:"adapted",label:"二次创作"}]} onChange={source=>setInfo({source})}/>
+                        <Checkbox disabled={busy||!loaded} checked={!!info.commercial} onChange={e=>setInfo({commercial:e.target.checked})}>商业合作</Checkbox>
+                        <Checkbox disabled={busy||!loaded} checked={!!info.staged} onChange={e=>setInfo({staged:e.target.checked})}>剧情演绎</Checkbox>
+                    </div>
+                    <details><summary className="cursor-pointer text-xs">署名、来源与其他声明</summary>
+                        <Input className="mt-2" disabled={busy||!loaded} value={info.credit} maxLength={80} placeholder="来源或原作者（可选）" onChange={e=>setInfo({credit:e.target.value})}/>
+                        <Input className="mt-2" disabled={busy||!loaded} value={info.note} maxLength={100} placeholder="补充说明，例如使用了 AI 配音" onChange={e=>setInfo({note:e.target.value})}/>
+                    </details>
+                    <div className="text-xs leading-5 opacity-70">声明会附在简介末尾。抖音、视频号还会按选择设置 AI 标注。快手仅附文字，小红书和哔哩哔哩需手动投稿。其他平台选项请在创作者后台核对。</div>
+                </section>
                 <Checkbox.Group value={draft.selected} disabled={!loaded || busy} options={copyPlatforms.map((platform) => ({ value: platform.id, label: platform.name }))} onChange={(selected) => setDraft({ ...draft, selected: selected as PublicationPlatform[] })} />
                 <div className="text-xs opacity-70">勾选要生成或导出的平台。小红书、哔哩哔哩需复制文案后在对应投稿页手动提交。</div>
                 <Tabs items={copyPlatforms.map((platform) => {
@@ -133,12 +158,12 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
                         <div className="rounded-xl border border-stone-500/25 p-3">
                             <div className="mb-2 flex items-center justify-between gap-2"><strong className="text-sm">{platform.name}发布预览</strong>
                                 <Button size="small" disabled={!copy.title.trim()} onClick={async()=>{
-                                    try {await navigator.clipboard.writeText([copy.title,copy.description,copy.tags.map(tag=>"#"+tag).join(" ")].filter(Boolean).join("\n"));message.success("已复制标题、简介和话题");}
+                                    try {await navigator.clipboard.writeText([copy.title,description(copy),copy.tags.map(tag=>"#"+tag).join(" ")].filter(Boolean).join("\n"));message.success("已复制标题、简介和话题");}
                                     catch {message.error("复制失败，可使用导出文案");}
                                 }}>复制发布文案</Button>
                             </div>
                             <div className="break-words font-medium">{copy.title || "填写标题后在这里预览"}</div>
-                            <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words text-sm opacity-80">{copy.description}</p>
+                            <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words text-sm opacity-80">{description(copy)}</p>
                             <div className="break-words text-sm text-blue-500">{copy.tags.map(tag=>"#"+tag).join(" ")}</div>
                         </div>
                         <details className="rounded-xl border border-stone-500/25 p-3">
@@ -150,8 +175,8 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
                         {state !== "idle" ? <div className={`text-xs ${state === "error" ? "text-red-500" : state === "done" ? "text-green-600" : "opacity-70"}`}>{state === "running" ? `正在发布到${platform.name}，请勿关闭页面…` : publishResults[platform.id] || ""}</div> : null}
                     </div> };
                 })} />
-                <p className="text-xs opacity-60">{pendingCopies.length ? "确认后将提交至 " + pendingCopies.map(c=>publicationPlatforms.find(p=>p.id===c.platform)?.name).join("、") : draft.selected.some(id=>!supportsSubmission(id)) ? "浏览器投稿请复制文案后自行提交" : "请选择待发布平台"}{pendingCopies.some(c=>!c.title.trim()) ? " · 请补齐各平台标题" : ""}</p>
-                <div className="flex flex-wrap items-center gap-2"><Button disabled={!loaded || busy} onClick={() => void save().catch(() => message.error("草稿保存失败"))}>保存草稿</Button><Button disabled={!loaded || !draft.selected.length} onClick={() => { const text = draft.copies.filter((copy) => draft.selected.includes(copy.platform)).map((copy) => `${copyPlatforms.find((p) => p.id === copy.platform)!.name}\n${copy.title}\n${copy.description}\n${copy.tags.map((tag) => "#" + tag).join(" ")}`).join("\n\n"); saveAs(new Blob([text], { type: "text/plain;charset=utf-8" }), "作品发布文案.txt"); }}>导出文案</Button><DatePicker showTime={{ format: "HH:mm", minuteStep: 5 }} format="MM-DD HH:mm" placeholder="定时（可选）" value={scheduleAt ? dayjs(scheduleAt) : null} disabledDate={(current) => current.endOf("day").valueOf() < Date.now()} onChange={(value) => setScheduleAt(value ? value.valueOf() : null)} allowClear disabled={busy} className="!w-40" /><Button type="primary" loading={action === "publish"} disabled={!canPublish} onClick={() => void publish()}>{scheduleAt ? "确认预约" : "确认发布"}</Button></div>
+                <p className="text-xs opacity-60">{pendingCopies.length ? "确认后将提交至 " + pendingCopies.map(c=>publicationPlatforms.find(p=>p.id===c.platform)?.name).join("、") : draft.selected.some(id=>!supportsSubmission(id)) ? "浏览器投稿请复制文案后自行提交" : "请选择待发布平台"}{!info.ai ? " · 请先选择 AI 声明" : tooLong ? " · 简介与声明合计超过 600 字" : ""}{pendingCopies.some(c=>!c.title.trim()) ? " · 请补齐各平台标题" : ""}</p>
+                <div className="flex flex-wrap items-center gap-2"><Button disabled={!loaded || busy} onClick={() => void save().catch(() => message.error("草稿保存失败"))}>保存草稿</Button><Button disabled={!loaded || !draft.selected.length} onClick={() => { const text = draft.copies.filter((copy) => draft.selected.includes(copy.platform)).map((copy) => `${copyPlatforms.find((p) => p.id === copy.platform)!.name}\n${copy.title}\n${description(copy)}\n${copy.tags.map((tag) => "#" + tag).join(" ")}`).join("\n\n"); saveAs(new Blob([text], { type: "text/plain;charset=utf-8" }), "作品发布文案.txt"); }}>导出文案</Button><DatePicker showTime={{ format: "HH:mm", minuteStep: 5 }} format="MM-DD HH:mm" placeholder="定时（可选）" value={scheduleAt ? dayjs(scheduleAt) : null} disabledDate={(current) => current.endOf("day").valueOf() < Date.now()} onChange={(value) => setScheduleAt(value ? value.valueOf() : null)} allowClear disabled={busy} className="!w-40" /><Button type="primary" loading={action === "publish"} disabled={!canPublish} onClick={() => void publish()}>{scheduleAt ? "确认预约" : "确认发布"}</Button></div>
             </div>
         </div>
     </Modal>;

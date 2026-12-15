@@ -1,3 +1,4 @@
+import { aiChoices, type AiChoice } from "@/services/api/publication-disclosure";
 import { CreatorAccounts } from "@/components/creator-accounts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { App, Button, DatePicker, Empty, Input, Modal, Select, Spin } from "antd";
@@ -24,6 +25,7 @@ export default function PublishPage() {
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [history, setHistory] = useState<HistoryRecord[]>([]);
     const [loading, setLoading] = useState(false);
+    const [batchAi,setBatchAi] = useState<AiChoice>();
     const [selected, setSelected] = useState<PublicationPlatform[]>(publicationPlatforms.map((platform) => platform.id));
     const [keyword, setKeyword] = useState("");
     const [canvasFilter, setCanvasFilter] = useState("all");
@@ -150,7 +152,7 @@ export default function PublishPage() {
                 }
                 updateBatch(work.key, { stage: scheduleAt ? `预约到 ${dayjs(scheduleAt).format("MM-DD HH:mm")}…` : `发布到${platformName(platform)}…` });
                 try {
-                    await publishVideoToPlatform({ content, platform, copy, projectTitle: work.projectTitle, at: scheduleAt || undefined });
+                    await publishVideoToPlatform({ content, platform, copy, disclosure:{ai:batchAi}, projectTitle: work.projectTitle, at: scheduleAt || undefined });
                     okCount += 1;
                 } catch (error) {
                     const failure = error as PublicationFailure;
@@ -183,7 +185,7 @@ export default function PublishPage() {
         const when = scheduleAt ? `预约到 ${dayjs(scheduleAt).format("MM-DD HH:mm")} 发布` : "立即发布";
         modal.confirm({
             title: `批量${scheduleAt ? "预约" : "发布"} ${count} 个作品？`,
-            content: `将依次为每个作品生成文案并${when}到 ${selected.map(platformName).join("、")}，单个平台失败不会影响其它平台。${scheduleAt ? "提交后由平台到点自动发布，本机不用一直开着。" : ""}`,
+            content: `整批声明为「${aiChoices.find(item=>item.value===batchAi)?.label}」，快手只附简介文字。不同声明的作品请分批处理。将依次为每个作品生成文案并${when}到 ${selected.map(platformName).join("、")}，单个平台失败不会影响其它平台。${scheduleAt ? "提交后由平台到点自动发布，本机不用一直开着。" : ""}`,
             okText: scheduleAt ? "开始预约" : "开始发布",
             cancelText: "取消",
             onOk: () => void runBatch(),
@@ -274,6 +276,7 @@ export default function PublishPage() {
                         <Button size="small" onClick={() => setChecked(allChecked ? new Set() : new Set(filtered.map((work) => work.key)))}>{allChecked ? "取消全选" : "全选"}</Button>
                         <span className="text-xs text-stone-500 dark:text-stone-400">已勾选 {checked.size}</span>
                         <div className="ml-auto flex flex-wrap items-center gap-2">
+                            <Select aria-label="批量 AI 声明" placeholder="批量 AI 声明（必选）" className="min-w-48" options={[...aiChoices]} disabled={batchRunning} value={batchAi} onChange={setBatchAi}/>
                             <DatePicker
                                 showTime={{ format: "HH:mm", minuteStep: 5 }}
                                 format="MM-DD HH:mm"
@@ -285,7 +288,7 @@ export default function PublishPage() {
                                 disabled={batchRunning}
                                 className="!w-40"
                             />
-                            <Button type="primary" icon={scheduleAt ? <Clock className="size-4" /> : <Upload className="size-4" />} disabled={!checked.size || !selected.length || batchRunning} loading={batchRunning} onClick={confirmBatch}>{scheduleAt ? "批量预约" : "批量发布"}</Button>
+                            <Button type="primary" icon={scheduleAt ? <Clock className="size-4" /> : <Upload className="size-4" />} disabled={!batchAi || !checked.size || !selected.length || batchRunning} loading={batchRunning} onClick={confirmBatch}>{scheduleAt ? "批量预约" : "批量发布"}</Button>
                         </div>
                     </div>
                     {!hydrated ? (

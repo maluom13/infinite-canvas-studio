@@ -1,3 +1,5 @@
+import { declaredDescription, type Disclosure } from "./publication-disclosure";
+
 export const publicationPlatforms = [
     { id: "tencent", name: "视频号", url: "https://channels.weixin.qq.com/" },
     { id: "kuaishou", name: "快手", url: "https://cp.kuaishou.com/" },
@@ -24,12 +26,16 @@ export type PublicationFailure = Error & { hint?: string; logId?: string; expire
 export type PublishResult = { attempts: number; durationMs?: number; logId?: string; scheduled?: boolean; scheduledAt?: number };
 
 /** 把视频 blob 传给本地发布服务；单平台一次请求。传 at 时走平台原生定时发布。 */
-export async function publishVideoToPlatform(input: { content: string; platform: PublicationPlatform; copy: PublicationCopy; projectTitle?: string; at?: number }): Promise<PublishResult> {
+export async function publishVideoToPlatform(input: { content: string; platform: PublicationPlatform; copy: PublicationCopy; disclosure: Disclosure; projectTitle?: string; at?: number }): Promise<PublishResult> {
+    const ai = input.disclosure.ai;
+    if (!ai) throw new Error("请确认作品是否含 AI 生成内容");
+    const desc = declaredDescription(input.copy.description, input.disclosure);
+    if (desc.length > 600) throw new Error("简介和声明合计超过 600 字，请缩短后重试");
     const response = await fetch(input.content);
     if (!response.ok) throw new Error("读取视频失败");
     const blob = await response.blob();
     if (!blob.size) throw new Error("视频内容为空");
-    const params = new URLSearchParams({ platform: input.platform, title: input.copy.title, desc: input.copy.description, tags: input.copy.tags.join(","), projectTitle: input.projectTitle || "" });
+    const params = new URLSearchParams({ platform: input.platform, title: input.copy.title, desc, ai, tags: input.copy.tags.join(","), projectTitle: input.projectTitle || "" });
     if (input.at) params.set("at", String(input.at));
     const upload = await fetch(`/local-publication/publish?${params.toString()}`, { method: "POST", headers: { "X-Canvas-Local": "1", "Content-Type": blob.type || "video/mp4" }, body: blob });
     const data = await upload.json() as { ok?: boolean; error?: string; hint?: string; logId?: string; expired?: boolean; kind?: string; attempts?: number; durationMs?: number; scheduled?: boolean; scheduledAt?: number };
