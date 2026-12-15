@@ -1073,7 +1073,7 @@ export function buildProductProductionParams(options: {
         matchBgm: true,
         voiceMode: "ai",
         voiceSpeed: tone === "kinetic" ? 1.15 : 1,
-        voiceAmbient: 0.25,
+        voiceAmbient: 0,
         narration,
         burnSubtitles: true,
         subtitleStyle,

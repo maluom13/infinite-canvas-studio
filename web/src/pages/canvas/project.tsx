@@ -507,7 +507,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoVoiceEngine, setAutoVoiceEngine] = useState<"auto" | "cosy" | "edge">("auto");
     const [autoVoiceId, setAutoVoiceId] = useState<string>("");
     const [autoVoiceSpeed, setAutoVoiceSpeed] = useState<number>(1);
-    const [autoVoiceAmbient, setAutoVoiceAmbient] = useState<number>(0.25);
+    const [autoVoiceAmbient, setAutoVoiceAmbient] = useState<number>(0);
     const [autoVoiceNodeId, setAutoVoiceNodeId] = useState<string>("");
     const [autoVoiceLocalFile, setAutoVoiceLocalFile] = useState<File | null>(null);
     const [autoRoleVoices, setAutoRoleVoices] = useState<Record<string, string>>({});
@@ -606,7 +606,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoVoiceId(tpl.voiceId || "");
         setAutoRoleVoices(tpl.roleVoices || {});
         setAutoVoiceSpeed(tpl.voiceSpeed || 1);
-        setAutoVoiceAmbient(typeof tpl.voiceAmbient === "number" ? tpl.voiceAmbient : 0.25);
+        setAutoVoiceAmbient(typeof tpl.voiceAmbient === "number" ? tpl.voiceAmbient : 0);
         setAutoSubtitleStyle(tpl.subtitleStyle || "outline");
         setAutoOutroFade(tpl.outroFade ?? true);
         setAutoLetterbox(Boolean(tpl.letterbox));
@@ -3057,7 +3057,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setAutoMatchBgm(true);
             setAutoVoiceMode("ai");
             setAutoVoiceSpeed(1);
-            setAutoVoiceAmbient(0.25);
+            setAutoVoiceAmbient(0);
             setAutoDraftNarration(buildFilmNarration(autoPremise, genre));
             setAutoBurnSubtitles(true);
             setAutoSubtitleStyle("outline");
@@ -3168,7 +3168,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     setAutoVoiceMode("ai");
                     setAutoRoleVoices({});
                     setAutoVoiceSpeed(parsed.voiceSpeed || 1);
-                    setAutoVoiceAmbient(0.25);
+                    setAutoVoiceAmbient(0);
                     if (parsed.narration) setAutoDraftNarration(parsed.narration);
                     setAutoBurnSubtitles(parsed.burnSubtitles !== false);
                     if (parsed.subtitleStyle) setAutoSubtitleStyle(parsed.subtitleStyle);
@@ -9646,8 +9646,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                             value={autoVoiceAmbient}
                                             onChange={setAutoVoiceAmbient}
                                             options={[
-                                                { value: 0.25, label: "保留 25% 环境声（推荐）" },
-                                                { value: 0, label: "完全静音原片" },
+                                                { value: 0, label: "完全静音原片（推荐）" },
+                                                { value: 0.25, label: "保留 25% 环境声" },
                                                 { value: 0.6, label: "保留 60% 原声" },
                                             ]}
                                         />
@@ -9763,8 +9763,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         value={autoVoiceAmbient}
                                         onChange={setAutoVoiceAmbient}
                                         options={[
-                                            { value: 0.25, label: "保留 25% 环境声（推荐）" },
-                                            { value: 0, label: "完全静音原片" },
+                                            { value: 0, label: "完全静音原片（推荐）" },
+                                            { value: 0.25, label: "保留 25% 环境声" },
                                             { value: 0.6, label: "保留 60% 原声" },
                                         ]}
                                     />

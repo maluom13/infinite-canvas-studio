@@ -385,7 +385,9 @@ export function stitchBridge(): Plugin {
                             const voiceFile = path.join(dir, `voice${path.extname(voiceTrack.filename) || ".mp3"}`);
                             await writeFile(voiceFile, voiceTrack.data);
                             const voiceVolume = Number.isFinite(Number(field("voiceVolume"))) && field("voiceVolume") !== "" ? Number(field("voiceVolume")) : 1;
-                            const voiceOriginalVolume = Number.isFinite(Number(field("voiceOriginalVolume"))) && field("voiceOriginalVolume") !== "" ? Number(field("voiceOriginalVolume")) : 0.25;
+                            // 没传原声音量时按「静音原片」处理：素材原片常自带人声/旁白，
+                            // 留着会跟本地配音叠在一起听不清（用户反馈过"声音重合"）。
+                            const voiceOriginalVolume = Number.isFinite(Number(field("voiceOriginalVolume"))) && field("voiceOriginalVolume") !== "" ? Number(field("voiceOriginalVolume")) : 0;
                             const delayMs = Math.round(introOffsetSec * 1000);
                             const delayFilter = delayMs > 0 ? `adelay=${delayMs}|${delayMs},` : "";
                             const filter = voiceOriginalVolume <= 0.001
