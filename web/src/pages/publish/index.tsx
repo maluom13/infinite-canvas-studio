@@ -69,6 +69,12 @@ export default function PublishPage() {
         void refreshHistory();
     }, [refreshAccounts, refreshHistory]);
 
+    const publishingNow = accounts.some(a=>a.state==="publishing");
+    useEffect(()=>{
+        if (!batchRunning && !publishingNow) return;
+        const timer = window.setInterval(()=>void refreshAccounts(),3000);
+        return ()=>window.clearInterval(timer);
+    },[batchRunning,publishingNow,refreshAccounts]);
     const login = async (platform: string) => {
         try {
             const response = await fetch(`/local-publication/accounts/${platform}/login`, { method: "POST", headers: { "X-Canvas-Local": "1" } });
@@ -237,7 +243,7 @@ export default function PublishPage() {
                             const expired = Boolean(account?.expired) || account?.state === "expired";
                             const active = selected.includes(platform.id);
                             const brand = publicationBrand[platform.id];
-                            const badge = expired ? "登录失效" : connected ? "已登录" : "未登录";
+                            const badge = account?.state==="publishing" ? "发布中" : expired ? "登录失效" : connected ? "已登录" : "未登录";
                             return (
                                 <div key={platform.id} className="relative overflow-hidden rounded-2xl border-2 p-4 transition" style={{ borderColor: expired ? "#dc2626" : active ? brand.color : "rgba(120,113,108,.24)", background: expired ? "rgba(220,38,38,.06)" : active ? brand.tint : "transparent" }}>
                                     <button type="button" onClick={() => toggle(platform.id)} aria-pressed={active} className="flex w-full items-start gap-3 text-left">
@@ -247,7 +253,7 @@ export default function PublishPage() {
                                                 <span className="text-lg font-semibold leading-snug">{platform.name}</span>
                                                 <span className="rounded-full px-1.5 py-0.5 text-[10px] font-medium" style={{ background: expired ? "rgba(220,38,38,.14)" : connected ? `${brand.color}22` : "rgba(120,113,108,.14)", color: expired ? "#dc2626" : connected ? brand.color : "rgb(120,113,108)" }}>{badge}</span>
                                             </span>
-                                            <span className="mt-1 block text-xs text-stone-500 dark:text-stone-400">{expired ? "登录已失效，点「重新扫码」恢复，否则发布会直接失败" : connected ? "可以直接发布，账号状态正常" : "扫码一次，之后无需重复登录"}</span>
+                                            <span className="mt-1 block text-xs text-stone-500 dark:text-stone-400">{account?.state==="publishing" ? account.message : expired ? "登录已失效，点「重新扫码」恢复，否则发布会直接失败" : connected ? "可以直接发布，账号状态正常" : "扫码一次，之后无需重复登录"}</span>
                                         </span>
                                         <span className="grid size-5 shrink-0 place-items-center rounded-full border-2" style={{ borderColor: active ? brand.color : "rgba(120,113,108,.45)", background: active ? brand.color : "transparent" }}>
                                             {active ? <Check className="size-3 text-white" strokeWidth={3} /> : null}

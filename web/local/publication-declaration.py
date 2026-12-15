@@ -1,6 +1,7 @@
 """Bind the per-work declaration to this single SAU process."""
 import sys
 from pathlib import Path
+from publication_progress import configure_upload, submit_channels_once
 
 
 def configure(platform, ai):
@@ -20,6 +21,9 @@ def configure(platform, ai):
         from sau_commands import tencent
 
         class DeclaredTencent(tencent.TencentVideo):
+            async def submit_publish(self, page):
+                await submit_channels_once(page)
+
             async def apply_original_statement(self, page):
                 if ai == "none":
                     return
@@ -30,12 +34,13 @@ def configure(platform, ai):
                     raise RuntimeError("AI 声明未能设置，停止发布") from exc
 
         tencent.TencentVideo = DeclaredTencent
-    else:
+    elif platform != "kuaishou":
         raise ValueError("不支持的声明平台")
 
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path.cwd()))
     import sau_cli
+    configure_upload(sys.argv[2])
     configure(sys.argv[2], sys.argv[1])
     raise SystemExit(sau_cli.main(sys.argv[2:]))

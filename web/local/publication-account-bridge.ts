@@ -17,8 +17,19 @@ const platforms = ["tencent", "kuaishou", "douyin"] as const;
 type Platform = (typeof platforms)[number];
 const account = "default";
 const MAX_VIDEO_BYTES = 300 * 1024 * 1024;
-/** 单次发布上限：真实发布通常 2-5 分钟，超过 8 分钟基本是卡住了。 */
-const PUBLISH_TIMEOUT = 8 * 60 * 1000;
+/** 单次发布上限：给大视频留出上传和平台处理时间。 */
+const PUBLISH_TIMEOUT = 20 * 60 * 1000;
+const progress = new Map<Platform, { start: number; stage: string }>();
+
+export function publicationStage(output: string) {
+    if (/视频发布成功|发表成功/.test(output)) return "平台已返回成功，正在保存结果";
+    if (/验证码|安全验证/.test(output)) return "平台要求验证，请检查创作者后台";
+    if (/已点击发表|冲刺发布视频|正在发布中/.test(output)) return "已进入发表环节，等待平台确认";
+    if (/视频已经传完|视频上传完毕|上传完成啦/.test(output)) return "上传完成，正在核对发布设置";
+    if (/检测到上传失败|马上重新上传/.test(output)) return "上传失败，正在重新上传";
+    if (/努力上传视频|正在上传视频|搬运视频|添加.*话题/.test(output)) return "正在上传视频，等待平台处理";
+    return "正在检查登录和视频文件";
+}
 /** 只有「快速失败」才值得自动重试，避免超时后再等一轮。 */
 const RETRY_WINDOW = 120 * 1000;
 /** 平台定时发布最早/最晚范围，超出范围直接拦下，省得跑到一半才报错。 */
@@ -93,6 +104,9 @@ async function writeStatus(platform: Platform, state: string, message: string) {
 
 /** 读取账号状态：登录失效优先于「有 Cookie」，否则用户永远看不到过期提示。 */
 async function readStatus(platform: Platform) {
+    const active = progress.get(platform);
+    if (active) return { platform, connected:true, publishingReady:false, expired:false, state:"publishing",
+        message: active.stage + " · 已用 " + Math.floor((Date.now()-active.start)/1000) + " 秒" };
     let login: { state?: string; message?: string } = {};
     try {
         login = JSON.parse(await readFile(statusFile(platform), "utf8")) as { state?: string; message?: string };
@@ -132,9 +146,9 @@ type Failure = { kind: "expired" | "timeout" | "transient" | "unknown"; hint: st
 /** 跑一次 sau 命令，收集输出；超时会杀掉进程。 */
 function runSau(args: string[], timeoutMs: number, ai: string) {
     return new Promise<{ code: number; output: string; timedOut: boolean }>((resolve) => {
-        const native = args[0] === "douyin" || args[0] === "tencent";
-        const exe = native ? path.join(root,"venv","Scripts","python.exe") : sauExe;
-        const command = native ? [projectPath("web","local","publication-declaration.py"), ai, ...args] : args;
+        const exe = path.join(root,"venv","Scripts","python.exe");
+        const command = ["-u", projectPath("web","local","publication-declaration.py"), ai, ...args];
+        const active = progress.get(args[0] as Platform);
         const child = spawn(exe, command, { cwd: sauRoot, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
         let output = "";
         let settled = false;
@@ -147,12 +161,18 @@ function runSau(args: string[], timeoutMs: number, ai: string) {
         };
         const timer = setTimeout(() => {
             timedOut = true;
-            output += "\n[执行超时，已终止]";
-            try { child.kill(); } catch { /* ignore */ }
-            finish(-1);
+            output += "\n[执行超时]";
+            if (process.platform === "win32" && child.pid) {
+                const stop = spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {windowsHide:true,stdio:"ignore"});
+                stop.once("error", () => child.kill());
+                stop.once("exit", code => { if (code && !settled) child.kill(); });
+            } else child.kill();
         }, timeoutMs);
         const decoder = new StringDecoder("utf8");
-        const collect = (chunk: Buffer) => { output = (output + decoder.write(chunk)).slice(-20000); };
+        const collect = (chunk: Buffer) => {
+            output = (output + decoder.write(chunk)).slice(-20000);
+            if (active) active.stage = publicationStage(output);
+        };
         child.stdout?.on("data", collect);
         child.stderr?.on("data", collect);
         child.once("error", (error) => { output += `\n${error.message}`; finish(-1); });
@@ -165,6 +185,12 @@ const expiredPatterns = [/cookie[^\n]{0,40}(missing|expired|invalid|失效|过�
 /** 把 SAU 的输出翻译成人能看懂的原因和处理建议。 */
 export function classifyFailure(code: number, output: string, timedOut: boolean): Failure {
     if (/AI 声明未能设置|自主声明.*设置失败/.test(output)) return {kind:"unknown", hint:"平台 AI 标注设置失败，请到创作者后台检查，勿重复提交。"};
+    if (/发表结果待核对|发表后 10s 页面未变化|已点击发表|未确认发表按钮|发布未在预期时间内完成|视频号页面提示/.test(output)) {
+        const detail = output.match(/(?:视频号页面提示|发表后出现|未确认发表按钮)[^\n]{1,110}/)?.[0];
+        return {kind:"timeout",hint:detail || "已进入发表环节，平台未明确确认。请先核对作品列表，避免重复投稿。"};
+    }
+    if (timedOut && /检测到上传失败|马上重新上传/.test(output)) return {kind:"timeout",hint:"平台报告视频上传失败。请检查网络和文件格式，核对作品列表后再试。"};
+    if ((timedOut || /上传完成超时/.test(output)) && publicationStage(output).startsWith("正在上传")) return {kind:"timeout",hint:"未收到上传完成信号，请检查网络和文件大小，并到创作者后台核对。"};
     if (timedOut) {
         return { kind: "timeout", hint: "发布超时，平台可能仍在处理。先到创作者后台确认是否已发出，避免重复发布。" };
     }
@@ -230,6 +256,8 @@ async function executePublish(input: PublishInput): Promise<PublishOutcome> {
     if (scheduleText) args.push("--schedule", scheduleText);
     const attempts: Attempt[] = [];
 
+    const active = progress.get(input.platform);
+    if (active) active.stage = "正在启动浏览器";
     const first = await runSau(args, PUBLISH_TIMEOUT, input.ai);
     attempts.push({ ...first, durationMs: Date.now() - startedAt });
     let failure: Failure | null = first.code === 0 ? null : classifyFailure(first.code, first.output, first.timedOut);
@@ -262,7 +290,7 @@ async function executePublish(input: PublishInput): Promise<PublishOutcome> {
     }
 
     if (failure.kind === "expired") await writeStatus(input.platform, "expired", `${platformNames[input.platform]}登录已失效，请重新扫码`);
-    else await writeStatus(input.platform, "failed", `${platformNames[input.platform]}上次发布失败，请重试`);
+    else await writeStatus(input.platform, "failed", failure.hint);
     await appendHistory({ id: input.id, platform: input.platform, title: input.title, status: "failed", message: failure.hint, hint: failure.hint, projectTitle: input.projectTitle, at: Date.now(), attempts: attempts.length, durationMs, logId: input.id, scheduledAt: input.schedule?.getTime() });
     return { ok: false, failure, attempts: attempts.length, durationMs, logId: input.id };
 }
@@ -304,6 +332,7 @@ export function publicationAccountBridge(): Plugin {
                     }
                     if (loginRoute && req.method === "POST") {
                         const platform = loginRoute[1] as Platform;
+                        if (publishing.has(platform)) return json(409,{error:"正在发布，暂时不能切换账号"});
                         if (running.has(platform)) return json(409, { error: "该平台登录窗口已打开，请先完成登录。" });
                         running.add(platform);
                         const previousMtime = await stat(cookieFile(platform)).then((info) => info.mtimeMs).catch(() => null);
@@ -347,6 +376,7 @@ export function publicationAccountBridge(): Plugin {
                         const jobDir = path.join(root, "jobs");
                         const file = path.join(jobDir, `${platform}-${Date.now()}.mp4`);
                         publishing.add(platform);
+                        progress.set(platform,{start:Date.now(),stage:"正在接收本机视频"});
                         try {
                             await mkdir(jobDir, { recursive: true });
                             let size: number;
@@ -372,7 +402,7 @@ export function publicationAccountBridge(): Plugin {
                             });
                         } finally {
                             try { await rm(file, { force: true }); }
-                            finally { publishing.delete(platform); }
+                            finally { progress.delete(platform); publishing.delete(platform); }
                         }
                     }
                     json(405, { error: "不支持此操作" });

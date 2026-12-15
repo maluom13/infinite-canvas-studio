@@ -23,13 +23,13 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     const [accounts, setAccounts] = useState<AccountState[]>([]);
     const [publishStates, setPublishStates] = useState<Record<string, PublishState>>({});
     const [publishResults, setPublishResults] = useState<Record<string, string>>({});
-    const refreshAccounts = async () => {
+    const refreshAccounts = async (silent = false) => {
         try {
             const response = await fetch("/local-publication/accounts");
             if (!response.ok) throw new Error();
             const data = await response.json() as { accounts: AccountState[] };
             setAccounts(data.accounts || []);
-        } catch { message.error("账号状态读取失败"); }
+        } catch { if (!silent) message.error("账号状态读取失败"); }
     };
     const login = async (platform: string) => {
         try {
@@ -49,6 +49,11 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     const [loaded, setLoaded] = useState(false);
     const [action, setAction] = useState<"copy" | "publish" | null>(null);
     const busy = action !== null;
+    useEffect(() => {
+        if (action !== "publish" && !accounts.some(a=>a.state==="publishing")) return;
+        const timer = window.setInterval(()=>void refreshAccounts(true),3000);
+        return ()=>window.clearInterval(timer);
+    },[action, accounts.some(a=>a.state==="publishing")]);
     /** 有值走平台原生定时，空则立即发布。 */
     const [scheduleAt, setScheduleAt] = useState<number | null>(null);
     useEffect(() => {
@@ -85,6 +90,7 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
         }
         const content = node.metadata?.content;
         if (!content) { message.error("这个节点没有可发布的视频文件"); return; }
+        if (targets.some(p=>publishStates[p]==="error") && !window.confirm("上次提交未确认成功。请先核对各平台的作品列表和审核中作品，确认没有重复后再继续。")) return;
         setAction("publish");
         const nextStates = { ...publishStates };
         const nextResults = { ...publishResults };
@@ -106,13 +112,14 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
             setPublishResults({ ...nextResults });
         }
         setAction(null);
+        void refreshAccounts(true);
         const failed = targets.filter((platform) => nextStates[platform] === "error");
         if (failed.length) message.warning(`有 ${failed.length} 个平台发布失败，请查看对应标签页`);
         else message.success("发布完成");
     };
     const pendingCopies = draft.copies.filter((copy) => supportsSubmission(copy.platform) && draft.selected.includes(copy.platform) && publishStates[copy.platform] !== "done");
     const tooLong = pendingCopies.some(copy=>description(copy).length>600);
-    const canPublish = !!info.ai && !tooLong && loaded && !busy && pendingCopies.length > 0 && pendingCopies.every((copy) => copy.title.trim());
+    const canPublish = !pendingCopies.some(c=>accounts.some(a=>a.platform===c.platform && a.state==="publishing")) && !!info.ai && !tooLong && loaded && !busy && pendingCopies.length > 0 && pendingCopies.every((copy) => copy.title.trim());
     return <Modal title="作品发布预览" open width="85vw" onCancel={onClose} footer={null}>
         <div className="grid gap-6 md:grid-cols-2">
             <div className="space-y-3"><video ref={videoRef} src={node.metadata?.content} controls preload="metadata" className="max-h-[60vh] w-full rounded-lg" /><p className="text-sm">{node.title}</p><div className="text-xs opacity-60">请完整预览成片。生成时将视频的 4 张抽帧与说明交给所选 Agent，消耗模型额度。可补充地名、产品名等画面无法确认的信息。</div><Input.TextArea aria-label="作品说明" rows={4} value={draft.context} disabled={!loaded || busy} placeholder="补充剧情、看点、作品类型，帮助生成准确的标题与标签" onChange={(event) => setDraft({ ...draft, context: event.target.value })} /><div className="flex flex-wrap items-center gap-2"><Select aria-label="文案引擎" value={engine} disabled={busy} onChange={setEngine} className="min-w-32" options={[{value:"codex",label:"Codex"},{value:"workbuddy",label:"WorkBuddy"}]}/><Button type="primary" loading={action === "copy"} disabled={!loaded || busy || !draft.selected.length} onClick={() => void generate()}>看视频生成标题、简介和标签</Button></div><div className="rounded-lg border px-3 py-2 text-xs leading-5 opacity-70" style={{ borderColor: "rgba(120,113,108,.25)" }}><div className="font-medium opacity-90">怎么写更容易有流量</div><ul className="mt-1 list-disc space-y-0.5 pl-4"><li>前 3 秒给冲突、悬念或结果，别做铺垫</li><li>标题给点击理由：人群/场景 + 收益、反差或数字</li><li>标签 1 个大类 + 2 个精准 + 1 个场景，别用「原片素材」这类泛词</li><li>简介结尾留一句提问或收藏引导，评论和收藏比点赞更值钱</li></ul></div></div>
@@ -138,6 +145,20 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
                 </section>
                 <Checkbox.Group value={draft.selected} disabled={!loaded || busy} options={copyPlatforms.map((platform) => ({ value: platform.id, label: platform.name }))} onChange={(selected) => setDraft({ ...draft, selected: selected as PublicationPlatform[] })} />
                 <div className="text-xs opacity-70">勾选要生成或导出的平台。小红书、哔哩哔哩需复制文案后在对应投稿页手动提交。</div>
+                <div className="space-y-1 rounded-xl border border-stone-500/25 p-3 text-xs">
+                    <strong>发布清单 · 按顺序逐个平台提交</strong>
+                    {draft.copies.filter(c=>draft.selected.includes(c.platform)).map(c=>{
+                        const account=accounts.find(a=>a.platform===c.platform);
+                        const state=publishStates[c.platform];
+                        const detail=!supportsSubmission(c.platform) ? "手动投稿" : state==="done" || state==="error" ? publishResults[c.platform] :
+                            account?.state==="publishing" ? account.message : state==="running" ? "正在准备文件" : action==="publish" ? "等待前一平台" : "待确认";
+                        return <div key={c.platform} className="flex flex-wrap items-center gap-2 py-1">
+                            <span className="w-14">{copyPlatforms.find(p=>p.id===c.platform)?.name}</span>
+                            <span className="min-w-32 flex-1 break-words">{c.title || "未填写标题"}</span>
+                            <span className={state==="error" ? "text-red-500" : state==="done" ? "text-green-600" : "opacity-75"}>{detail}</span>
+                        </div>;
+                    })}
+                </div>
                 <Tabs items={copyPlatforms.map((platform) => {
                     const copy = draft.copies.find((item) => item.platform === platform.id)!;
                     const account = accounts.find((item) => item.platform === platform.id);

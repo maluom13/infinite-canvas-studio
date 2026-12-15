@@ -31,3 +31,12 @@ test("未知失败把最后一行日志当原因", () => {
     expect(failure.kind).toBe("unknown");
     expect(failure.hint).toContain("文件损坏");
 });
+
+test("分辨平台上传、上传完成和发表待核对", async () => {
+    const {publicationStage} = await import("./publication-account-bridge");
+    expect(publicationStage("小人正在努力上传视频")).toContain("正在上传");
+    expect(publicationStage("视频已经传完啦")).toContain("上传完成");
+    expect(publicationStage("已点击发表，等待平台确认")).toContain("等待平台确认");
+    expect(classifyFailure(1,"发表后 10s 页面未变化",false).hint).toContain("作品列表");
+    expect(classifyFailure(-1,"检测到上传失败",true).hint).toContain("上传失败");
+});
