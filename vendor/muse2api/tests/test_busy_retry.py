@@ -78,7 +78,9 @@ with tempfile.TemporaryDirectory() as home:
             raise outage
         return {"filename": "ok.mp4", "size": 1, "kind": "video"}
 
-    calls, result = run(recover, account_id=first["id"])
+    calls, error = run(recover, account_id=first["id"])
+    assert error is outage and calls == ["one"]
+    calls, result = run(recover)
     assert isinstance(result, tuple) and result[0]["filename"] == "ok.mp4", result
     assert len(calls) == 2, calls
     print("PASS: a request succeeds when the outage clears on the retry")
@@ -86,7 +88,7 @@ with tempfile.TemporaryDirectory() as home:
     def always_busy(n):
         raise outage
 
-    calls, exc = run(always_busy, account_id=first["id"])
+    calls, exc = run(always_busy)
     assert isinstance(exc, app.MuseServiceBusyError), exc
     assert len(calls) == 2 + app.BUSY_RETRIES, calls
     print("PASS: a persistent outage stops after the bounded number of retries")
@@ -96,7 +98,7 @@ with tempfile.TemporaryDirectory() as home:
             raise outage
         raise app.MuseGenerationError("等待生成超时，未出现新的生成结果")
 
-    calls, exc = run(busy_then_timeout, account_id=first["id"])
+    calls, exc = run(busy_then_timeout)
     assert exc is outage, exc
     print("PASS: a retry that times out still reports the outage")
 

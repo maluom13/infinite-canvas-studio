@@ -26,7 +26,7 @@ class GenerationQueueTests(unittest.TestCase):
         app.store.accounts=[];app.store.tasks={}
         self.accounts=[app.store.add_account({"hatch_sess":n},n) for n in ["a","b","c"]]
         policy=QueuePolicy(str(Path(HOME.name)/"queue-test.json"));policy.save(QueueSettings())
-        self.patches=[patch.object(app,"QUEUE_POLICY",policy),patch.object(app,"GEN_LOCK",app.ConcurrencyLock(2)),
+        self.patches=[patch.object(app,"_last_overload",0.0),patch.object(app,"QUEUE_POLICY",policy),patch.object(app,"GEN_LOCK",app.ConcurrencyLock(2)),
           patch.object(app,"ACCOUNT_POOL",app.AccountPoolManager(app.store)),patch.object(app,"_renew_and_persist",return_value=None),
           patch.object(app,"_sync_cookies"),patch.object(app.engine,"start"),patch.object(app.engine,"close_current_page"),patch.object(app.engine,"reset_thread")]
         for p in self.patches:p.start()
@@ -76,12 +76,30 @@ class GenerationQueueTests(unittest.TestCase):
             with self.assertRaisesRegex(app.MuseGenerationError,'排队时限'):app._run_generation('x','video',1)
         generate.assert_not_called()
 
+    def test_long_clip_limits_outage_attempts(self):
+        with patch.object(app,"_overload_recent",return_value=True), patch.object(app,"VIDEO_HEDGE",True), \
+             patch.object(app,"BUSY_RETRY_DELAY",0), patch.object(app,"BUSY_RETRIES",4), \
+             patch.object(app.engine,"generate",side_effect=app.MuseServiceBusyError("503")) as generate:
+            with self.assertRaises(app.MuseServiceBusyError):
+                app._run_generation("时长严格为 15 秒","video",600)
+        self.assertEqual(generate.call_count,2)
+        self.assertEqual(len({c.kwargs["account_id"] for c in generate.call_args_list}),2)
+
+    def test_unassigned_workspace_never_sends_prompt(self):
+        with patch.object(app,"_renew_and_persist",side_effect=app.MuseSessionUnavailable("unavailable")) as renew, patch.object(app.engine,"generate") as generate:
+            with self.assertRaisesRegex(app.MuseGenerationError,"工作区"):
+                app._run_generation("时长严格为 15 秒","video",600,account_id=self.accounts[0]["id"])
+            self.assertTrue(renew.call_args.kwargs["require_workspace"])
+            generate.assert_not_called()
+
     def test_failed_job_keeps_account_and_durations(self):
         with patch.object(app.engine,'generate',side_effect=app.MuseModelRefusalError('只有文字，无媒体')):
-            result=asyncio.run(app.create_video(app.VideoRequest(prompt='x')))
+            async def body():return {"prompt":"x","seconds":"15"}
+            result=asyncio.run(app.create_video(SimpleNamespace(headers={},json=body)))
             until=time.monotonic()+2
             while app.store.get_task(result['id'])['status'] in ['queued','processing'] and time.monotonic()<until:time.sleep(.01)
         task=app.store.get_task(result['id'])
+        self.assertIn('时长严格为 15 秒',task['api_prompt'])
         self.assertEqual(task['status'],'failed');self.assertIn(task['account'],[a['id'] for a in self.accounts])
         self.assertIn('只有文字',task['last_error']);self.assertEqual(task['attempt'],1)
         self.assertGreaterEqual(task['total_elapsed'],task['elapsed']);self.assertIn('queue_elapsed',task)

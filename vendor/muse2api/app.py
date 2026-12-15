@@ -403,7 +403,7 @@ def _persist_session_cookies(acc_id: str, cookies: dict, cookies_exp: dict | Non
 engine.cookie_sink = _persist_session_cookies
 
 
-def _renew_and_persist(acc_id: str, wake_vm: bool = True, force: bool = False) -> dict | None:
+def _renew_and_persist(acc_id: str, wake_vm: bool = True, force: bool = False, require_workspace: bool = False) -> dict | None:
     """调用 /api/session 续签账号 cookie 并写回 store，返回最新账号 dict。
     近期（10分钟内）已续签且状态正常的账号直接复用，避免每次请求阻塞 2~3 秒 HTTP 往返。"""
     acc = store.get_account(acc_id)
@@ -415,6 +415,8 @@ def _renew_and_persist(acc_id: str, wake_vm: bool = True, force: bool = False) -
         int(acc.get("last_keepalive") or 0),
         int(engine._last_http_renew.get(acc_id, 0)),
     )
+    if require_workspace and "工作区" in (acc.get("note") or ""):
+        force = True
     if not force and acc.get("ok") is True and (now - last_sync) < 600:
         engine._last_http_renew[acc_id] = last_sync
         return acc
@@ -437,6 +439,9 @@ def _renew_and_persist(acc_id: str, wake_vm: bool = True, force: bool = False) -
         _persist_session_cookies(acc_id, exc.cookies, exc.cookies_exp)
         # The page load right after must not renew again with the pre-rotation cookie.
         engine._last_http_renew[acc_id] = now
+        if require_workspace:
+            store.touch_keepalive(acc_id, None, "工作区暂未分配，未提交生成，请稍后检查登录")
+            raise
         log.warning("HTTP 预续签账号 %s 未分配工作区%s: %s", acc_id,
                     "（已保存轮换后的 cookie）" if exc.rotated else "", exc)
     except Exception as exc:
@@ -1265,7 +1270,7 @@ def _run_generation(prompt: str, kind: str, timeout: int,
     _generation_callback(on_queue, queued)
     if not acquired:
         raise MuseGenerationError("排队时限已到，尚未开始生成；请稍后重试或调整独立排队时限")
-    if (kind == "video" and not account_id and VIDEO_HEDGE and _overload_recent()
+    if (kind == "video" and "时长严格为 15 秒" not in prompt and not account_id and VIDEO_HEDGE and _overload_recent()
             and _idle_account_count() >= 2 and GEN_LOCK.acquire(blocking=False)):
         # Both slots now belong to the two parallel attempts, which release them.
         return _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image,
@@ -1399,7 +1404,9 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
             busy = isinstance(last_exc, MuseServiceBusyError)
             if busy:
                 first_busy = first_busy or last_exc
-            if busy and busy_used < BUSY_RETRIES:
+            # A 15s request gets at most one alternate after a confirmed outage.
+            long_clip = kind == "video" and "时长严格为 15 秒" in prompt
+            if busy and not long_clip and busy_used < BUSY_RETRIES:
                 busy_used += 1
                 attempt_limit += 1
             if attempt >= attempt_limit:
@@ -1433,12 +1440,12 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     raise last_exc
                 cur_acc = alt
                 # An outage is not tied to the account, so the same one may retry it.
-                if not alt or (old_id and alt["id"] == old_id and not busy):
+                if not alt or (old_id and alt["id"] == old_id and (not busy or long_clip)):
                     break
             _generation_callback(on_account, cur_acc["id"], attempt + 1)
             try:
                 _bind_account_proxy(cur_acc)
-                refreshed = _renew_and_persist(cur_acc["id"], wake_vm=True, force=(attempt > 0))
+                refreshed = _renew_and_persist(cur_acc["id"], wake_vm=True, force=(attempt > 0), require_workspace=(kind == "video"))
                 if refreshed:
                     cur_acc = refreshed
                 engine.start()
@@ -1483,6 +1490,9 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
 
 def _record_generation_failure(cur_acc: dict, exc: Exception) -> Exception:
     """Book one failed attempt against its account and return the error to keep."""
+    if isinstance(exc, MuseSessionUnavailable):
+        engine.close_current_page()
+        return MuseGenerationError("Muse 尚未分配工作区，未提交本次视频。请稍后检查登录，无需删除账号。")
     if isinstance(exc, MuseAuthError):
         store.mark(cur_acc["id"], False, str(exc))
         engine.close_current_page()
@@ -1902,6 +1912,8 @@ async def _parse_video_request(request: Request) -> tuple[VideoRequest, str]:
         )
     else:
         body = await request.json()
+        if "seconds" in body and body.get("duration") is None:
+            body["duration"] = _int_value(body["seconds"])
         req = VideoRequest(**{key: value for key, value in body.items() if key in VideoRequest.model_fields})
     note = ""
     if req.first_frame and req.last_frame:

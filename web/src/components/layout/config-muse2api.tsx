@@ -787,7 +787,7 @@ export function ConfigMuse2api() {
                         <div key={account.id} className="space-y-2 rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
-                                {account.ready && weeklyExhausted ? (
+                                {account.enabled !== false && /工作区暂未分配|未返回 assigned/.test(account.note || "") ? <Tag color="warning">工作区未就绪</Tag> : account.ready && weeklyExhausted ? (
                                     hasMuseExtraQuota(account.quota) ? <Tag color="success">周额度已满 · 赠送额度可用</Tag> : <Tag color="warning">周额度已满 · 请核对赠送余额</Tag>
                                 ) : (
                                     <StatusTag status={account.status} />
@@ -850,7 +850,7 @@ export function ConfigMuse2api() {
 
                             {jobs.filter(j=>j.id===account.id).map(j=><div key={j.kind} className="text-xs break-words">
                                 {j.kind === "image" ? "图片" : "视频"}实测 · {j.status === "done" && j.filename
-                                    ? <a target="_blank" rel="noreferrer" className="underline" href={"/muse2api/v1/media/" + encodeURIComponent(j.filename)}>{j.kind==="video" ? "请求 "+(j.duration??5)+" 秒 · "+(j.actual_seconds ? "实际 "+Number(j.actual_seconds.toFixed(2))+" 秒" : "时长未知") : "成功"}，查看作品</a>
+                                    ? <a target="_blank" rel="noreferrer" className="underline" href={"/muse2api/v1/media/" + encodeURIComponent(j.filename)} style={j.kind==="video" && j.actual_seconds && j.actual_seconds+0.1 < (j.duration??5) ? {color:"#e79a27"} : undefined}>{j.kind==="video" ? "请求 "+(j.duration??5)+" 秒 · "+(j.actual_seconds ? "实际 "+Number(j.actual_seconds.toFixed(2))+" 秒" : "时长未知") : "成功"}，查看作品</a>
                                     : j.status === "failed" ? <span className="text-red-500">{j.error || "生成失败"}</span> : j.status === "running" ? (j.stage || "生成中…") : "排队中"}
                             </div>)}
                             {result && testingId !== account.id ? (
