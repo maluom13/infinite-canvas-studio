@@ -1,12 +1,12 @@
 import { CreatorAccounts } from "@/components/creator-accounts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { App, Button, Checkbox, DatePicker, Input, Modal, Select, Tabs } from "antd";
 import dayjs from "dayjs";
 import localforage from "localforage";
 import { saveAs } from "file-saver";
 import type { CanvasNodeData } from "@/types/canvas";
-import { useAgentStore } from "@/stores/use-agent-store";
-import { generatePublicationCopy, publicationPlatforms, publishVideoToPlatform, type PublicationCopy, type PublicationFailure, type PublicationPlatform } from "@/services/api/publication";
+import { copyPlatforms, limits, supportsSubmission, visualCopies, type CopyPlatform as PublicationPlatform, type PreviewCopy as PublicationCopy } from "@/services/api/visual-publication";
+import { publicationPlatforms, publishVideoToPlatform, type PublicationFailure } from "@/services/api/publication";
 
 type Draft = { context: string; selected: PublicationPlatform[]; copies: PublicationCopy[] };
 type AccountState = { platform: string; state?: string; message: string; connected?: boolean; expired?: boolean };
@@ -38,7 +38,9 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
         } catch (error) { message.error(error instanceof Error ? error.message : "登录失败"); }
     };
     const key = `publication-draft:${projectId}:${node.id}`;
-    const [draft, setDraft] = useState<Draft>({ context: node.metadata?.prompt || node.title || "", selected: initialSelected, copies: publicationPlatforms.map((platform) => emptyCopy(platform.id)) });
+    const videoRef = useRef<HTMLVideoElement>(null);
+    const [engine,setEngine] = useState<"codex"|"workbuddy">("codex");
+    const [draft, setDraft] = useState<Draft>({ context: node.metadata?.prompt || node.title || "", selected: initialSelected, copies: copyPlatforms.map((platform) => emptyCopy(platform.id)) });
     const [loaded, setLoaded] = useState(false);
     const [action, setAction] = useState<"copy" | "publish" | null>(null);
     const busy = action !== null;
@@ -49,7 +51,7 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
         void localforage.getItem<Draft>(key).then((saved) => {
             if (!active || !saved) return;
             // 合并旧草稿，缺的平台补空文案，避免历史草稿字段不全导致崩溃；目标平台以本次进入时为准
-            setDraft({ ...saved, selected: initialSelected, copies: publicationPlatforms.map((platform) => saved.copies?.find((copy) => copy.platform === platform.id) || emptyCopy(platform.id)) });
+            setDraft({ ...saved, selected: initialSelected, copies: copyPlatforms.map((platform) => saved.copies?.find((copy) => copy.platform === platform.id) || emptyCopy(platform.id)) });
         }).catch(() => message.warning("草稿读取失败")).finally(() => { if (active) setLoaded(true); });
         return () => { active = false; };
     }, [key, message]);
@@ -57,19 +59,21 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     const update = (platform: PublicationPlatform, patch: Partial<PublicationCopy>) => setDraft((current) => ({ ...current, copies: current.copies.map((copy) => copy.platform === platform ? { ...copy, ...patch } : copy) }));
     const save = async () => { await localforage.setItem(key, draft); message.success("发布草稿已保存在本机"); };
     const generate = async () => {
-        if (!draft.context.trim()) { message.warning("请先补充作品说明"); return; }
+        const targets = draft.selected.filter(p=>publishStates[p]!=="done");
+        if (!targets.length || !videoRef.current) { message.warning("请先选择要生成文案的平台"); return; }
         setAction("copy");
         try {
-            const copies = await generatePublicationCopy({ context: draft.context, model: useAgentStore.getState().model });
+            const generated = await visualCopies(engine,videoRef.current,draft.context,targets,draft.copies);
+            const copies = draft.copies.map(old=>generated.find(c=>c.platform===old.platform) || old);
             const next = { ...draft, copies };
             setDraft(next);
             await localforage.setItem(key, next);
-            message.success("三个平台的文案已生成，请预览并修改");
+            message.success("已生成 " + targets.length + " 份文案，请逐个平台预览");
         } catch (error) { message.error(error instanceof Error ? error.message : "文案生成失败"); }
         finally { setAction(null); }
     };
     const publish = async () => {
-        const targets = draft.selected.filter((platform) => publishStates[platform] !== "done");
+        const targets = draft.selected.filter(supportsSubmission).filter((platform) => publishStates[platform] !== "done");
         if (!targets.length) return;
         if (targets.some((platform) => !draft.copies.find((copy) => copy.platform === platform)?.title.trim())) {
             message.warning("请给每个待发布平台填写标题"); return;
@@ -84,7 +88,7 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
             nextStates[platform] = "running";
             setPublishStates({ ...nextStates });
             try {
-                await publishVideoToPlatform({ content, platform, copy: { ...copy, title: copy.title.trim(), description: copy.description.trim() }, at: scheduleAt || undefined });
+                await publishVideoToPlatform({ content, platform, copy: { ...copy, platform, title: copy.title.trim(), description: copy.description.trim() }, at: scheduleAt || undefined });
                 nextStates[platform] = "done";
                 nextResults[platform] = scheduleAt ? `${dayjs(scheduleAt).format("MM-DD HH:mm")} 已预约，到点由平台自动发布` : "发布成功";
             } catch (error) {
@@ -101,21 +105,22 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
         if (failed.length) message.warning(`有 ${failed.length} 个平台发布失败，请查看对应标签页`);
         else message.success("发布完成");
     };
-    const pendingCopies = draft.copies.filter((copy) => draft.selected.includes(copy.platform) && publishStates[copy.platform] !== "done");
+    const pendingCopies = draft.copies.filter((copy) => supportsSubmission(copy.platform) && draft.selected.includes(copy.platform) && publishStates[copy.platform] !== "done");
     const canPublish = loaded && !busy && pendingCopies.length > 0 && pendingCopies.every((copy) => copy.title.trim());
     return <Modal title="作品发布预览" open width="85vw" onCancel={onClose} footer={null}>
         <div className="grid gap-6 md:grid-cols-2">
-            <div className="space-y-3"><video src={node.metadata?.content} controls preload="metadata" className="max-h-[60vh] w-full rounded-lg" /><p className="text-sm">{node.title}</p><div className="text-xs opacity-60">请完整预览成片。文案只参考下面的作品说明生成，发布前请核对标题、简介和标签。</div><Input.TextArea aria-label="作品说明" rows={4} value={draft.context} disabled={!loaded || busy} placeholder="补充剧情、看点、作品类型，帮助生成准确的标题与标签" onChange={(event) => setDraft({ ...draft, context: event.target.value })} /><Button loading={action === "copy"} disabled={!loaded || busy} onClick={() => void generate()}>用 WorkBuddy 生成标题、简介和标签</Button><div className="rounded-lg border px-3 py-2 text-xs leading-5 opacity-70" style={{ borderColor: "rgba(120,113,108,.25)" }}><div className="font-medium opacity-90">怎么写更容易有流量</div><ul className="mt-1 list-disc space-y-0.5 pl-4"><li>前 3 秒给冲突、悬念或结果，别做铺垫</li><li>标题给点击理由：人群/场景 + 收益、反差或数字</li><li>标签 1 个大类 + 2 个精准 + 1 个场景，别用「原片素材」这类泛词</li><li>简介结尾留一句提问或收藏引导，评论和收藏比点赞更值钱</li></ul></div><CreatorAccounts /></div>
+            <div className="space-y-3"><video ref={videoRef} src={node.metadata?.content} controls preload="metadata" className="max-h-[60vh] w-full rounded-lg" /><p className="text-sm">{node.title}</p><div className="text-xs opacity-60">请完整预览成片。生成时将视频的 4 张抽帧与说明交给所选 Agent，消耗模型额度。可补充地名、产品名等画面无法确认的信息。</div><Input.TextArea aria-label="作品说明" rows={4} value={draft.context} disabled={!loaded || busy} placeholder="补充剧情、看点、作品类型，帮助生成准确的标题与标签" onChange={(event) => setDraft({ ...draft, context: event.target.value })} /><div className="flex flex-wrap items-center gap-2"><Select aria-label="文案引擎" value={engine} disabled={busy} onChange={setEngine} className="min-w-32" options={[{value:"codex",label:"Codex"},{value:"workbuddy",label:"WorkBuddy"}]}/><Button type="primary" loading={action === "copy"} disabled={!loaded || busy || !draft.selected.length} onClick={() => void generate()}>看视频生成标题、简介和标签</Button></div><div className="rounded-lg border px-3 py-2 text-xs leading-5 opacity-70" style={{ borderColor: "rgba(120,113,108,.25)" }}><div className="font-medium opacity-90">怎么写更容易有流量</div><ul className="mt-1 list-disc space-y-0.5 pl-4"><li>前 3 秒给冲突、悬念或结果，别做铺垫</li><li>标题给点击理由：人群/场景 + 收益、反差或数字</li><li>标签 1 个大类 + 2 个精准 + 1 个场景，别用「原片素材」这类泛词</li><li>简介结尾留一句提问或收藏引导，评论和收藏比点赞更值钱</li></ul></div></div>
             <div className="space-y-4">
-                <Checkbox.Group value={draft.selected} disabled={!loaded || busy} options={publicationPlatforms.map((platform) => ({ value: platform.id, label: platform.name }))} onChange={(selected) => setDraft({ ...draft, selected: selected as PublicationPlatform[] })} />
-                <Tabs items={publicationPlatforms.map((platform) => {
+                <Checkbox.Group value={draft.selected} disabled={!loaded || busy} options={copyPlatforms.map((platform) => ({ value: platform.id, label: platform.name }))} onChange={(selected) => setDraft({ ...draft, selected: selected as PublicationPlatform[] })} />
+                <div className="text-xs opacity-70">勾选要生成或导出的平台。小红书、哔哩哔哩需复制文案后在对应投稿页手动提交。</div>
+                <Tabs items={copyPlatforms.map((platform) => {
                     const copy = draft.copies.find((item) => item.platform === platform.id)!;
                     const account = accounts.find((item) => item.platform === platform.id);
                     const state = publishStates[platform.id] || "idle";
                     return { key: platform.id, label: platform.name, children: <div className="space-y-3">
-                        <div className={`text-xs ${account?.expired || account?.state === "expired" ? "text-red-500" : account?.connected ? "text-green-600" : "opacity-60"}`}>{account?.message || "账号尚未连接"}{account?.expired ? "，请重新扫码" : ""}</div>
-                        <div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={() => void login(platform.id)}>扫码登录</Button><Button disabled={busy} onClick={() => void refreshAccounts()}>刷新账号状态</Button><a className="self-center text-xs underline opacity-70" href={platform.url} target="_blank" rel="noreferrer">打开{platform.name}创作者后台</a></div>
-                        <label className="block space-y-1"><span>发布标题 <span className="text-xs opacity-60">必填</span></span><Input showCount placeholder="说清作品看点，让人一眼知道能看到什么" disabled={!loaded || busy} maxLength={platform.id === "tencent" ? 16 : platform.id === "kuaishou" ? 20 : 24} value={copy.title} onChange={(event) => update(platform.id, { title: event.target.value })} /></label>
+                        {!supportsSubmission(platform.id) ? <CreatorAccounts only={platform.id}/> : <><div className={`text-xs ${account?.expired || account?.state === "expired" ? "text-red-500" : account?.connected ? "text-green-600" : "opacity-60"}`}>{account?.message || "账号尚未连接"}{account?.expired ? "，请重新扫码" : ""}</div>
+                        <div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={() => void login(platform.id)}>扫码登录</Button><Button disabled={busy} onClick={() => void refreshAccounts()}>刷新账号状态</Button><a className="self-center text-xs underline opacity-70" href={platform.url} target="_blank" rel="noreferrer">打开{platform.name}创作者后台</a></div></>}
+                        <label className="block space-y-1"><span>发布标题 <span className="text-xs opacity-60">必填</span></span><Input showCount placeholder="说清作品看点，让人一眼知道能看到什么" disabled={!loaded || busy} maxLength={limits[platform.id]} value={copy.title} onChange={(event) => update(platform.id, { title: event.target.value })} /></label>
                         <label className="block space-y-1"><span>作品简介</span>
                             <Input.TextArea showCount autoSize={{minRows:3,maxRows:7}} disabled={!loaded || busy} maxLength={600} placeholder="补充视频里的细节、使用场景或创作过程" value={copy.description} onChange={event=>update(platform.id,{description:event.target.value})}/>
                         </label>
@@ -145,8 +150,8 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
                         {state !== "idle" ? <div className={`text-xs ${state === "error" ? "text-red-500" : state === "done" ? "text-green-600" : "opacity-70"}`}>{state === "running" ? `正在发布到${platform.name}，请勿关闭页面…` : publishResults[platform.id] || ""}</div> : null}
                     </div> };
                 })} />
-                <p className="text-xs opacity-60">{pendingCopies.length ? "确认后将提交至 " + pendingCopies.map(c=>publicationPlatforms.find(p=>p.id===c.platform)?.name).join("、") : "请选择待发布平台"}{pendingCopies.some(c=>!c.title.trim()) ? " · 请补齐各平台标题" : ""}</p>
-                <div className="flex flex-wrap items-center gap-2"><Button disabled={!loaded || busy} onClick={() => void save().catch(() => message.error("草稿保存失败"))}>保存草稿</Button><Button disabled={!loaded || !draft.selected.length} onClick={() => { const text = draft.copies.filter((copy) => draft.selected.includes(copy.platform)).map((copy) => `${publicationPlatforms.find((p) => p.id === copy.platform)!.name}\n${copy.title}\n${copy.description}\n${copy.tags.map((tag) => "#" + tag).join(" ")}`).join("\n\n"); saveAs(new Blob([text], { type: "text/plain;charset=utf-8" }), "作品发布文案.txt"); }}>导出文案</Button><DatePicker showTime={{ format: "HH:mm", minuteStep: 5 }} format="MM-DD HH:mm" placeholder="定时（可选）" value={scheduleAt ? dayjs(scheduleAt) : null} disabledDate={(current) => current.endOf("day").valueOf() < Date.now()} onChange={(value) => setScheduleAt(value ? value.valueOf() : null)} allowClear disabled={busy} className="!w-40" /><Button type="primary" loading={action === "publish"} disabled={!canPublish} onClick={() => void publish()}>{scheduleAt ? "确认预约" : "确认发布"}</Button></div>
+                <p className="text-xs opacity-60">{pendingCopies.length ? "确认后将提交至 " + pendingCopies.map(c=>publicationPlatforms.find(p=>p.id===c.platform)?.name).join("、") : draft.selected.some(id=>!supportsSubmission(id)) ? "浏览器投稿请复制文案后自行提交" : "请选择待发布平台"}{pendingCopies.some(c=>!c.title.trim()) ? " · 请补齐各平台标题" : ""}</p>
+                <div className="flex flex-wrap items-center gap-2"><Button disabled={!loaded || busy} onClick={() => void save().catch(() => message.error("草稿保存失败"))}>保存草稿</Button><Button disabled={!loaded || !draft.selected.length} onClick={() => { const text = draft.copies.filter((copy) => draft.selected.includes(copy.platform)).map((copy) => `${copyPlatforms.find((p) => p.id === copy.platform)!.name}\n${copy.title}\n${copy.description}\n${copy.tags.map((tag) => "#" + tag).join(" ")}`).join("\n\n"); saveAs(new Blob([text], { type: "text/plain;charset=utf-8" }), "作品发布文案.txt"); }}>导出文案</Button><DatePicker showTime={{ format: "HH:mm", minuteStep: 5 }} format="MM-DD HH:mm" placeholder="定时（可选）" value={scheduleAt ? dayjs(scheduleAt) : null} disabledDate={(current) => current.endOf("day").valueOf() < Date.now()} onChange={(value) => setScheduleAt(value ? value.valueOf() : null)} allowClear disabled={busy} className="!w-40" /><Button type="primary" loading={action === "publish"} disabled={!canPublish} onClick={() => void publish()}>{scheduleAt ? "确认预约" : "确认发布"}</Button></div>
             </div>
         </div>
     </Modal>;

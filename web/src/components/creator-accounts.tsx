@@ -9,7 +9,7 @@ const endpoint = "/local-publication/creator-accounts";
 type Entry = { platform: string; state: string };
 const labels: Record<string,string> = {waiting:"在 Edge 中按提示登录，可切换扫码方式", ready:"已检测到投稿入口", saved:"上次已登录，打开后复核", error:"打开失败，请检查 Edge 和发布环境", closed:"登录后在浏览器投稿"};
 
-export function CreatorAccounts() {
+export function CreatorAccounts({only}:{only?:string} = {}) {
     const {message} = App.useApp();
     const [entries,setEntries] = useState<Entry[]>([]);
     const [pending,setPending] = useState("");
@@ -39,7 +39,7 @@ export function CreatorAccounts() {
     }
     return <section className="mt-3 space-y-2">
         <div className="text-xs opacity-70">浏览器投稿 · 独立登录，不参与自动发布</div>
-        {creators.map(({id,name,color})=>{
+        {creators.filter(c=>!only || c.id===only).map(({id,name,color})=>{
             const state = entries.find(e=>e.platform===id)?.state || "closed";
             return <div key={id} className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-500/25 px-3 py-2">
                 <span className="size-2 rounded-full" style={{background:color}}/><strong className="text-sm">{name}</strong>
