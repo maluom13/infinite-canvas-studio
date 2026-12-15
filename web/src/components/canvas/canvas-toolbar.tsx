@@ -154,6 +154,9 @@ export function CanvasToolbar({
                 <Divider theme={theme} />
                 <button
                     type="button"
+                    className="ds-launch" onClick={()=>{setWorkflowMenu(null);setAppearanceOpen(false);setExtensionsOpen(false);onAutoShortFilm();}}
+                    title="智能成片 · 剧情、商品、音乐"><Clapperboard size={16}/>导演台</button>
+                <button type="button"
                     aria-label="配音与音乐"
                     title="配音与音乐：开口、配全本（多角色配音）、Flow Music"
                     onClick={(event) => {

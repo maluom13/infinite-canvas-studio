@@ -29,12 +29,12 @@ export function FilmSelectDialog({ open, segments, onClose, onStitch }: Props) {
     const [selectedBySegment, setSelectedBySegment] = useState<Record<number, string>>({});
     const [videoUrls, setVideoUrls] = useState<Record<string, string>>({});
 
-    // 打开弹窗时默认选中每段的第 1 条可用候选
+    // 已审片时只预选通过的候选，没有通过项则留给用户挑选
     useEffect(() => {
         if (!open) return;
         const init: Record<number, string> = {};
         for (const seg of segments) {
-            const best = seg.takes.find(n=>seg.reviews?.[n.id]?.status === "通过") || seg.takes[0];
+            const best = seg.takes.filter(n=>seg.reviews?.[n.id]?.status === "通过").sort((a,b)=>(seg.reviews?.[b.id]?.score ?? -1)-(seg.reviews?.[a.id]?.score ?? -1))[0] || (seg.reviews ? undefined : seg.takes[0]);
             if (best) init[seg.segmentIndex] = best.id;
         }
         setSelectedBySegment(init);
@@ -74,7 +74,7 @@ export function FilmSelectDialog({ open, segments, onClose, onStitch }: Props) {
     const pickedNodes = segments
         .map((seg) => {
             const pickedId = selectedBySegment[seg.segmentIndex];
-            return seg.takes.find((node) => node.id === pickedId) || seg.takes[0];
+            return seg.takes.find((node) => node.id === pickedId);
         })
         .filter((node): node is CanvasNodeData => Boolean(node));
 
@@ -104,7 +104,7 @@ export function FilmSelectDialog({ open, segments, onClose, onStitch }: Props) {
                         <Button onClick={onClose}>暂不合成，留在画布</Button>
                         <Button
                             type="primary"
-                            disabled={pickedNodes.length === 0}
+                            disabled={pickedNodes.length === 0 || pickedNodes.length !== segments.length}
                             onClick={() => onStitch(pickedNodes)}
                         >
                             合成所选 {pickedNodes.length} 段成片（含自动配乐）
@@ -115,7 +115,7 @@ export function FilmSelectDialog({ open, segments, onClose, onStitch }: Props) {
         >
             <div className="max-h-[65vh] space-y-4 overflow-y-auto pr-1">
                 {segments.map((seg) => {
-                    const selectedId = selectedBySegment[seg.segmentIndex] || seg.takes[0]?.id;
+                    const selectedId = selectedBySegment[seg.segmentIndex];
                     return (
                         <div
                             key={seg.segmentIndex}
@@ -125,7 +125,7 @@ export function FilmSelectDialog({ open, segments, onClose, onStitch }: Props) {
                                 <span className="text-stone-700 dark:text-stone-200">
                                     第 {seg.segmentIndex + 1} 段 · {seg.title}
                                 </span>
-                                <span className="text-stone-400">{seg.takes.length} 条候选</span>
+                                <span className="text-stone-400">{!selectedId && <b className="text-amber-500">请手动选择　</b>}{seg.takes.length} 条候选</span>
                             </div>
                             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-4">
                                 {seg.takes.map((node, takeIdx) => {
@@ -145,7 +145,7 @@ export function FilmSelectDialog({ open, segments, onClose, onStitch }: Props) {
                                                     : "border-stone-200 hover:border-stone-400 dark:border-white/15 dark:hover:border-white/35"
                                             }`}
                                         >
-                                            {review && <p className={"p-2 text-xs " + (review.status === "通过" ? "text-emerald-500" : "text-red-500")}>{review.status} · {review.note}</p>}
+                                            {review && <p className={"p-2 text-xs " + (review.status === "通过" ? "text-emerald-500" : "text-red-500")}>{review.status}{review.score!=null ? " · "+review.score+" 分" : ""} · {review.note}</p>}
                                             <div className="relative aspect-video w-full bg-black">
                                                 {src ? (
                                                     <video

@@ -1,3 +1,5 @@
+import { StudioRail, StartStudio, type Mode as StudioMode } from "./director-studio";
+import { inspectFrames } from "@/lib/canvas/frame-check";
 import { readAgentEngine, type AgentEngine } from "@/lib/agent/agent-engine";
 import { creatorBrief, creatorMemoryKey, reviewProductClip } from "@/lib/canvas/product-creator";
 import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistency";
@@ -429,6 +431,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [tvcImageNodeId, setTvcImageNodeId] = useState("");
     const [tvcPreviewUrl, setTvcPreviewUrl] = useState("");
     const [ugc, setUgc] = useState(false);
+    const [showStudio,setShowStudio]=useState(true);
+    const [inspectProduct,setInspectProduct]=useState(false);
     const [autoReview, setAutoReview] = useState(false);
     const [creatorMemory, setCreatorMemory] = useState(() => localStorage.getItem(creatorMemoryKey) || "");
     const [memoryDraft, setMemoryDraft] = useState(creatorMemory);
@@ -3898,6 +3902,38 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     throw new Error(`第 ${missing.join("、")} 镜首帧未就绪，已保留成功图片，未提交视频。请重试缺失首帧，再从对应配置生成视频。`);
                 }
             }
+            if (isProductRun && inspectProduct && !useMvKeyframes) throw Error("已开启首帧审图，请配置图片模型或提供分镜首帧。");
+            if (isProductRun && useMvKeyframes) {
+                jobsStore.updateJob(jobId,{detail:inspectProduct?"正在核对商品原图和首帧":"正在检查重复首帧",progress:29});
+                const snapshot=mvKeyframeNodes.map(k=>nodesRef.current.find(n=>n.id===k.id)?.metadata);
+                const frames=await Promise.all(snapshot.map(m=>readStoredBlob(m?.storageKey,m?.content)));
+                if(frames.some(f=>!f)) throw Error("无法读取首帧，未提交视频。");
+                let warnings:string[];
+                try {
+                    const source=inspectProduct ? effTvcFile || await readStoredBlob(productRefNode?.metadata?.storageKey, productRefNode?.metadata?.content) : null;
+                    if(inspectProduct && !source) throw Error("缺少商品原图");
+                    warnings=await inspectFrames(frames as Blob[],source||null,productEngine,shots.map(s=>s.prompt));
+                } catch {
+                    warnings=["检查未完成，请手动核对首帧，或检查 Agent 连接后重试。"];
+                }
+                if(warnings.length){
+                    jobsStore.updateJob(jobId,{detail:"首帧待确认，尚未生成视频",progress:29});
+                    const urls=(frames as Blob[]).map(f=>URL.createObjectURL(f));
+                    const proceed=await new Promise<boolean>(resolve=>{
+                        modal.confirm({title:"首帧待确认 · 尚未提交视频",width:780,centered:true,
+                            content:<div className="max-h-[56vh] overflow-auto">
+                                {warnings.map((w,i)=><p key={i}>{w}</p>)}
+                                <div className="mt-3 grid grid-cols-3 gap-2">{urls.map((url,i)=><figure key={url}><img className="h-36 w-full rounded-lg bg-black object-contain" src={url}/><figcaption>镜 {i+1}</figcaption></figure>)}</div>
+                            </div>,okText:"确认继续生成",cancelText:"停止并保留首帧",autoFocusButton:"cancel",
+                            onOk:()=>{resolve(true);},onCancel:()=>{resolve(false);},afterClose:()=>{urls.forEach(url=>URL.revokeObjectURL(url));resolve(false);}});
+                    });
+                    if(!proceed) { jobsStore.finishJob(jobId,"首帧和配置已保留，未提交视频。"); return; }
+                }
+                if(mvKeyframeNodes.some((k,i)=>{
+                    const m=nodesRef.current.find(n=>n.id===k.id)?.metadata;
+                    return !frameReady(k)||m?.storageKey!==snapshot[i]?.storageKey||m?.content!==snapshot[i]?.content;
+                })) throw Error("首帧已更改，请重新核对后生成。");
+            }
             const hide2 = message.loading(
                 `智能成片：正在${videoConcurrency > 1 ? ` ${videoConcurrency} 路并发` : "逐段"}生成 ${configs.length} 段（每段 ${autoShotSeconds}s${targetTakes > 1 ? ` × ${targetTakes} 条候选` : ""}）…`,
                 0,
@@ -4205,7 +4241,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 for (const seg of segmentTakes) {
                     seg.reviews = {};
                     for (const take of seg.takes) {
-                        jobsStore.updateJob(jobId, { detail: "Codex 抽帧审片 " + (++reviewed) + "/" + total, progress: 85 });
+                        jobsStore.updateJob(jobId, { detail: (productEngine==="codex"?"Codex":"WorkBuddy")+" 抽帧审片 " + (++reviewed) + "/" + total, progress: 85 });
                         try {
                             const clip = await readStoredBlob(take.metadata?.storageKey, take.metadata?.content);
                             if (!clip || !source) throw new Error("缺少素材");
@@ -4214,7 +4250,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             if (!still) throw new Error("缺少首帧");
                             const adjacent = segmentTakes.find(s => s.segmentIndex === (seg.segmentIndex === 0 ? 1 : seg.segmentIndex - 1))?.takes[0];
                             const other = adjacent ? await readStoredBlob(adjacent.metadata?.storageKey, adjacent.metadata?.content).catch(() => null) : null;
-                            seg.reviews[take.id] = await reviewProductClip(source, clip, still, other);
+                            seg.reviews[take.id] = await reviewProductClip(source, clip, still, other, productEngine);
                         } catch {
                             seg.reviews[take.id] = { status: "未完成", note: "无法读取素材或连接 Codex，请手动核对" };
                         }
@@ -4236,7 +4272,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.failJob(jobId, err);
             message.error(err);
         }
-    }, [creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [modal, inspectProduct, productEngine, creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const openDirectorBoard = useCallback(async (forceReplan = false) => {
@@ -7712,6 +7748,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
         })();
     };
 
+    const chooseStudio=(next:StudioMode)=>{
+        if(next!==autoFilmMode){
+            setAutoFilmMode(next);
+            setAutoDirectorPlan(null);
+            setBoardCards([]);
+            if(next==="product" && autoSegments>6) setAutoSegments(4);
+        }
+        setAutoFilmOpen(true);
+    };
     if (!projectLoaded) return <CanvasRefreshShell />;
 
     return (
@@ -8263,6 +8308,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     </div>
                 ) : null}
 
+                {!nodes.length && showStudio && !autoFilmOpen && <StartStudio choose={chooseStudio} close={()=>setShowStudio(false)}/>}
                 <CanvasToolbar
                     selectedCount={selectedNodeIds.size}
                     canvasTool={canvasTool}
@@ -8812,8 +8858,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 <CanvasJobCapsule onLocate={focusNode} />
             <Modal
                 open={autoFilmOpen}
-                title="智能成片"
-                width={autoFilmMode === "product" ? 880 : 660}
+                title={<div className="ds-title">灵境导演台 <small>DIRECTOR / STUDIO</small></div>}
+                width={1080}
+                centered
                 onCancel={() => setAutoFilmOpen(false)}
                 footer={
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -8887,45 +8934,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         event.target.value = "";
                     }}
                 />
-                <div className="max-h-[68vh] space-y-2.5 overflow-y-auto pr-1 text-sm">
-                    {/* 顶部创作模式切换：剧情成片 vs 听歌成片 (AI MV) vs 商品大片 (TVC) */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Segmented
-                            value={autoFilmMode}
-                            onChange={(val) => {
-                                const next = val as "story" | "music" | "product";
-                                setAutoFilmMode(next);
-                                setAutoDirectorPlan(null);
-                                setBoardCards([]);
-                                if (next === "product" && autoSegments > 6) setAutoSegments(4);
-                            }}
-                            options={[
-                                { label: "🎬 剧情成片", value: "story" },
-                                { label: "🎵 听歌成片 (AI MV)", value: "music" },
-                                { label: "🛍️ 商品大片 (TVC)", value: "product" },
-                            ]}
-                        />
-                        <div className="flex flex-wrap items-center gap-2">
-                            {museReadyCount >= 2 ? (
-                                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                                    ⚡ {museReadyCount} 个 Muse 账号并发加速（约 {museReadyCount}× 提速）
-                                </span>
-                            ) : museReadyCount === 1 ? (
-                                <span className="text-[11px] text-stone-400">当前 1 个 Muse 账号（多登录账号可自动并发提速）</span>
-                            ) : null}
-                            {autoFilmMode === "music" ? (
-                                <span className="text-[11px] text-blue-500">音乐母版直出 · 自动卡点切镜</span>
-                            ) : autoFilmMode === "product" ? (
-                                <span className="text-[11px] text-amber-500">商品广告 · 四幕分镜</span>
-                            ) : null}
-                        </div>
-                    </div>
-
+                <div className="ds-layout">
+                    <StudioRail mode={autoFilmMode} choose={chooseStudio} count={autoFilmMode==="music" && mvAnalysis ? mvAnalysis.segments.length : autoSegments}
+                        seconds={filmShotDuration(autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model, autoShotSeconds)}
+                        takes={autoTakes} ratio={autoRatio} ready={museReadyCount} preview={autoFilmMode==="product"?tvcPreviewUrl:undefined}/>
+                    <div key={autoFilmMode} className="ds-form space-y-2.5 text-sm">
                     {autoFilmMode === "product" ? (
                         <div className="space-y-3">
                             <div className="space-y-2 rounded-lg border border-stone-500/30 p-3">
                                 <div className="flex flex-wrap items-center gap-3">
-                                    <span>商品识别 Agent</span>
+                                    <span>识别与审片</span>
                                     <Segmented value={productEngine} options={[{label:"Codex",value:"codex"},{label:"WorkBuddy",value:"workbuddy"}]}
                                         onChange={v=>{ productRequest.current++; setTvcRecognizing(false); setProductEngine(v as AgentEngine); setTvcRecognizeNote("已切换引擎。上传图片自动填写，已有图片请点「AI 自动填写」。"); }} />
                                 </div>
@@ -8939,10 +8957,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                             setShowProductAudio(true);
                                         }
                                     }} />
-                                    <label className="flex items-center gap-2"><input type="checkbox" checked={autoReview} onChange={e=>setAutoReview(e.target.checked)} />Codex 自动审片</label>
+                                </div>
+                                <div className="ds-check">
+                                    <strong>镜头检查</strong>
+                                    <label><input type="checkbox" checked={inspectProduct} onChange={e=>setInspectProduct(e.target.checked)} /> AI 首帧审图</label>
+                                    <label><input type="checkbox" checked={autoReview} onChange={e=>setAutoReview(e.target.checked)} /> AI 成片评分</label>
+                                    <p className="w-full text-xs opacity-75">本机自动比对首帧，发现相似画面时暂停确认。勾选后将商品图和对应画面交给所选 Agent，消耗模型额度。</p>
                                 </div>
                                 {ugc && <p className="text-xs opacity-75">竖屏生活演示 · 第一人称旁白。已有台词会保留，可在配音区点击 AI 重写。</p>}
-                                {autoReview && <p className="text-xs opacity-75">将商品原图、分镜首帧、视频首中尾帧及可用的相邻镜头画面发给 Codex，检查商品变化和重复构图，消耗模型额度。审片后由你确认合成。</p>}
+                                {autoReview && <p className="text-xs opacity-75">按商品一致性、构图和画面完整度评分，优先选中通过审片且得分最高的候选。抽帧无法判断声音和连续运动，合成前请预览。</p>}
                                 <details>
                                     <summary className="cursor-pointer">商品创作偏好 · {creatorMemory ? "已记住" : "未设置"}</summary>
                                     <textarea className="my-2 w-full rounded border border-stone-500/40 bg-transparent p-2" maxLength={500} value={memoryDraft} onChange={e=>setMemoryDraft(e.target.value)} placeholder="例如：少用广告腔，先拍使用动作，再说卖点" />
@@ -9961,6 +9984,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             ))}
                         </div>
                     ) : null}
+                    </div>
                 </div>
             </Modal>
             <DirectorStoryboardBoard
