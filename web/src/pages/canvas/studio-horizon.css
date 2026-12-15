@@ -1,0 +1,48 @@
+.lj-launch{font-family:"Microsoft YaHei UI","PingFang SC",sans-serif}
+.lj-hero{overflow:hidden;isolation:isolate;position:relative;border-radius:22px;background:#101d2b;color:white;box-shadow:0 14px 38px #07142b16}
+.lj-landscape{position:absolute;inset:0;height:100%;width:100%;z-index:-1}
+.lj-lockup{padding:clamp(32px,4vw,54px) 5%}
+.lj-lockup>span{font:600 11px Consolas,monospace;letter-spacing:.25em;color:#94efdc}
+.lj-lockup>span:before{content:"";display:inline-block;width:24px;height:2px;background:currentColor;vertical-align:middle;margin-right:12px}
+.lj-lockup h1{font-size:clamp(32px,4vw,52px);font-weight:680;letter-spacing:.04em;line-height:1.22;margin:16px 0 12px}
+.lj-lockup p{color:#ced6df;font-size:14px;max-width:46%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.lj-lockup>div{display:flex;gap:12px;margin-top:30px}
+.lj-lockup button,.lj-launch nav button,.lj-pills button,.lj-reel-bar button{display:flex;align-items:center;gap:8px;cursor:pointer;transition:background .2s,transform .2s}
+.lj-lockup button{padding:11px 19px;border-radius:10px;font-size:14px;font-weight:600;background:#11182782;border:1px solid #ffffff50}
+.lj-lockup button:first-child{background:#96f4d8;color:#0a3029;border-color:transparent}
+.lj-lockup button:hover,.lj-launch nav button:hover{transform:translateY(-2px);filter:brightness(1.08)}
+.lj-launch nav{display:grid;grid-template-columns:repeat(3,1fr);gap:15px;margin-top:16px}
+.lj-launch nav button{background:#8397b00d;border:1px solid #8494ab35;border-radius:14px;padding:17px 20px;text-align:left;font-size:15px;font-weight:600;gap:14px}
+.lj-launch nav button:hover{background:#6fa7a41a;border-color:#60aa9d}
+.lj-launch nav button svg:first-child{width:42px;height:42px;padding:10px;background:#ffd8bc;color:#824217;border-radius:12px}
+.lj-launch nav button:nth-child(2) svg:first-child{background:#b9efdf;color:#126451}
+.lj-launch nav button:last-child svg:first-child{background:#ddd8ff;color:#533fa1}
+.lj-launch nav button svg:last-child{margin-left:auto;opacity:.55}
+.lj-launch small{display:block;font-weight:400;opacity:.64;font-size:12px;margin-top:3px}
+.lj-pills,.lj-reel-bar{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.lj-pills button,.lj-reel-bar button{border-radius:8px;background:#8998b314;padding:7px 11px;font-size:13px;gap:5px}
+.lj-pills button[aria-pressed=true],.lj-reel-bar button[aria-pressed=true]{background:#9cebd4;color:#123d34}
+.lj-pills button:hover,.lj-reel-bar button:hover{box-shadow:inset 0 0 0 1px #68b7a7}
+.lj-reel-bar{margin:0 11px 9px}
+.lj-reel-bar button{font-size:12px;padding:6px 8px}
+.lj-reel-bar button:first-child{flex:1;justify-content:center}
+.lj-reel-bar button:disabled{opacity:.45;cursor:default}
+.lj-reel{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:16px}
+.lj-reel video{width:100%;height:54vh;background:#07090e;border-radius:12px}
+.lj-reel aside{max-height:54vh;overflow:auto}
+.lj-reel aside button{display:flex;align-items:center;gap:9px;width:100%;text-align:left;padding:12px;border-bottom:1px solid #8882}
+.lj-reel aside button span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lj-reel aside button[aria-current=true]{background:#61b49f24;border-radius:9px;box-shadow:inset 3px 0 #58c4a8}
+.lj-reel aside button:hover{background:#8297ab22}
+@media(max-width:800px){
+.lj-landscape{width:145%;left:-33%}
+.lj-lockup{background:linear-gradient(90deg,#0b142beb,transparent)}
+.lj-lockup p{max-width:77%}
+.lj-launch nav{gap:6px}
+.lj-launch nav button{padding:12px 5px;flex-direction:column;gap:6px;font-size:13px}
+.lj-launch nav button svg:last-child,.lj-launch small{display:none}
+.lj-lockup button{padding:9px 11px}
+.lj-reel{grid-template-columns:1fr}
+.lj-reel video{height:36vh}
+.lj-reel aside{max-height:18vh}
+}

@@ -39,6 +39,7 @@ export default function AssetsPage() {
     const updateAsset = useAssetStore((state) => state.updateAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
     const [keyword, setKeyword] = useState("");
+    const [tag,setTag]=useState("");
     const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(10);
@@ -54,14 +55,22 @@ export default function AssetsPage() {
     const content = Form.useWatch("content", form) || "";
     const validAssets = useMemo(() => assets.filter((asset) => asset.kind === "text" || asset.kind === "image" || asset.kind === "video"), [assets]);
 
+    const tagsByCount=useMemo(()=>{
+        const counts=new Map<string,number>();
+        for(const asset of validAssets) for(const item of new Set(asset.tags||[])){
+            if(item.trim()) counts.set(item,(counts.get(item)||0)+1);
+        }
+        return [...counts].sort((a,b)=>b[1]-a[1]);
+    },[validAssets]);
     const filteredAssets = useMemo(() => {
         const query = keyword.trim().toLowerCase();
         return validAssets.filter((asset) => {
+            if(tag && !asset.tags?.includes(tag)) return false;
             if (kindFilter !== "all" && asset.kind !== kindFilter) return false;
             if (!query) return true;
             return assetSearchText(asset).includes(query);
         });
-    }, [validAssets, keyword, kindFilter]);
+    }, [validAssets, keyword, kindFilter, tag]);
 
     const visibleAssets = useMemo(() => {
         const start = (page - 1) * pageSize;
@@ -236,12 +245,16 @@ export default function AssetsPage() {
                                                 setKindFilter(option);
                                             }}
                                         >
-                                            {option === "all" ? t("common.all") : t(`assets.kinds.${option}`)}
+                                            {option === "all" ? t("common.all") : t(`assets.kinds.${option}`)} · {option==="all"?validAssets.length:validAssets.filter(a=>a.kind===option).length}
                                         </Tag.CheckableTag>
                                     ))}
                                 </div>
                             </div>
-                            <div className="flex flex-wrap gap-4">
+                            <div className="flex flex-wrap items-center gap-3">
+                                <Select allowClear showSearch aria-label="按资产标签筛选" className="min-w-40" placeholder="所有标签" optionFilterProp="label"
+                                    value={tag||undefined} onChange={v=>{setTag(v||"");setPage(1);}}
+                                    options={tagsByCount.map(([value,count])=>({value,label:value+" · "+count}))}/>
+                                <span className="text-xs opacity-60">{filteredAssets.length} / {validAssets.length} 项</span>
                                 <button
                                     type="button"
                                     className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"

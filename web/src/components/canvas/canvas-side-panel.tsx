@@ -1,3 +1,4 @@
+import { ScreeningRoom } from "./screening-room";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { App, Empty, Input, Popconfirm, Select, Spin, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -35,6 +36,7 @@ type Props = {
     onPreviewNode: (nodeId: string) => void;
     onHoverNode: (nodeId: string | null) => void;
     onInsertAsset: (payload: InsertAssetPayload) => void;
+    onTimeline: (nodes:CanvasNodeData[])=>void;
     onPublishVideo: (node: CanvasNodeData, platforms: PublicationPlatform[]) => void;
 };
 
@@ -54,7 +56,7 @@ const STATUS_COLOR: Record<string, string> = {
     idle: "transparent",
 };
 
-export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onPublishVideo }: Props) {
+export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onPublishVideo, onTimeline }: Props) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const tab = useCanvasSidePanelStore((state) => state.tab);
@@ -112,7 +114,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                 </div>
                 <div className="mt-2 min-h-0 flex-1 overflow-hidden">
                     {tab === "canvas" ? (
-                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} theme={theme} />
+                        <CanvasNodesTab onTimeline={onTimeline} onPublishVideo={onPublishVideo} nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} theme={theme} />
                     ) : tab === "assets" ? (
                         <CanvasAssetsTab onInsert={onInsertAsset} theme={theme} />
                     ) : tab === "prompts" ? (
@@ -147,11 +149,13 @@ function nodePreviewText(node: CanvasNodeData) {
     return getNodeDefinition(node.type)?.title || node.type;
 }
 
-function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; theme: CanvasTheme }) {
+function CanvasNodesTab({ onTimeline,onPublishVideo, nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, theme }: { onTimeline:Props["onTimeline"]; onPublishVideo:Props["onPublishVideo"]; nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const [keyword, setKeyword] = useState("");
+    const [status,setStatus]=useState("");
+    const videos=useMemo(()=>nodes.filter(n=>n.type===CanvasNodeType.Video && (n.metadata?.storageKey||n.metadata?.content)).sort((a,b)=>a.position.x-b.position.x||a.position.y-b.position.y),[nodes]);
     const [typeFilter, setTypeFilter] = useState<string>("all");
     const [selectMode, setSelectMode] = useState(false);
     const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -162,8 +166,8 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
 
     const filtered = useMemo(() => {
         const query = keyword.trim().toLowerCase();
-        return nodes.filter((node) => (typeFilter === "all" || node.type === typeFilter) && (!query || [node.title, node.metadata?.content, node.metadata?.prompt].filter(Boolean).join(" ").toLowerCase().includes(query)));
-    }, [nodes, keyword, typeFilter]);
+        return nodes.filter((node) => (!status || node.metadata?.status===status) && (typeFilter === "all" || node.type === typeFilter) && (!query || [node.title, node.type===CanvasNodeType.Text?node.metadata?.content:"", node.metadata?.prompt].filter(Boolean).join(" ").toLowerCase().includes(query)));
+    }, [nodes, keyword, typeFilter,status]);
     const treeRows = useMemo(() => {
         const filteredIds = new Set(filtered.map((node) => node.id));
         const groups = new Set(nodes.filter((node) => node.type === CanvasNodeType.Group).map((node) => node.id));
@@ -259,6 +263,13 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
             <div className="px-3 pb-2.5">
                 <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder={t("canvas.sidePanel.searchNodes")} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
             </div>
+            {nodes.length>0 && <div className="lj-reel-bar">
+                <ScreeningRoom timeline={onTimeline} videos={videos} locate={onFocusNode} preview={node=>onPublishVideo(node,[])}/>
+                {[["loading","生成中"],["error","失败"]].map(([code,label])=>{
+                    const count=nodes.filter(n=>n.metadata?.status===code).length;
+                    return count||status===code?<button key={code} aria-pressed={status===code} onClick={()=>{setStatus(status===code?"":code);setTypeFilter("all");setKeyword("");}}>{label} {count}</button>:null;
+                })}
+            </div>}
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
                 {nodeViewMode === "grid" ? (
                     filtered.length ? (

@@ -24,7 +24,7 @@ import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audi
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig, modelCapabilityOf } from "@/stores/use-config-store";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { getMediaBlob, setMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { resolveMediaUrl, getMediaBlob, setMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
@@ -1912,8 +1912,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     }, [message, selectedNodeIds, setNodes]);
 
     /** 打开时间线：把选中的视频按从左到右铺成片段，带上封面与时长 */
-    const openTimeline = useCallback(async () => {
-        const videos = nodesRef.current
+    const openTimeline = useCallback(async (playlist?:CanvasNodeData[]) => {
+        const videos = playlist ?? nodesRef.current
             .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content)
             .sort((a, b) => a.position.x - b.position.x);
         if (videos.length < 2) {
@@ -1925,9 +1925,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
                 const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : 10;
                 const thumb = node.metadata?.posterKey ? await resolveImageUrl(node.metadata.posterKey, "").catch(() => "") : "";
-                return { id: node.id, title: node.title || `片段 ${index + 1}`, url: node.metadata?.content || "", storageKey: node.metadata?.storageKey, thumb, duration, start: 0, end: duration, keepFull: !hasDuration };
+                const url = await resolveMediaUrl(node.metadata?.storageKey,node.metadata?.content).catch(()=>node.metadata?.content||"");
+                return { id: node.id, title: node.title || `片段 ${index + 1}`, url, storageKey: node.metadata?.storageKey, thumb, duration, start: 0, end: duration, keepFull: !hasDuration };
             }),
         );
+        if (clips.some(c=>!c.url)) {message.warning("有视频无法读取，请检查原节点");return;}
         const musicOptions = nodesRef.current
             .filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.content)
             .slice(0, 20)
@@ -7757,11 +7759,24 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
         setAutoFilmOpen(true);
     };
+    const studioOpened = useRef("");
+    useEffect(()=>{
+        if (!projectLoaded || studioOpened.current===projectId) return;
+        const mode=searchParams.get("studio");
+        if(mode==="story"||mode==="product"||mode==="music"){
+            studioOpened.current=projectId;
+            chooseStudio(mode);
+            const url=new URL(window.location.href);
+            url.searchParams.delete("studio");
+            window.history.replaceState(window.history.state,"",url.href);
+        }
+    },[projectLoaded,projectId,searchParams]);
+
     if (!projectLoaded) return <CanvasRefreshShell />;
 
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
-            <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onPublishVideo={(node, platforms) => { setPublishPlatforms(platforms); setPublishVideoNode(node); }} />
+            <CanvasSidePanel key={projectId} onTimeline={items=>void openTimeline(items)} nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onPublishVideo={(node, platforms) => { setPublishPlatforms(platforms); setPublishVideoNode(node); }} />
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
                     title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
@@ -8060,7 +8075,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         onBeatSync={beatSyncedFilm}
                         canBatchFilm={selectedNodes.filter((node) => node.type === CanvasNodeType.Config && (node.metadata?.generationMode || "video") === "video").length >= 1}
                         onBatchFilm={batchFilm}
-                        onTimeline={openTimeline}
+                        onTimeline={()=>void openTimeline()}
                         canPromoFilm={studioReady}
                         onVoiceScript={runVoiceScript}
                         onCaption={runCaption}

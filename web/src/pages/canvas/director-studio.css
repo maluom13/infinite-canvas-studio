@@ -51,11 +51,13 @@
 [data-canvas-bottom-toolbar]{left:8px!important;right:8px!important;bottom:80px!important}
 }
 [data-canvas-bottom-toolbar]{container-type:inline-size}
+[data-canvas-bottom-toolbar] button.lj-dock-icon{min-width:32px!important;width:32px!important}
 @container (max-width:940px){
 [data-canvas-bottom-toolbar]>div.thin-scrollbar:not(.absolute){column-gap:1px}
-[data-canvas-bottom-toolbar] .thin-scrollbar>button.ant-btn{min-width:28px!important;width:28px!important}
+[data-canvas-bottom-toolbar] .thin-scrollbar>button.lj-dock-icon{min-width:28px!important;width:28px!important}
+[data-canvas-bottom-toolbar] .thin-scrollbar>button[aria-label="配音与音乐"],[data-canvas-bottom-toolbar] .thin-scrollbar>button[aria-label="画布任务"],[data-canvas-bottom-toolbar] .thin-scrollbar>button[aria-label="创作与出片"]{padding-inline:5px}
 [data-canvas-bottom-toolbar] .thin-scrollbar>button:not(.ant-btn){padding-inline:7px}
 }
-@container (max-width:780px){
+@container (max-width:812px){
 [data-canvas-bottom-toolbar]>div.thin-scrollbar:not(.absolute){max-width:520px;gap:4px}
 }
