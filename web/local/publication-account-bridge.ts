@@ -217,16 +217,31 @@ export function classifyFailure(code: number, output: string, timedOut: boolean)
 }
 
 /** 视频流写入临时文件；中途失败要顺手清理，避免残留大文件。 */
-async function saveUpload(req: IncomingMessage, file: string) {
+export async function saveUpload(req: IncomingMessage, file: string) {
+    const length = Number(req.headers["x-cover-bytes"] ?? 0);
+    if (!Number.isSafeInteger(length) || length < 0 || length > 3*1024*1024) throw new Error("封面大小无效");
+    const cover = Buffer.alloc(length);
+    let offset = 0;
     let size = 0;
     async function* chunks() {
-        for await (const chunk of req) {
+        for await (let chunk of req) {
+            if (offset < length) {
+                const n = Math.min(length-offset, chunk.length);
+                chunk.copy(cover,offset,0,n);
+                offset += n;
+                chunk = chunk.subarray(n);
+                if (!chunk.length) continue;
+            }
             size += chunk.length;
             if (size > MAX_VIDEO_BYTES) throw new RangeError("视频超过 300MB，暂不支持发布");
             yield chunk;
         }
     }
     await pipeline(chunks(), createWriteStream(file));
+    if (length) {
+        if (offset !== length || cover.readUInt16BE(0)!==0xffd8 || cover.readUInt16BE(length-2)!==0xffd9) throw new Error("封面 JPEG 不完整");
+        await writeFile(file+".jpg",cover);
+    }
     return size;
 }
 
@@ -253,7 +268,7 @@ function formatSchedule(date: Date) {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-type PublishInput = { ai: string; id: string; platform: Platform; title: string; desc: string; tags: string[]; projectTitle?: string; file: string; schedule?: Date };
+type PublishInput = { cover?: string; ai: string; id: string; platform: Platform; title: string; desc: string; tags: string[]; projectTitle?: string; file: string; schedule?: Date };
 
 type PublishOutcome =
     | { ok: true; attempts: number; durationMs: number; logId: string; scheduled: boolean }
@@ -265,6 +280,7 @@ async function executePublish(input: PublishInput): Promise<PublishOutcome> {
     const scheduleText = input.schedule ? formatSchedule(input.schedule) : "";
     await writeStatus(input.platform, "publishing", scheduleText ? `正在预约${scheduleText}发布…` : `正在发布到${platformNames[input.platform]}…`);
     const args = [input.platform, "upload-video", "--account", account, "--file", input.file, "--title", input.title, "--desc", input.desc, "--tags", input.tags.join(",")];
+    if (input.cover) args.push(input.platform==="kuaishou" ? "--thumbnail" : input.cover==="wide" ? "--thumbnail-landscape" : "--thumbnail-portrait", input.file+".jpg");
     if (scheduleText) args.push("--schedule", scheduleText);
     const attempts: Attempt[] = [];
 
@@ -400,7 +416,7 @@ export function publicationAccountBridge(): Plugin {
                             const tags = String(url.searchParams.get("tags") || "").split(",").map((tag) => tag.replace(/^#+/, "").trim()).filter(Boolean).slice(0, 8);
                             const projectTitle = String(url.searchParams.get("projectTitle") || "").slice(0, 60);
                             const id = `${Date.now()}-${platform}`;
-                            const outcome = await executePublish({ ai, id, platform, title, desc, tags, projectTitle, file, schedule });
+                            const outcome = await executePublish({ cover: Number(req.headers["x-cover-bytes"]) ? String(req.headers["x-cover-shape"]) : undefined, ai, id, platform, title, desc, tags, projectTitle, file, schedule });
                             if (outcome.ok) return json(200, { ok: true, platform, attempts: outcome.attempts, durationMs: outcome.durationMs, logId: outcome.logId, scheduled: outcome.scheduled, scheduledAt: schedule?.getTime() });
                             return json(502, {
                                 ok: false,
@@ -413,7 +429,7 @@ export function publicationAccountBridge(): Plugin {
                                 logId: outcome.logId,
                             });
                         } finally {
-                            try { await rm(file, { force: true }); }
+                            try { await Promise.all([file,file+".jpg"].map(name=>rm(name,{force:true}))); }
                             finally { progress.delete(platform); publishing.delete(platform); }
                         }
                     }

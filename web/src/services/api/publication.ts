@@ -26,7 +26,7 @@ export type PublicationFailure = Error & { hint?: string; logId?: string; expire
 export type PublishResult = { attempts: number; durationMs?: number; logId?: string; scheduled?: boolean; scheduledAt?: number };
 
 /** 把视频 blob 传给本地发布服务；单平台一次请求。传 at 时走平台原生定时发布。 */
-export async function publishVideoToPlatform(input: { content: string; platform: PublicationPlatform; copy: PublicationCopy; disclosure: Disclosure; projectTitle?: string; at?: number }): Promise<PublishResult> {
+export async function publishVideoToPlatform(input: { cover?: {url:string;wide:boolean}; content: string; platform: PublicationPlatform; copy: PublicationCopy; disclosure: Disclosure; projectTitle?: string; at?: number }): Promise<PublishResult> {
     const ai = input.disclosure.ai;
     if (!ai) throw new Error("请确认作品是否含 AI 生成内容");
     const desc = declaredDescription(input.copy.description, input.disclosure);
@@ -37,7 +37,16 @@ export async function publishVideoToPlatform(input: { content: string; platform:
     if (!blob.size) throw new Error("视频内容为空");
     const params = new URLSearchParams({ platform: input.platform, title: input.copy.title, desc, ai, tags: input.copy.tags.join(","), projectTitle: input.projectTitle || "" });
     if (input.at) params.set("at", String(input.at));
-    const upload = await fetch(`/local-publication/publish?${params.toString()}`, { method: "POST", headers: { "X-Canvas-Local": "1", "Content-Type": blob.type || "video/mp4" }, body: blob });
+    const headers:Record<string,string>={"X-Canvas-Local":"1","Content-Type":blob.type || "video/mp4"};
+    let body=blob;
+    if(input.cover) {
+        if(!input.cover.url.startsWith("data:image/jpeg;base64,")) throw new Error("请重新选择封面");
+        const jpg=await (await fetch(input.cover.url)).blob();
+        headers["X-Cover-Bytes"]=String(jpg.size);
+        headers["X-Cover-Shape"]=input.cover.wide?"wide":"portrait";
+        body=new Blob([jpg,blob]);
+    }
+    const upload = await fetch(`/local-publication/publish?${params.toString()}`, { method: "POST", headers, body });
     const data = await upload.json() as { ok?: boolean; error?: string; hint?: string; logId?: string; expired?: boolean; kind?: string; attempts?: number; durationMs?: number; scheduled?: boolean; scheduledAt?: number };
     if (!upload.ok || !data.ok) {
         const error = new Error(data.error || data.hint || "发布失败") as PublicationFailure;

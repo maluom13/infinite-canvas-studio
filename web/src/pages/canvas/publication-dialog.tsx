@@ -10,7 +10,7 @@ import { publicationPlatforms, publishVideoToPlatform, type PublicationFailure }
 
 import { aiChoices, declaredDescription, type Disclosure } from "@/services/api/publication-disclosure";
 
-type Draft = { disclosure?: Disclosure; context: string; selected: PublicationPlatform[]; copies: PublicationCopy[] };
+type Draft = { cover?: {url:string;wide:boolean}; disclosure?: Disclosure; context: string; selected: PublicationPlatform[]; copies: PublicationCopy[] };
 type AccountState = { platform: string; state?: string; message: string; connected?: boolean; expired?: boolean };
 type PublishState = "idle" | "running" | "done" | "error";
 
@@ -48,7 +48,8 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     const description = (copy:PublicationCopy) => declaredDescription(copy.description,info);
     const [loaded, setLoaded] = useState(false);
     const [action, setAction] = useState<"copy" | "publish" | null>(null);
-    const busy = action !== null;
+    const [pickingCover,setPicking]=useState(false);
+    const busy = action !== null || pickingCover;
     useEffect(() => {
         if (action !== "publish" && !accounts.some(a=>a.state==="publishing")) return;
         const timer = window.setInterval(()=>void refreshAccounts(true),3000);
@@ -68,13 +69,57 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     useEffect(() => { void refreshAccounts(); }, []);
     const update = (platform: PublicationPlatform, patch: Partial<PublicationCopy>) => setDraft((current) => ({ ...current, copies: current.copies.map((copy) => copy.platform === platform ? { ...copy, ...patch } : copy) }));
     const save = async () => { await localforage.setItem(key, draft); message.success("发布草稿已保存在本机"); };
+    const [rewrite,setRewrite]=useState(false);
+    const chooseCover=async (source:"first"|"current"|File)=>{
+        setPicking(true);
+        try {
+            const video=videoRef.current!;
+            let image:HTMLImageElement|HTMLVideoElement=video;
+            if(typeof source!=="string"){
+                const img=new Image();
+                img.src=URL.createObjectURL(source);
+                try { await img.decode(); } finally { URL.revokeObjectURL(img.src); }
+                image=img;
+            } else {
+                video.pause();
+                if(source==="first") video.currentTime=0;
+                if(video.seeking || video.readyState<2) await new Promise<void>((resolve,reject)=>{
+                    const timer=window.setInterval(()=>{
+                        if(!video.seeking && video.readyState>=2){clearInterval(timer);clearTimeout(limit);resolve();}
+                    },80);
+                    const limit=window.setTimeout(()=>{clearInterval(timer);reject();},10000);
+                });
+            }
+            const w=image instanceof HTMLVideoElement?image.videoWidth:image.naturalWidth;
+            const h=image instanceof HTMLVideoElement?image.videoHeight:image.naturalHeight;
+            if(!w||!h) throw Error();
+            const wide=w>h;
+            const frame=document.createElement("canvas");
+            frame.width=wide?1200:900;
+            frame.height=wide?900:1200;
+            const scale=Math.max(frame.width/w,frame.height/h);
+            frame.getContext("2d")!.drawImage(image,(frame.width-w*scale)/2,(frame.height-h*scale)/2,w*scale,h*scale);
+            const url=frame.toDataURL("image/jpeg",0.91);
+            setDraft(prev=>({...prev,cover:{url,wide}}));
+        } catch { message.error("读取封面失败，请等视频加载后重试，或上传图片"); }
+        finally { setPicking(false); }
+    };
     const generate = async () => {
-        const targets = draft.selected.filter(p=>publishStates[p]!=="done");
+        const targets = draft.selected.filter(p=>publishStates[p]!=="done" && (rewrite || draft.copies.some(c=>c.platform===p && (!c.title.trim() || !c.description.trim() || !c.tags.length))));
+        if(!targets.length && draft.selected.length){message.info("文案已填好，可直接编辑或勾选重新生成");return;}
+        if(rewrite && !window.confirm("将替换所选未发布平台的标题、简介和标签，继续吗？")) return;
         if (!targets.length || !videoRef.current) { message.warning("请先选择要生成文案的平台"); return; }
         setAction("copy");
         try {
             const generated = await visualCopies(engine,videoRef.current,draft.context,targets,draft.copies);
-            const copies = draft.copies.map(old=>generated.find(c=>c.platform===old.platform) || old);
+            const copies = draft.copies.map(old=>{
+                const fresh=generated.find(c=>c.platform===old.platform && targets.includes(c.platform));
+                if(!fresh) return old;
+                if(rewrite) return fresh;
+                return {...fresh,title:old.title.trim()?old.title:fresh.title,description:old.description.trim()?old.description:fresh.description,
+                    tags:old.tags.length?old.tags:fresh.tags,hook:old.hook||fresh.hook,coverText:old.coverText||fresh.coverText};
+            });
+            setRewrite(false);
             const next = { ...draft, copies };
             setDraft(next);
             await localforage.setItem(key, next);
@@ -99,7 +144,7 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
             nextStates[platform] = "running";
             setPublishStates({ ...nextStates });
             try {
-                await publishVideoToPlatform({ content, platform, disclosure:info, copy: { ...copy, platform, title: copy.title.trim(), description: copy.description.trim() }, at: scheduleAt || undefined });
+                await publishVideoToPlatform({ cover:draft.cover, content, platform, disclosure:info, copy: { ...copy, platform, title: copy.title.trim(), description: copy.description.trim() }, at: scheduleAt || undefined });
                 nextStates[platform] = "done";
                 nextResults[platform] = scheduleAt ? `${dayjs(scheduleAt).format("MM-DD HH:mm")} 已预约，到点由平台自动发布` : "发布成功";
             } catch (error) {
@@ -122,7 +167,20 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     const canPublish = !pendingCopies.some(c=>accounts.some(a=>a.platform===c.platform && a.state==="publishing")) && !!info.ai && !tooLong && loaded && !busy && pendingCopies.length > 0 && pendingCopies.every((copy) => copy.title.trim());
     return <Modal title="作品发布预览" open width="85vw" onCancel={onClose} footer={null}>
         <div className="grid gap-6 md:grid-cols-2">
-            <div className="space-y-3"><video ref={videoRef} src={node.metadata?.content} controls preload="metadata" className="max-h-[60vh] w-full rounded-lg" /><p className="text-sm">{node.title}</p><div className="text-xs opacity-60">请完整预览成片。生成时将视频的 4 张抽帧与说明交给所选 Agent，消耗模型额度。可补充地名、产品名等画面无法确认的信息。</div><Input.TextArea aria-label="作品说明" rows={4} value={draft.context} disabled={!loaded || busy} placeholder="补充剧情、看点、作品类型，帮助生成准确的标题与标签" onChange={(event) => setDraft({ ...draft, context: event.target.value })} /><div className="flex flex-wrap items-center gap-2"><Select aria-label="文案引擎" value={engine} disabled={busy} onChange={setEngine} className="min-w-32" options={[{value:"codex",label:"Codex"},{value:"workbuddy",label:"WorkBuddy"}]}/><Button type="primary" loading={action === "copy"} disabled={!loaded || busy || !draft.selected.length} onClick={() => void generate()}>看视频生成标题、简介和标签</Button></div><div className="rounded-lg border px-3 py-2 text-xs leading-5 opacity-70" style={{ borderColor: "rgba(120,113,108,.25)" }}><div className="font-medium opacity-90">怎么写更容易有流量</div><ul className="mt-1 list-disc space-y-0.5 pl-4"><li>前 3 秒给冲突、悬念或结果，别做铺垫</li><li>标题给点击理由：人群/场景 + 收益、反差或数字</li><li>标签 1 个大类 + 2 个精准 + 1 个场景，别用「原片素材」这类泛词</li><li>简介结尾留一句提问或收藏引导，评论和收藏比点赞更值钱</li></ul></div></div>
+            <div className="space-y-3"><video ref={videoRef} src={node.metadata?.content} controls preload="metadata" className="max-h-[60vh] w-full rounded-lg" /><p className="text-sm">{node.title}</p>
+                <section className="flex items-center gap-3 rounded-xl border border-stone-500/25 p-3">
+                    {draft.cover && <img src={draft.cover.url} alt="发布封面预览" className="max-h-36 max-w-36 rounded-lg" />}
+                    <div className="space-y-2">
+                        <strong>视频封面 · {draft.cover?(draft.cover.wide?"横版 4:3":"竖版 3:4"):"平台默认"}</strong>
+                        <div className="flex flex-wrap gap-2">
+                            <Button disabled={busy||!loaded} onClick={()=>void chooseCover("first")}>使用首帧</Button>
+                            <Button disabled={busy||!loaded} onClick={()=>void chooseCover("current")}>截取当前画面</Button>
+                            <label className="cursor-pointer rounded-lg border border-stone-500/40 px-3 py-1">上传封面<input type="file" className="sr-only" disabled={busy||!loaded} accept="image/jpeg,image/png,image/webp" onChange={e=>{const f=e.target.files?.[0];e.target.value="";if(f) void chooseCover(f);}}/></label>
+                            {draft.cover && <><a href={draft.cover.url} download="视频封面.jpg" className="self-center text-blue-500">下载封面</a><Button disabled={busy} onClick={()=>setDraft({...draft,cover:undefined})}>移除</Button></>}
+                        </div>
+                        <p className="text-xs opacity-70">居中裁切，随视频号、快手、抖音投稿。小红书和哔哩哔哩请下载后手动上传。不会修改视频内容。</p>
+                    </div>
+                </section><div className="text-xs opacity-60">请完整预览成片。生成时将视频的 4 张抽帧与说明交给所选 Agent，消耗模型额度。可补充地名、产品名等画面无法确认的信息。</div><Input.TextArea aria-label="作品说明" rows={4} value={draft.context} disabled={!loaded || busy} placeholder="补充剧情、看点、作品类型，帮助生成准确的标题与标签" onChange={(event) => setDraft({ ...draft, context: event.target.value })} /><div className="flex flex-wrap items-center gap-2"><Select aria-label="文案引擎" value={engine} disabled={busy} onChange={setEngine} className="min-w-32" options={[{value:"codex",label:"Codex"},{value:"workbuddy",label:"WorkBuddy"}]}/><Button type="primary" loading={action === "copy"} disabled={!loaded || busy || !draft.selected.length} onClick={() => void generate()}>{rewrite?"重新生成文案":"自动识别并补全文案"}</Button><Checkbox checked={rewrite} disabled={busy} onChange={e=>setRewrite(e.target.checked)}>替换已有文案</Checkbox></div><p className="text-xs opacity-70">标题、简介和标签可直接手填，也可让 AI 看视频补齐空白项。生成后可继续编辑，标签按回车添加。</p><div className="rounded-lg border px-3 py-2 text-xs leading-5 opacity-70" style={{ borderColor: "rgba(120,113,108,.25)" }}><div className="font-medium opacity-90">怎么写更容易有流量</div><ul className="mt-1 list-disc space-y-0.5 pl-4"><li>前 3 秒给冲突、悬念或结果，别做铺垫</li><li>标题给点击理由：人群/场景 + 收益、反差或数字</li><li>标签 1 个大类 + 2 个精准 + 1 个场景，别用「原片素材」这类泛词</li><li>简介结尾留一句提问或收藏引导，评论和收藏比点赞更值钱</li></ul></div></div>
             <div className="space-y-4">
                 <section className="space-y-2 rounded-xl border border-stone-500/25 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">

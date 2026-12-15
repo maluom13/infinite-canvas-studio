@@ -48,3 +48,17 @@ test("快手保留最后进度并区分投稿阶段", async () => {
     expect(classifyFailure(1,ks+"\n快手上传检查停止：转码失败",false).hint).toContain("转码失败");
     expect(classifyFailure(1,ks+"\n视频已经传完啦",true).hint).not.toContain("未点击发布");
 });
+test("跨分块接收 JPEG 封面，原视频字节保持不变", async () => {
+    const { saveUpload } = await import("./publication-account-bridge");
+    const { mkdtemp, readFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(),"cover-test-"));
+    try {
+        const file=join(dir,"test.mp4");
+        const req=Object.assign([Buffer.from([255,216]),Buffer.from([255,217,1]),Buffer.from([2,3])],{headers:{"x-cover-bytes":"4"}});
+        expect(await saveUpload(req as unknown as import("node:http").IncomingMessage,file)).toBe(3);
+        expect([...await readFile(file)]).toEqual([1,2,3]);
+        expect([...await readFile(file+".jpg")]).toEqual([255,216,255,217]);
+    } finally { await rm(dir,{recursive:true,force:true}); }
+});
