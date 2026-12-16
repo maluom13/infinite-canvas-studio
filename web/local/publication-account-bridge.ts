@@ -363,17 +363,36 @@ export function publicationAccountBridge(): Plugin {
                         if (publishing.has(platform)) return json(409,{error:"正在发布，暂时不能切换账号"});
                         if (running.has(platform)) return json(409, { error: "该平台登录窗口已打开，请先完成登录。" });
                         running.add(platform);
-                        const previousMtime = await stat(cookieFile(platform)).then((info) => info.mtimeMs).catch(() => null);
+                        const cookie = cookieFile(platform);
+                        const backup = `${cookie}.bak`;
+                        const previousMtime = await stat(cookie).then((info) => info.mtimeMs).catch(() => null);
+                        // 点「扫码登录 / 重新登录」就是要求重新扫码：先把旧 cookie 挪到备份。
+                        // 否则 sau 看旧 cookie 还有效会直接打印完成并退出 0，浏览器都不弹，
+                        // 这里又因为 cookie 没刷新判成「登录未完成」（2026-12-15 抖音就是这样）。
+                        const backedUp = previousMtime !== null && await rename(cookie, backup).then(() => true).catch(() => false);
+                        const restoreCookie = async () => {
+                            if (backedUp) await rename(backup, cookie).catch(() => undefined);
+                        };
                         await writeStatus(platform, "waiting", "请在打开的浏览器窗口扫码登录，完成后点「刷新账号状态」。");
                         const child = spawn(sauExe, [platform, "login", "--account", account, "--headed"], { cwd: sauRoot, windowsHide: false, detached: true, stdio: "ignore", env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
-                        child.once("error", () => { running.delete(platform); void writeStatus(platform, "error", "无法启动登录窗口，请确认发布环境已安装。"); });
+                        child.once("error", () => {
+                            running.delete(platform);
+                            void restoreCookie();
+                            void writeStatus(platform, "error", "无法启动登录窗口，请确认发布环境已安装。");
+                        });
                         child.once("exit", async (code) => {
                             running.delete(platform);
                             // 只有 Cookie 在这次登录期间被刷新过，才算真的登录成功；
                             // 否则用户中途关窗时，旧 Cookie 会把「已失效」又改回「已连接」。
-                            const refreshed = await stat(cookieFile(platform)).then((info) => info.mtimeMs !== previousMtime).catch(() => false);
-                            if (code === 0 && refreshed && await hasSession(platform)) await writeStatus(platform, "connected", `${platformNames[platform]}账号已连接`);
-                            else if (code !== 0) await writeStatus(platform, "error", "登录窗口已关闭，未检测到新登录，请重试。");
+                            const refreshed = await stat(cookie).then((info) => info.mtimeMs !== previousMtime).catch(() => false);
+                            if (code === 0 && refreshed && await hasSession(platform)) {
+                                await rm(backup, { force: true }).catch(() => undefined);
+                                await writeStatus(platform, "connected", `${platformNames[platform]}账号已连接`);
+                                return;
+                            }
+                            // 没登成：把旧 cookie 放回去，别让一次没完成的重新登录把原本可用的会话弄丢
+                            await restoreCookie();
+                            if (code !== 0) await writeStatus(platform, "error", "登录窗口已关闭，未检测到新登录，请重试。");
                             else await writeStatus(platform, "error", `${platformNames[platform]}登录未完成，请重新扫码。`);
                         });
                         child.unref();
