@@ -298,6 +298,105 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
     return positions;
 }
 
+/** Keep a TVC shot and all its attempts together, even when several runs share a source. */
+function productLayout(
+    members: CanvasNodeData[], byId: Map<string, CanvasNodeData>,
+    parents: Map<string, string[]>, children: Map<string, string[]>, rank: Map<string, number>,
+    connections: CanvasConnection[],
+) {
+    const ordered = [...members].sort((a,b) => rank.get(a.id)! - rank.get(b.id)!);
+    const groups = new Map<string, {index:number; cells:CanvasNodeData[]}[]>();
+    const used = new Set<string>();
+    const sources = new Set<string>();
+    const legacy = new Map<string, Map<number,number>>();
+    const quality = (n:CanvasNodeData) => n.metadata?.status === "error" ? 2 : n.metadata?.content ? 0 : 1;
+    for (const cfg of ordered) {
+        if (cfg.type !== CanvasNodeType.Config) continue;
+        const batch = cfg.metadata?.productBatch;
+        const frame = (parents.get(cfg.id) || []).map(id=>byId.get(id)!).find(n=>n.type===CanvasNodeType.Image);
+        if (!frame) continue;
+        const title = /^镜(\d+)·大片首帧/.exec(frame.title);
+        const match = /第(\d+)\/(\d+)镜/.exec(frame.metadata?.prompt || "");
+        if (!batch && !cfg.metadata?.requiresProductFrame && !title && !(match && /商品摄影/.test(frame.metadata?.prompt || ""))) continue;
+        const source = (parents.get(frame.id) || []).find(id=>byId.get(id)?.type===CanvasNodeType.Image);
+        if (source) sources.add(source);
+        const index = batch?.index ?? Number(match?.[1] || title?.[1] || 0);
+        const key = source || "";
+        // 老画布没有批次号，同一来源的第 N 次同镜号归入第 N 批。
+        const sequence = legacy.get(key) || new Map<number,number>();
+        const occurrence = sequence.get(index) || 0;
+        if (!batch && index) {
+            sequence.set(index, occurrence+1);
+            legacy.set(key,sequence);
+        }
+        const id = JSON.stringify([key,batch?.id ?? occurrence]);
+        const outputs = (children.get(cfg.id)||[]).map(cid=>byId.get(cid)!)
+            .filter(n=>n.type===CanvasNodeType.Video && !used.has(n.id))
+            .sort((a,b)=>quality(a)-quality(b) || rank.get(a.id)!-rank.get(b.id)!);
+        const cells = [frame,cfg,...outputs];
+        if (used.has(frame.id)) return null;
+        for (const n of cells) used.add(n.id);
+        if (!groups.has(id)) groups.set(id,[]);
+        groups.get(id)!.push({index,cells});
+    }
+    if (!groups.size) return null;
+    const points = new Map<string,{x:number;y:number}>();
+    const blocks:CanvasNodeData[][][] = [];
+    for (const rows of groups.values()) {
+        rows.sort((a,b)=>a.index-b.index);
+        const size = Math.ceil(rows.length / Math.ceil(rows.length / MAX_ROWS));
+        for(let i=0;i<rows.length;i+=size) blocks.push(rows.slice(i,i+size).map(r=>r.cells));
+    }
+    const widths:number[] = [];
+    for (const block of blocks) for (const row of block) row.forEach((n,i)=>widths[i]=Math.max(widths[i]||0,n.width));
+    const blockWidth = widths.reduce((sum,w)=>sum+w+COLUMN_GAP,0);
+    const target = Math.ceil(Math.sqrt(blocks.length));
+    const paired = [...groups.values()].every(rows=>rows.length>MAX_ROWS && rows.length<=2*MAX_ROWS);
+    const cols = paired ? target + target%2 : target;
+    let y=0;
+    for(let i=0;i<blocks.length;i+=cols) {
+        let bottom=y;
+        blocks.slice(i,i+cols).forEach((block,col)=>{
+            let top=y;
+            for(const row of block) {
+                const height=Math.max(...row.map(n=>n.height));
+                let x=col*(blockWidth+2*COLUMN_GAP);
+                row.forEach((n,j)=>{
+                    points.set(n.id,{x,y:top+(height-n.height)/2});
+                    x+=widths[j]+COLUMN_GAP;
+                });
+                top+=height+ROW_GAP;
+            }
+            bottom=Math.max(bottom,top-ROW_GAP);
+        });
+        y=bottom+ROW_GAP*3;
+    }
+    const center=(y-ROW_GAP*3)/2;
+    // Walk the original and any upstream edits backwards, keeping each node unique.
+    let left=0;
+    let level=[...sources];
+    while (level.length) {
+        const nodes=level.filter(id=>!used.has(id)).map(id=>byId.get(id)!);
+        if (!nodes.length) break;
+        left-=Math.max(...nodes.map(n=>n.width))+COLUMN_GAP*2;
+        let top=center-(nodes.reduce((sum,n)=>sum+n.height+ROW_GAP,0)-ROW_GAP)/2;
+        for(const n of nodes){
+            points.set(n.id,{x:left,y:top});
+            used.add(n.id);
+            top+=n.height+ROW_GAP;
+        }
+        level=[...new Set(nodes.flatMap(n=>parents.get(n.id)||[]))];
+    }
+    const rest=ordered.filter(n=>!used.has(n.id));
+    if (rest.length) {
+        const others=organizeLooseLayout(rest,connections) || rest;
+        const x0=Math.min(...others.map(n=>n.position.x));
+        const y0=Math.min(...others.map(n=>n.position.y));
+        for(const n of others) points.set(n.id,{x:cols*(blockWidth+2*COLUMN_GAP)+n.position.x-x0,y:n.position.y-y0});
+    }
+    return points;
+}
+
 function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnection[]) {
     if (chosen.length < 2) return null;
     const ids = new Set(chosen.map((node) => node.id));
@@ -407,7 +506,7 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
     }
     const rank = new Map(chosen.map((node, index) => [node.id, index]));
     for (const members of chains) {
-        const sharedCells = sharedFanoutLayout(members, byId, parents, children, rank);
+        const sharedCells = productLayout(members, byId, parents, children, rank, connections) ?? sharedFanoutLayout(members, byId, parents, children, rank);
         if (sharedCells) {
             nextPanel();
             for (const [id, point] of sharedCells) {

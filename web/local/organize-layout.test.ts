@@ -300,3 +300,60 @@ test("商品原图居中，同镜两个候选横排，另十张首帧独立排�
     expect(at("new5").x).toBeGreaterThan(at("new0").x);
     expect(organizeLayout(result,edges,new Set())).toEqual(result);
 });
+
+test("183 节点商品画布：同源多批、六镜分两块、候选和失败节点同行",()=>{
+    const T=CanvasNodeType;
+    const nodes=[node("source",T.Image,0,0,640,628),node("ref",T.Image,0,0),node("music",T.Audio,0,0)];
+    const edges=[link("source","ref")];
+    for(let b=0;b<6;b++) for(const i of [3,1,5,4,6,2]){
+        const k=b+"-"+i;
+        const frame=node("f"+k,T.Image,90,i*10,130,242);
+        const cfg=node("c"+k,T.Config,10,20,360,215);
+        cfg.metadata={requiresProductFrame:true,productBatch:{id:String(b),index:i,total:6}};
+        nodes.push(frame,cfg);
+        edges.push(link("ref",frame.id),link(frame.id,cfg.id));
+        for(const a of ["error","success","loading"] as const){
+            const v=node(a+k,T.Video,0,0,a==="success"?240:145,a==="success"?426:257);
+            v.metadata={status:a,content:a==="success"?"clip":undefined};
+            nodes.push(v); edges.push(link(cfg.id,v.id));
+        }
+    }
+    const result=organizeLayout(nodes,edges,new Set())!;
+    expect(result).toHaveLength(183);
+    const at=(id:string)=>result.find(n=>n.id===id)!;
+    const mid=(id:string)=>at(id).position.y+at(id).height/2;
+    expect(mid("source")).toBe(mid("ref"));
+    expect(at("ref").position.x).toBeLessThan(at("f0-1").position.x);
+    expect(at("f0-4").position.x).toBeGreaterThan(at("error0-1").position.x);
+    expect(mid("f0-4")).toBe(mid("f0-1"));
+    for(let b=0;b<6;b++) for(let i=1;i<=6;i++){
+        const ids=["f","c","success","loading","error"].map(p=>p+b+"-"+i);
+        expect(new Set(ids.map(mid)).size).toBe(1);
+        for(let j=1;j<ids.length;j++) expect(at(ids[j]).position.x).toBeGreaterThan(at(ids[j-1]).position.x);
+    }
+    for(const [i,a] of result.entries()) for(const b of result.slice(i+1)){
+        if(a.position.x<b.position.x+b.width && b.position.x<a.position.x+a.width &&
+           a.position.y<b.position.y+b.height && b.position.y<a.position.y+a.height) throw Error(a.id+" overlaps "+b.id);
+    }
+    expect(organizeLayout(result,edges,new Set())).toEqual(result);
+});
+
+test("旧商品组按镜号恢复顺序，保留组和外部节点",()=>{
+    const T=CanvasNodeType;
+    const nodes=[node("group",T.Group,0,0),node("outside",T.Image,9000,0),node("source",T.Image,0,0)];
+    const edges:CanvasConnection[]=[];
+    for(const i of [3,1,2]){
+        const frame=node("f"+i,T.Image,10,0);
+        frame.metadata={prompt:"商品摄影，第"+i+"/3镜"};
+        nodes.push(frame,node("c"+i,T.Config,0,0),node("v"+i,T.Video,0,0));
+        edges.push(link("source",frame.id),link(frame.id,"c"+i),link("c"+i,"v"+i));
+    }
+    for(const n of nodes.slice(2)) n.metadata={...n.metadata,groupId:"group"};
+    const result=organizeLayout(nodes,edges,new Set(["group"]))!;
+    const pos=(id:string)=>result.find(n=>n.id===id)!.position;
+    expect(pos("c1").y).toBeLessThan(pos("c2").y);
+    expect(pos("c2").y).toBeLessThan(pos("c3").y);
+    expect(pos("source").y).toBe(pos("c2").y);
+    expect(result[1]).toEqual(nodes[1]);
+    expect(result.slice(2).every(n=>n.metadata?.groupId==="group")).toBe(true);
+});
