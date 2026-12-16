@@ -41,5 +41,5 @@ test("活体三镜展示不同动作，15 秒保持单镜，动物造型商品�
         assert.match(text,/恰好 15 秒/);
         assert.doesNotMatch(text,/商品|部件|\d+-\d+秒|沿首帧视角平顺运动/);
     });
-    assert.match(buildProductTvcDirectorPrompt({...opts,productName:"鹦鹉钥匙扣"}),/商品静置/);
+    assert.match(buildProductTvcDirectorPrompt({...opts,productName:"鹦鹉钥匙扣"}),/商品广告摄影师/);
 });

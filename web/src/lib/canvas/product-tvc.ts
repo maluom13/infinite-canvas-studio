@@ -1,3 +1,4 @@
+import { directionBrief } from "./direction-brief";
 /**
  * 商品宣传大片（TVC）商业导演分镜引擎。
  *
@@ -436,17 +437,18 @@ export function buildProductTvcDirectorPrompt(options: {
     };
     return [
         animal ? "你是动物纪录片导演。为「"+productName+"」设计 "+segments+" 个连贯观察镜头，每镜 "+shotSeconds+" 秒。" : "你是商品广告摄影师。为「" + (productName || "主商品") + "」设计 " + segments + " 个单镜头，每镜 " + shotSeconds + " 秒。",
+        directionBrief("product", shotSeconds),
         animal ? "主体资料："+sellingPoints+"。外观以原图为准。" : "商品资料：" + sellingPoints + "。品类：" + resolvedCat + "。以资料为准，不编造功能或配件。",
         "画幅与质感：" + ratio + "，" + styleMeta.badge + "，" + toneMeta.label + "。布光参考：" + toneMeta.lighting,
         animal ? "同一环境和光源，遵循真实解剖和受力，画面不加字幕。" : "先确定一套拍摄空间、光源方向、色温和商品朝向，贯穿全片。保留原图的比例、材质、颜色、已有图案和商标，不加字幕或新标志。",
-        animal ? "保持同一只动物的体型、眼睛、毛色、花纹和可见饰物。先有注意力变化，再观察一个物种特有行为，最后揭示它与环境的关系。不要编造人物、互动对象或叫声。旁白只描述可见行为。" : "按所选镜数分配内容：先让观众看清商品轮廓，再用侧光揭示一处可辨识的工艺，然后在真实环境展示用途，最后回到完整商品并留出干净背景。镜数少时合并目的，镜数多时各拍不同细节。",
-        !animal && segments === 3 ? "三镜须能剪成一条宣传片。第一镜俯拍完整轮廓，商品静置，交代是什么；第二镜侧面极近特写，画面只容纳一处真实细节，用焦点变化展示卖点；第三镜拉开到使用环境，展示用途后静止一秒留出文案位置。禁止三次手持展示。旁白各镜一句，分别对应实物、细节、用途。" : "",
-        !animal && "先选一处能看见的卖点，再设计能证明它的动作。比如挂件随包带起步轻摆，停步后摆幅逐次缩小；不要让模特每镜都举到脸旁。示例仅供理解，禁止照搬到无关品类。",
+        animal ? "保持同一只动物的体型、眼睛、毛色、花纹和可见饰物。先有注意力变化，再观察一个物种特有行为，最后揭示它与环境的关系。不要编造人物、互动对象或叫声。旁白只描述可见行为。" : "按所选镜数分配内容：让观众看清轮廓、真实细节和使用场景，先后次序由商品最有说服力的视觉证据决定。镜数少时合并目的，镜数多时各拍不同细节。",
+        !animal && segments === 3 ? "三镜须能剪成一条宣传片。可从使用中的结果、局部悬念或整体造型开场，按主体选择。其余两镜补上观众还不知道的细节和使用关系。通过形状、动作落点或反光位置衔接，结尾留出文案位置。禁止三次手持展示。旁白各镜一句，分别对应实物、细节、用途。" : "",
+        !animal && "让可见细节承担说服力。硬质表面用反射位置的改变呈现曲面，柔软材料用受力和回弹表现手感。只选择原图与资料能证明的特性。",
         "每镜开头就发生看得见的变化，中间交代动作如何影响主体或周围，结尾给出与开头有区别的画面。相邻镜头不能只换景别重复动作。呼吸、眨眼、浮尘只能陪衬。声音要能在画面或已知场景中找到来源。",
         animal ? "每镜选一个自然行为，写清重心、接触和动作结果。"+(animal==="bird"?"例如平视歪头看向镜头，下一镜近看喙梳过肩羽，最后拉开见到栖息环境。":"按物种设计，避免拟人。") : "一个镜头只演示一个可见变化。机位移动时商品保持稳定；演示商品动作时固定镜头。避免给出备选动作、无关装饰、参数堆砌和抽象赞美。没有依据时不加人物、手、水雾或特效。",
         "只输出合法 JSON。shots 按顺序写满 " + segments + " 项，每项填入具体画面，不照抄格式说明。",
         animal ? "每镜一句简短观察，给动作和环境声留白，不写推销口号或拟人独白。" : narrationGuide,
-        JSON.stringify({ title: "短片名", style: "统一的场景、主光和色调", hero: "", rival: "", narration: segments + "句自然旁白，每镜一句，每行以旁白（语气）：开头", shots: [shot] }),
+        JSON.stringify({ title: "短片名", style: "本片视觉线索、场景、主光方向、暗部层次、主色与点色", hero: "", rival: "", narration: segments + "句自然旁白，每镜一句，每行以旁白（语气）：开头", shots: [shot] }),
     ].join("\n");
 }
 
@@ -524,6 +526,7 @@ export function buildProductTvcFallbackPlan(options: {
 /** 为商品大片的每一段生成「图生图首帧分镜提示词」（保留参考图商品原貌，仅重构商业场景与光影机位）。 */
 export function buildProductKeyframePrompt(options: {
     shot: DirectorShot;
+    filmStyle?: string;
     index: number;
     total: number;
     productName: string;
@@ -535,6 +538,7 @@ export function buildProductKeyframePrompt(options: {
     const { shot, index, total, productName, sellingPoints, tone, visualStyle, ratio } = options;
     const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
     const styleMeta = visualStyleMeta(visualStyle);
+    const filmStyle = options.filmStyle?.trim().slice(0,240);
     const cam = [shot.shotScale, shot.cameraAngle].filter(Boolean).join(" · ");
     const opening = shot.prompt.match(/【起始画面】([^\n【]+)/)?.[1]?.trim() || shot.prompt.split(/\n|(?=【)/)
         .map((line) => line.trim())
@@ -545,7 +549,7 @@ export function buildProductKeyframePrompt(options: {
         animalSubject(productName) ? ratio+" 动物实拍，以原图为准，保持同一只"+productName+"的体型、毛色、眼睛、花纹和饰物，单幅起始画面。" : ratio + " 商品摄影，第" + (index + 1) + "/" + total + "镜的起始静帧。只拍一个瞬间，单幅构图。",
         !animalSubject(productName) && "【绝对锁品】以原图中的「" + (productName || "主商品") + "」为准，保留轮廓比例、颜色、材质、部件数量及原有标识。描述与图片冲突时以原图为准。",
         sellingPoints && (animalSubject(productName) ? "【主体与环境】" : "【商品与环境】") + sellingPoints,
-        "【镜头】" + [shot.beatRole, cam, styleMeta.badge, toneMeta.lighting].filter(Boolean).join(" · "),
+        "【镜头】" + [shot.beatRole, cam, styleMeta.badge, filmStyle || toneMeta.lighting].filter(Boolean).join(" · "),
         opening && "【起始画面】" + opening,
         animalSubject(productName) ? "只拍原图中的动物，保持自然姿态和接触阴影，不拼图、不叠字。" : "保持自然接触阴影、材质反射和正确透视。微距只展示原图可辨认的细节。禁止拼图、额外商品、叠字和水印。",
     ].filter(Boolean).join("\n");

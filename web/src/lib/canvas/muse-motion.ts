@@ -2,7 +2,7 @@
  * Preserve node tokens: the composer resolves them to real attachments later. */
 export function museMotion(input:{
     prompt:string; index:number; total:number; take:number; seconds:number;
-    anchor?:string; automatic:boolean;
+    anchor?:string; automatic:boolean; purpose?:string;
 }){
     const {prompt,index,total,take,seconds,automatic}=input;
     if(!automatic || !prompt.includes("以输入首帧直接起拍")) return prompt;
@@ -26,7 +26,7 @@ export function museMotion(input:{
         "保持固定机位，焦点从邻近轮廓过渡到指定细节，主体动作保持克制。",
         "机位不动，收小动作幅度，突出表面质感和接触阴影。",
     ]:[
-        "沿既定方向匀速移动，平顺减速，焦点稳定跟随。",
+        "遵循分镜指定的速度和焦点，镜头停稳后保留动作余韵。",
         "机位沿原路径小幅移动，前缓后快再平稳落定，保留自然视差。",
         "减少一半运镜幅度，将视觉变化集中在焦点从前缘到主体的过渡。",
         "沿原方向起步，前段完成主要位移，后段放缓，让观众看清细节。",
@@ -41,7 +41,7 @@ export function museMotion(input:{
             .replace(/最后\s*[\d.]+秒(?=完全静止|静止|停稳)/g,"收尾时")),
         animal ? "沿用首帧环境、光向和遮挡关系，画面外的人手与道具不入镜。" : "【首帧连续性】保留上传帧的原始构图、光向和遮挡关系。首帧没有的人脸、手、配件和背景物不得入镜。商品自身不可自行旋转、融化或改变比例。",
         anchor && "【画面锚点】"+anchor+"。跟随原有结构自然移动，保持各部分相对位置。",
-        "【剪辑目的】"+role,
+        "【剪辑目的】"+(input.purpose?.trim() || role),
         "【运动节奏】"+variants[(take-1)%4]+" 只完成上述动作，不循环播放。",
     ].filter(Boolean).join("\n");
 }

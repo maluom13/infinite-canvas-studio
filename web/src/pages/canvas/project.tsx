@@ -1,3 +1,4 @@
+import { shotWarnings } from "@/lib/canvas/direction-brief";
 import { StudioRail, StartStudio, type Mode as StudioMode } from "./director-studio";
 import { museMotion } from "@/lib/canvas/muse-motion";
 import { inspectFrames } from "@/lib/canvas/frame-check";
@@ -77,8 +78,6 @@ import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
 import {
     buildProductBriefExtras,
     buildProductKeyframePrompt,
-    isProductCharm,
-    productTrio,
     buildProductMotionPrompt,
     buildProductProductionParams,
     buildProductRecognizePrompt,
@@ -3665,8 +3664,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                   : directorPlan
                     ? directorPlan.shots
                     : buildSegmentShots(premise, segmentCount, runGenre, effectiveShotSeconds, activeChars.map((c) => c.name));
-            const useCharmTrio = isProductRun && !boardOverride && !userEditedShots && rawShots.length === 3 && isProductCharm(effTvcName);
-            const shots = (useCharmTrio ? productTrio(effTvcName, effectiveShotSeconds) : rawShots).map((shot) => ({ ...shot, prompt: stripNativeDialogue(shot.prompt) }));
+            if (!boardOverride && !userEditedShots && /muse/i.test(videoModel)) {
+                const issues = shotWarnings(rawShots);
+                if (issues.length) {
+                    const approved = await new Promise<boolean>(resolve => {
+                        modal.confirm({title:"分镜需要核对",content:<div>{issues.map(issue=><p key={issue}>{issue}</p>)}</div>,
+                            okText:"保留原方案生成",cancelText:"停止生成",autoFocusButton:"cancel",
+                            onOk:()=>{resolve(true);},onCancel:()=>{resolve(false);},afterClose:()=>resolve(false)});
+                    });
+                    if (!approved) { jobsStore.finishJob(jobId,"已停止，未提交分镜图和视频。"); return; }
+                }
+            }
+            const shots = rawShots.map((shot) => ({ ...shot, prompt: stripNativeDialogue(shot.prompt) }));
             const genre = detectFilmGenre(premise, runGenre);
             const sceneText = premise || directorPlan?.title || "雨夜霓虹老街的秘密接头";
             const cfgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
@@ -3724,6 +3733,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             } else if (useProductKeyframes && productRefNode) {
                 for (let index = 0; index < shots.length; index += 1) {
                     const kfPrompt = buildProductKeyframePrompt({
+                        filmStyle: directorPlan?.style,
                         shot: shots[index],
                         index,
                         total: shots.length,
@@ -3910,7 +3920,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const anchors:string[]=[];
             const maxAttempts=museRun?1:2;
             const takePrompt=(prompt:string,index:number,take:number)=>museProduct && prompt===configs[index]?.metadata?.composerContent
-                ? museMotion({prompt,index,take,total:configs.length,seconds:effectiveShotSeconds,anchor:anchors[index],automatic:true})
+                ? museMotion({prompt,index,take,total:configs.length,seconds:effectiveShotSeconds,anchor:anchors[index],purpose:"beatRole" in shots[index] ? String(shots[index].beatRole || "") : undefined,automatic:true})
                 : prompt;
             if (isProductRun && inspectProduct && !useMvKeyframes) throw Error("已开启首帧审图，请配置图片模型或提供分镜首帧。");
             if (isProductRun && useMvKeyframes) {
@@ -4352,7 +4362,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     shotSeconds: autoShotSeconds,
                 });
                 setAutoDirectorPlan(plan);
-                shots = segCount === 3 && isProductCharm(tvcProductName) ? productTrio(tvcProductName, autoShotSeconds) : plan.shots;
+                shots = plan.shots;
             } else if (autoFilmMode === "music" && mvAnalysis) {
                 const effectiveSegs = mvCustomLyrics.trim()
                     ? applyCustomLyricsToSegments(mvAnalysis.segments, mvCustomLyrics).segments
@@ -4443,6 +4453,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             : autoPremise.trim() || (autoFilmMode === "music" ? mvTrackName : "");
         const kfPrompt = autoFilmMode === "product"
             ? buildProductKeyframePrompt({
+                  filmStyle: autoDirectorPlan?.style,
                   shot: card,
                   index,
                   total: list.length,
@@ -4516,7 +4527,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const err = error instanceof Error ? error.message : "首帧图生成失败";
             setBoardCards((prev) => prev.map((c) => (c.id === cardId ? { ...c, generating: false, error: err } : c)));
         }
-    }, [creatorNotes, boardCards, autoImageModel, effectiveConfig, autoRatio, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, autoGenre, autoVisualStyle, mvMode, autoCharacters, isAiConfigReady, message]);
+    }, [autoDirectorPlan, creatorNotes, boardCards, autoImageModel, effectiveConfig, autoRatio, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, autoGenre, autoVisualStyle, mvMode, autoCharacters, isAiConfigReady, message]);
 
     const generateAllBoardKeyframes = useCallback(async () => {
         if (!boardCards.length) return;
