@@ -847,13 +847,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
         if (request?.controller === controller) generationRequestsRef.current.delete(targetNodeId);
     }, []);
 
+    const quotaWaitFor = useCallback((nodeId:string) => (day?:string) => {
+        setNodes(prev=>prev.map(n=>n.id===nodeId ? {...n,metadata:{...n.metadata,videoResumeDay:day}} : n));
+    }, []);
     const completeVideoNodeTask = useCallback(
         async (nodeId: string, config: Parameters<typeof buildGenerationConfig>[0], prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = []) => {
             const task = await createVideoGenerationTask(config, prompt, images, { signal, videos, audios });
             if (task.provider !== "plugin") {
-                setNodes((prev) => prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoTaskId: task.id, videoTaskProvider: task.provider === "gemini" ? "gemini" : "openai", model: config.model } } : item)));
+                setNodes((prev) => prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoResumeDay: undefined, videoTaskId: task.id, videoTaskProvider: task.provider === "gemini" ? "gemini" : "openai", model: config.model } } : item)));
             }
-            const video = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task, { signal }));
+            const video = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task, { signal, onQuotaWait:quotaWaitFor(nodeId) }));
             setNodes((prev) => prev.map((item) => (item.id === nodeId ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra }) : item)));
             return video;
         },
@@ -879,7 +882,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setRunningNodeId(node.id);
                 setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined } } : item)));
                 controller = startGenerationRequest(node.id, node.id, node.id);
-                const video = await storeGeneratedVideo(await waitForVideoGenerationTask(generationConfig, { id: taskId, provider: node.metadata?.videoTaskProvider === "gemini" ? "gemini" : "openai", model: generationConfig.model }, { signal: controller.signal }));
+                const video = await storeGeneratedVideo(await waitForVideoGenerationTask(generationConfig, { id: taskId, provider: node.metadata?.videoTaskProvider === "gemini" ? "gemini" : "openai", model: generationConfig.model }, { signal: controller.signal, onQuotaWait:quotaWaitFor(node.id) }));
                 setNodes((prev) =>
                     prev.map((item) =>
                         item.id === node.id
@@ -4081,6 +4084,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
             let continueRequested = false;
             const handleSkipAndContinue = () => {
                 if (continueRequested) return;
+                const waitingIds = new Set(nodesRef.current.filter(n=>n.metadata?.videoResumeDay && n.metadata.status===NODE_STATUS_LOADING).map(n=>n.id));
+                if (connectionsRef.current.some(e=>activeConfigIds.has(e.fromNodeId) && waitingIds.has(e.toNodeId))) {
+                    message.info("存在次日续生成的视频。请先在视频节点取消等待，避免后台继续消耗额度。");
+                    return;
+                }
                 continueRequested = true;
                 for (const [key, req] of generationRequestsRef.current.entries()) {
                     if (activeConfigIds.has(req.originNodeId)) {

@@ -56,6 +56,7 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     REFERENCE_MIME_EXT, MuseAuthError, MuseEngine, MuseGenerationError,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
 from engine import MuseProxyError, MuseServiceBusyError, MuseSessionUnavailable, MuseRetrievalError
+import video_daily
 from store import Store, account_expiry, min_expiry
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
 from proxy import normalize_server, request_proxy_context, split_proxy_url
@@ -194,7 +195,7 @@ class AccountPoolManager:
     def acquire(self, account_id: str | None = None, preferred_id: str | None = None,
                 rotate: bool = True, force_rotate: bool = False,
                 prefer_ids: set[str] | list[str] | None = None,
-                timeout: float | None = 60.0, record_use: bool = True) -> dict:
+                timeout: float | None = 60.0, record_use: bool = True, video: bool = False) -> dict:
         deadline = None if timeout is None else time.monotonic() + timeout
         with self.cond:
             while True:
@@ -202,6 +203,11 @@ class AccountPoolManager:
                 if remaining is not None and remaining <= 0:
                     raise MuseGenerationError("等待空闲账号超时，当前所有账号均处于繁忙中")
 
+                blocked = video_daily.blocked_ids(self.store.accounts) if video else set()
+                if blocked:
+                    live_ids = {a["id"] for a in self.store.accounts if a.get("enabled", True) and a.get("cookies")}
+                    if account_id in blocked or (not account_id and live_ids and live_ids <= blocked):
+                        raise MuseGenerationError("Muse 今日视频次数已用完")
                 if account_id:
                     acc = self.store.get_account(account_id)
                     if not acc or not acc.get("enabled", True):
@@ -215,11 +221,11 @@ class AccountPoolManager:
                         preferred_id=pref,
                         rotate=rotate,
                         force_rotate=force_rotate,
-                        exclude_ids=self.busy_accounts,
+                        exclude_ids=self.busy_accounts | blocked,
                         record_use=record_use,
                     )
                     if prefer_ids:
-                        pick_kwargs["prefer_ids"] = prefer_ids
+                        pick_kwargs["prefer_ids"] = set(prefer_ids) - blocked
                     acc = self.store.pick_account(**pick_kwargs)
                     if acc:
                         self.busy_accounts.add(acc["id"])
@@ -1408,8 +1414,7 @@ def _fast_video_account(tasks, directory, allowed=None):
 
 
 def _record_video_outcome(aid, error=None):
-    if error is not None and not any(term in str(error).lower() for term in (
-            "今日视频次数已用完", "每日视频生成数量上限", "daily video generation limit")):
+    if error is not None and not video_daily.daily_limit(error):
         return
     try:
         store.record_video(aid, limited=error is not None)
@@ -1450,6 +1455,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                         kwargs.update(preferred_id=fastest, rotate=False)
                 except Exception:
                     log.warning("无法读取长视频耗时，使用普通轮换", exc_info=True)
+            if kind == "video":
+                kwargs["video"] = True
             return ACCOUNT_POOL.acquire(timeout=remaining, **kwargs)
         finally:
             waited = time.monotonic() - t0
@@ -1547,6 +1554,10 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     raise MuseCancelledError("另一路并行生成已先出片，本路已取消") from exc
                 if kind == "video":
                     _record_video_outcome(cur_acc["id"], exc)
+                    if video_daily.daily_limit(exc) and not account_id and attempt < len(store.accounts):
+                        last_exc = exc
+                        attempt_limit += 1
+                        continue
                 if isinstance(exc, MuseRetrievalError):
                     raise
                 if isinstance(exc, MuseServiceBusyError):
@@ -2014,6 +2025,75 @@ def _video_prefer_account_ids(duration: int | None) -> set[str] | None:
     return {aid for aid in wanted if store.get_account(aid)} or None
 
 
+_video_wait_lock = threading.Lock()
+
+
+def _start_video_worker(task, prompt, ref_images, timeout, duration):
+    def worker():
+        timing = TaskTiming(store, task["id"])
+        def _on_acquired():
+            timing.acquired()
+            store.update_task(task["id"], progress=15)
+        try:
+            def prog_cb(p):
+                store.update_task(task["id"], progress=p)
+            # 15 秒视频目前只有部分 Muse 账号能出（2026-12-15 实测）；duration >= 15 优先派给能出的账号
+            prefer_ids = _video_prefer_account_ids(duration)
+            res, acc_id = _run_generation(prompt, "video", timeout, on_progress=prog_cb,
+                                          reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
+                on_queue=timing.queued, on_error=timing.error, prefer_ids=prefer_ids)
+            vurl = media_url(res["filename"])
+            store.update_task(task["id"], status="completed", progress=100, account=acc_id,
+                              **timing.finish(),
+                              url=vurl,
+                              video={"url": vurl},
+                              result={"url": vurl,
+                                      "filename": res["filename"],
+                                      "bytes": res["size"], "kind": res["kind"]})
+        except Exception as exc:  # noqa: BLE001
+            if video_daily.daily_limit(exc) and store.get_task(task["id"]):
+                try:
+                    with _video_wait_lock:
+                        video_daily.defer(store, CFG.data_dir, task["id"], ref_images, timeout, duration)
+                    return
+                except Exception:
+                    log.exception("无法保存待恢复视频任务")
+            store.update_task(task["id"], status="failed",
+                              **timing.finish(), error=str(exc))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def _resume_waiting_videos():
+    for task in list(store.tasks.values()):
+        if task.get("status") != "waiting_quota":
+            continue
+        try:
+            with _video_wait_lock:
+                saved = video_daily.claim(store, CFG.data_dir, task["id"])
+            if saved:
+                _start_video_worker(task, task["api_prompt"], saved["refs"], saved["timeout"], saved["duration"])
+        except Exception:
+            store.update_task(task["id"], status="failed", error="恢复视频失败，请核对原素材")
+
+
+async def _video_wait_loop():
+    while True:
+        await asyncio.to_thread(_resume_waiting_videos)
+        await asyncio.sleep(60)
+
+
+@app.post("/v1/videos/{tid}/cancel-wait")
+def cancel_wait(tid: str, _=Depends(auth)):
+    with _video_wait_lock:
+        task = store.get_task(tid)
+        if not task or task.get("status") != "waiting_quota":
+            return {"cancelled": False}
+        store.update_task(tid, status="cancelled", error="已取消次日续生成")
+        video_daily.remove_pending(CFG.data_dir, tid)
+        return {"cancelled": True}
+
+
 @app.post("/v1/videos")
 @app.post("/v1/videos/generations")
 async def create_video(request: Request, _=Depends(auth)):
@@ -2028,32 +2108,7 @@ async def create_video(request: Request, _=Depends(auth)):
 
     store.update_task(task["id"], progress=10)
 
-    def worker():
-        timing = TaskTiming(store, task["id"])
-        def _on_acquired():
-            timing.acquired()
-            store.update_task(task["id"], progress=15)
-        try:
-            def prog_cb(p):
-                store.update_task(task["id"], progress=p)
-            # 15 秒视频目前只有部分 Muse 账号能出（2026-12-15 实测）；duration >= 15 优先派给能出的账号
-            prefer_ids = _video_prefer_account_ids(req.duration)
-            res, acc_id = _run_generation(prompt, "video", timeout, on_progress=prog_cb,
-                                          reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
-                on_queue=timing.queued, on_error=timing.error, prefer_ids=prefer_ids)
-            vurl = media_url(res["filename"])
-            store.update_task(task["id"], status="completed", progress=100, account=acc_id,
-                              **timing.finish(),
-                              url=vurl,
-                              video={"url": vurl},
-                              result={"url": vurl,
-                                      "filename": res["filename"],
-                                      "bytes": res["size"], "kind": res["kind"]})
-        except Exception as exc:  # noqa: BLE001
-            store.update_task(task["id"], status="failed",
-                              **timing.finish(), error=str(exc))
-
-    threading.Thread(target=worker, daemon=True).start()
+    _start_video_worker(task, prompt, ref_images, timeout, req.duration)
     return {"id": task["id"], "task_id": task["id"], "object": "video.task", "status": "queued",
             "progress": 10, "created_at": task["created_at"]}
 
@@ -2883,14 +2938,24 @@ def admin_tasks(limit: int = 50, _=Depends(auth)):
 
 @app.delete("/admin/tasks/{tid}")
 def del_task(tid: str, _=Depends(auth)):
-    if not store.delete_task(tid):
-        raise HTTPException(404, "任务不存在")
+    with _video_wait_lock:
+        task = store.get_task(tid)
+        if not store.delete_task(tid):
+            raise HTTPException(404, "任务不存在")
+        if task and task.get("status") == "waiting_quota":
+            video_daily.remove_pending(CFG.data_dir, tid)
     return {"deleted": True}
 
 
 @app.post("/admin/tasks/clear")
 def clear_tasks(payload: dict = Body(default={}), _=Depends(auth)):
-    return {"removed": store.clear_tasks(int(payload.get("keep") or 0))}
+    with _video_wait_lock:
+        waiting = [t["id"] for t in list(store.tasks.values()) if t.get("status") == "waiting_quota"]
+        removed = store.clear_tasks(int(payload.get("keep") or 0))
+        for tid in waiting:
+            if not store.get_task(tid):
+                video_daily.remove_pending(CFG.data_dir, tid)
+        return {"removed": removed}
 
 
 @app.get("/admin/media")
@@ -3432,6 +3497,8 @@ async def admin_repo_push(payload: dict = Body(default={}), _=Depends(auth)):
 
 @app.on_event("startup")
 async def _startup():
+    video_daily.seed_history(store)
+    asyncio.create_task(_video_wait_loop())
     for task in list(store.tasks.values()):
         if task.get("kind") in ("image", "video") and task.get("status") in ("queued", "processing"):
             store.update_task(task["id"], status="failed", error="服务重启中断了任务，请重新提交")

@@ -461,6 +461,9 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Config && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.isBatchRoot && props.node.type === CanvasNodeType.Image) return <ImageNodeContent {...props} />;
     if (props.node.type === CanvasNodeType.Text && props.node.metadata?.texts?.length && (props.node.metadata.status !== "error" || props.node.metadata.texts.some((text) => text.content))) return <TextContent {...props} />;
+    if (props.node.metadata?.status === "loading" && props.node.metadata.videoResumeDay && props.node.metadata.videoTaskId) {
+        return <QuotaWait day={props.node.metadata.videoResumeDay} taskId={props.node.metadata.videoTaskId} />;
+    }
     if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} />;
     if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
 
@@ -502,6 +505,22 @@ function GroupNodeContent({ node, theme, groupChildCount }: NodeContentRendererP
             </div>
         </div>
     );
+}
+
+function QuotaWait({day,taskId}:{day:string;taskId:string}) {
+    const [note,setNote]=useState("");
+    return <div className="flex h-full flex-col items-center justify-center gap-2 px-2 text-center text-xs text-amber-500">
+        <strong>今日视频次数已用完</strong>
+        <span>{day} 自动尝试续生成</span>
+        {note ? <span>{note}</span> : <button className="rounded border px-2 py-1" onPointerDown={e=>e.stopPropagation()} onClick={async e=>{
+            e.stopPropagation();
+            try {
+                const res=await fetch("/muse2api/v1/videos/"+encodeURIComponent(taskId)+"/cancel-wait",{method:"POST"});
+                if(!res.ok) throw Error();
+                setNote((await res.json()).cancelled?"已取消等待":"任务状态已变化，请检查");
+            } catch {setNote("取消失败，请检查服务");}
+        }}>取消次日续生成</button>}
+    </div>;
 }
 
 function LoadingContent({ theme }: Pick<NodeContentRendererProps, "theme">) {

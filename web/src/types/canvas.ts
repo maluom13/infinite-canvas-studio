@@ -89,6 +89,7 @@ export type CanvasNodeMetadata = {
     /** 视频节点首帧封面（image: 前缀的 storageKey），没有它播放前是黑块 */
     posterKey?: string;
     videoTaskId?: string;
+    videoResumeDay?: string;
     videoTaskProvider?: "openai" | "gemini";
     groupId?: string;
     organizeProject?: string;
