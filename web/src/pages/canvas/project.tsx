@@ -77,6 +77,7 @@ import { applyCustomLyricsToSegments, buildMusicDirectorPrompt, buildMusicFallba
 import { MusicVideoPanel } from "@/components/canvas/music-video-panel";
 import {
     buildProductBriefExtras,
+    charmCampaign,
     buildProductKeyframePrompt,
     buildProductMotionPrompt,
     buildProductProductionParams,
@@ -3720,6 +3721,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     ? text.replace(/，?台词：[^。\n]+[。]?/g, "，无对白，纯写实环境与动作声效。")
                     : text;
             const userEditedShots = !randomOverride && autoDraftOpen && autoDraftShots.length === segmentCount && autoDraftShots.every((item) => item.prompt.trim().length > 0);
+            if (directorPlan && isProductRun && !boardOverride && !userEditedShots && !creatorMemory.trim()) {
+                const campaign = charmCampaign(effTvcName,segmentCount,effectiveShotSeconds,ugc);
+                if (campaign) directorPlan = {...directorPlan, shots:campaign};
+            }
             const rawShots = boardOverride?.length
                 ? boardOverride.map((card, index) => {
                       const camTag = [card.shotScale, card.cameraAngle, card.cameraMove].filter(Boolean).join(" · ");
@@ -4377,7 +4382,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             if (resumeFailed) jobsStore.updateJob(jobId,{onContinue:resumeFailed,continueLabel:"继续生成"});
             message.error(err);
         }
-    }, [resumeProduct, modal, inspectProduct, productEngine, creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [ugc, creatorMemory, resumeProduct, modal, inspectProduct, productEngine, creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const openDirectorBoard = useCallback(async (forceReplan = false) => {
@@ -4447,8 +4452,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     segments: segCount,
                     shotSeconds: autoShotSeconds,
                 });
-                setAutoDirectorPlan(plan);
-                shots = plan.shots;
+                shots = (!creatorMemory.trim() && charmCampaign(tvcProductName,segCount,autoShotSeconds,ugc)) || plan.shots;
+                setAutoDirectorPlan({...plan,shots});
             } else if (autoFilmMode === "music" && mvAnalysis) {
                 const effectiveSegs = mvCustomLyrics.trim()
                     ? applyCustomLyricsToSegments(mvAnalysis.segments, mvCustomLyrics).segments
@@ -4517,7 +4522,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         } finally {
             setAutoPlanning(false);
         }
-    }, [creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, mvAnalysis, mvTrackFile, mvTrackNodeId, mvStartOffsetSec, mvCustomLyrics, mvMode, autoGenre, autoVisualStyle, autoRatio, autoShotSeconds, autoCharacters, autoSegments, boardCards.length, analyzeMvTrack, message]);
+    }, [ugc, creatorMemory, creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvTrackName, mvAnalysis, mvTrackFile, mvTrackNodeId, mvStartOffsetSec, mvCustomLyrics, mvMode, autoGenre, autoVisualStyle, autoRatio, autoShotSeconds, autoCharacters, autoSegments, boardCards.length, analyzeMvTrack, message]);
 
     const generateBoardKeyframe = useCallback(async (cardId: string, snapshot?: StoryboardCardState[]) => {
         const list = snapshot || boardCards;

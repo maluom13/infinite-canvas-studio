@@ -452,8 +452,28 @@ export function buildProductTvcDirectorPrompt(options: {
     ].join("\n");
 }
 
+/** 挂件品牌片沿同一条光线从桌面转入随身使用。手工分镜和真人带货不走此路径。 */
+export function charmCampaign(name: string, count: number, seconds: number, ugc: boolean): DirectorShot[] | undefined {
+    if (ugc || !isProductCharm(name) || count < 3 || count > 6) return;
+    const setups = [
+        ["桌面揭晓","全景","垂直俯拍","向右短移","商品平放在浅色桌面左下方，挂环朝右上方，整体沿对角线展开，占画幅一半，接触阴影紧贴桌面","窗框投影慢慢退到画外，镜头横移到挂环处停下"],
+        ["连接细节","微距","贴桌侧拍","固定机位","只拍挂环与挂件相接处，圆弧横穿画面，连接处占画幅八成，主体下部完全出框","焦点从前沿滑到连接处，窄高光沿圆弧掠过后消退"],
+        ["正面印记","大特写","斜俯拍","缓慢推近","只见挂件正面最有辨识度的原有图案，左右边缘裁出画外，挂环不入镜","微推到图案边界，停在明暗分界处，商品保持静止"],
+        ["侧面轮廓","近景","桌面低角度","向左侧移","商品静卧，沿桌面看向侧缘，薄亮边从左向右延伸，远处桌面虚化","镜头贴近桌面滑过侧缘，轮廓与投影逐渐错开"],
+        ["随包出行","中景","侧前方","固定机位","挂环已经扣在素色帆布包拉链上，包占右侧三分之二，挂件垂在左边缘，拉链与挂环连接清楚","包身轻晃，挂件随之摆动一次，靠重力回落，连接处始终固定"],
+        ["玄关收尾","环境远景","平视","平稳后拉","同一帆布包靠在玄关木凳右端，挂件仍扣在包侧拉链上，占画高四分之一，左侧是窗光照亮的空墙","后拉露出凳脚和地面上的窗影，商品始终清晰，最后一秒留白停稳"],
+    ];
+    const order = [[0,1,4],[0,1,4,5],[0,1,2,4,5],[0,1,2,3,4,5]][count-3];
+    return order.map((id,i)=>{
+        const [beatRole,shotScale,cameraAngle,cameraMove,opening,action]=setups[id];
+        return {title:"镜"+(i+1)+"·"+beatRole,beatRole,shotScale,cameraAngle,cameraMove,
+            prompt:["【起始画面】"+opening+"。","【静物广告】同一件"+name+"，左侧柔和窗光。全程只拍物品，真人、手和倒影中的人均不入镜，挂件自身图案不变。",
+                "0-"+seconds+"秒："+action+"。"].join("\n")};
+    });
+}
+
 export function isProductCharm(name: string) {
-    return /钥匙扣|钥匙链|挂件|包挂|挂饰/.test(name);
+    return /钥匙扣|钥匙链|钥匙圈|钥匙环|挂件|包挂|挂饰/.test(name);
 }
 
 /** 使用同一组实物约束生成首帧和动作，避免把整条广告的描述重复塞给每镜。 */
@@ -569,6 +589,12 @@ export function buildProductKeyframePrompt(options: {
     const { shot, index, total, productName, sellingPoints, tone, visualStyle, ratio } = options;
     const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
     const styleMeta = visualStyleMeta(visualStyle);
+    const still = shot.prompt.match(/【静物广告】([^\n【]+)/)?.[1];
+    if (still) return [
+        ratio + " 商品摄影，第" + (index+1) + "/" + total + "镜。单幅照片，" + shot.shotScale + "，" + shot.cameraAngle + "。",
+        shot.prompt.split("【静物广告】")[0].trim(), still,
+        "只参考原图商品的形状、颜色、部件和比例，按上面的要求重新摆放和裁切。不要沿用原图悬挂位置或背景，不为展示全貌而缩小局部。无叠字、水印或拼图。",
+    ].join("\n");
     const filmStyle = options.filmStyle?.trim().slice(0,240);
     const cam = [shot.shotScale, shot.cameraAngle].filter(Boolean).join(" · ");
     const opening = shot.prompt.match(/【起始画面】([^\n【]+)/)?.[1]?.trim() || shot.prompt.split(/\n|(?=【)/)

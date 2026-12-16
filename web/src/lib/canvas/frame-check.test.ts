@@ -26,3 +26,7 @@ test("评分只接受范围内整数，保留复核状态",()=>{
         assert.equal(result.score,[0,89,100].includes(score)?score:undefined);
     }
 });
+
+test("同色近似构图在提交视频前提示",()=>{
+    assert.equal(similarFrames([base,{...base,dhash:"1".repeat(10)+"0".repeat(54)}]).length,1);
+});

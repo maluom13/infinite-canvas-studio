@@ -13,7 +13,7 @@ export function museMotion(input:{
     const timing=/(?:^|\n)\s*\d+(?:\.\d+)?\s*[-–~至]\s*\d+(?:\.\d+)?\s*秒/.test(prompt);
     const body=lines.filter(line=>{
         if(line.includes("@[node:"))return true;
-        if(timing && /^【起始画面】/.test(line)) return false;
+        if(timing && animal && /^【起始画面】/.test(line)) return false;
         return !/^(场景：|【商业摄影规格】|【物理与运镜约束】|【单镜连贯动作】)/.test(line);
     });
     const role=animal ? (total===1?"完整呈现一个自然行为。":index===0?"先让观众注意到视线或姿态的改变。":index===total-1?"让动物与周围环境的关系清楚可见，动作自然结束。":"让观众看清动作产生的细微变化。") : total===1?"突出商品最易辨认的外形，最后稳住。":
@@ -31,6 +31,7 @@ export function museMotion(input:{
         "减少一半运镜幅度，将视觉变化集中在焦点从前缘到主体的过渡。",
         "沿原方向起步，前段完成主要位移，后段放缓，让观众看清细节。",
     ];
+    if (!animal) body.push("延续实际首帧的构图与场景，首帧没有的人脸、手和道具不得入镜。");
     const anchor=input.anchor?.trim();
     return [
         ...body.map(line=>seconds!==15 ? line : line

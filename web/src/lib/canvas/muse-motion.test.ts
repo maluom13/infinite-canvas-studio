@@ -43,3 +43,23 @@ test("活体三镜展示不同动作，15 秒保持单镜，动物造型商品�
     });
     assert.match(buildProductTvcDirectorPrompt({...opts,productName:"鹦鹉钥匙扣"}),/商品广告摄影师/);
 });
+
+test("挂件品牌片首帧和实际视频稿使用同一构图，保留真人带货入口",async()=>{
+    const {charmCampaign,buildProductKeyframePrompt}=await import("./product-tvc");
+    const name="黑色公仔钥匙扣";
+    assert.equal(charmCampaign(name,4,10,true),undefined);
+    for(const total of [3,4,5,6]){
+        const shots=charmCampaign(name,total,10,false)!;
+        assert.equal(new Set(shots.map(s=>s.beatRole)).size,total);
+        shots.forEach((shot,index)=>{
+            const still=buildProductKeyframePrompt({shot,index,total,productName:name,sellingPoints:"人物举起商品",tone:"fresh",visualStyle:"realistic",ratio:"9:16"});
+            const opening=shot.prompt.split("\n")[0];
+            assert.ok(still.includes(opening));
+            assert.doesNotMatch(still,/人物举起商品/);
+            const prompt=buildProductMotionPrompt(shot,name,"","",10,"9:16");
+            const video=museMotion({prompt,index,total,take:1,seconds:10,automatic:true});
+            assert.ok(video.includes(opening));
+            assert.match(video,/首帧没有的人脸、手和道具不得入镜/);
+        });
+    }
+});
