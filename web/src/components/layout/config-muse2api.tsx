@@ -32,6 +32,7 @@ type Account = {
     expiresAt?: number | null;
     expiresEstimated?: boolean;
     useCount?: number;
+    videoHistoryOnly?: boolean;
     videoDays?: {day:string;success:number;firstLimit?:string;atLimit?:number}[];
     lastUsed?: number | null;
     note?: string;
@@ -129,6 +130,16 @@ export function ConfigMuse2api() {
     // 老版本安装包自带的 Muse Canvas：还在占 18610 就会和新通道打架
     const [legacy, setLegacy] = useState<LegacyInfo>({});
     const [setup, setSetup] = useState<SetupState>({});
+    const [openingAccount,setOpeningAccount]=useState("");
+    const openMuseAccount=async (id:string)=>{
+        setOpeningAccount(id);
+        try {
+            const result=await fetch("/muse2api/account/window?id="+encodeURIComponent(id),{method:"POST",headers:{"X-Canvas-Local":"1"}});
+            const data=await result.json();
+            setMessage(data.ok ? "已打开独立 Edge 窗口。若会话已失效，请重新登录。查看后直接关闭窗口即可。" : data.error || "无法打开账号");
+        } catch { setMessage("无法连接画布的浏览器服务"); }
+        finally {setOpeningAccount("");}
+    };
     const [accounts, setAccounts] = useState<Account[]>([]);
     const [stats, setStats] = useState<Stats | null>(null);
     // 账号卡片排序：默认按「剩余额度多的排前面」，也可以按剩余有效期、最近使用排
@@ -803,13 +814,13 @@ export function ConfigMuse2api() {
                             {account.videoDays?.length ? (
                                 <details className="text-xs">
                                     <summary className="cursor-pointer">
-                                        今日视频成功 <strong>{account.videoDays[0].success}</strong> 条 · {account.videoDays[0].firstLimit
+                                        {account.videoHistoryOnly ? "今日视频成功（任务记录）" : "今日视频成功"} <strong>{account.videoDays[0].success}</strong> 条 · {account.videoDays[0].firstLimit
                                             ? <span className="text-amber-500">首次限额 {account.videoDays[0].firstLimit}（当时成功 {account.videoDays[0].atLimit} 条）</span>
                                             : "未记录到今日限额"} · 查看记录
                                     </summary>
                                     <div className="mt-2 space-y-1 rounded-md border p-2">
                                         {account.videoDays.map(row=><div key={row.day}>{row.day}　成功 {row.success} 条　{row.firstLimit ? "首次限额 "+row.firstLimit+" · 当时成功 "+row.atLimit+" 条" : "未记录限额"}</div>)}
-                                        <p className="opacity-70">按本机日期，保留最近 7 个有记录的日期（含今天）。从更新生效起统计本机 Muse 返回的视频，含测试和候选，不含官网操作。首次限额时的条数不代表官方上限。</p>
+                                        <p className="opacity-70">按本机日期，保留最近 7 个有记录的日期（含今天）。{account.videoHistoryOnly ? "按最近 1000 条本机任务估算，已删除或未记录的任务不计入。" : "统计本机 Muse 返回的视频，含测试和候选，不含官网操作。"}首次限额时的条数不代表官方上限。</p>
                                     </div>
                                 </details>
                             ) : <div className="text-xs opacity-60">暂无视频统计，请确认 Muse 服务已更新并重启。</div>}
@@ -883,6 +894,8 @@ export function ConfigMuse2api() {
                                 >
                                     {testingId === account.id ? "测试中" : "检查登录"}
                                 </Button>
+                                <Button size="small" loading={openingAccount===account.id} disabled={!account.id || Boolean(openingAccount)}
+                                    onClick={()=>void openMuseAccount(account.id!)}>打开 Muse</Button>
                                 {mediaButton(account)}
                                 <Button
                                     size="small"

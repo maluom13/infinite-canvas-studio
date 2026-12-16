@@ -250,6 +250,8 @@ function normalizeQuota(quota: Record<string, unknown> | null | undefined) {
 }
 
 /** 把 Muse2API 的账号字段整理成前端要的形状：状态、有效期、额度都在一处。 */
+import { legacyVideoDays } from "./muse-video-history";
+
 function normalizeAccount(account: RawAccount) {
     const expiresAt = typeof account.expires_at === "number" ? account.expires_at : null;
     const expired = Boolean(expiresAt && expiresAt * 1000 <= Date.now());
@@ -1089,6 +1091,19 @@ export function muse2apiBridge(): Plugin {
                     const payload = (await response.json().catch(() => ({}))) as { accounts?: RawAccount[]; stats?: Record<string, unknown>; detail?: string };
                     if (!response.ok) return reply(res, response.status, { error: payload?.detail || `Muse2API 返回 ${response.status}` });
                     const accounts = (payload.accounts || []).map(normalizeAccount);
+                    if (accounts.some(a=>!a.videoDays?.length)) {
+                        try {
+                            const history = await callAdmin(base,key,"/admin/tasks?limit=1000",{},4000);
+                            const data = history.ok ? await history.json() : null;
+                            if (Array.isArray(data?.tasks)) {
+                                for (const account of accounts) {
+                                    if (!account.videoDays?.length) Object.assign(account, {
+                                        videoDays: legacyVideoDays(data.tasks,account.id), videoHistoryOnly: true,
+                                    });
+                                }
+                            }
+                        } catch { /* The account list remains available if history cannot be read. */ }
+                    }
                     const upstream = payload.stats || {};
                     const usable = accounts.filter(
                         (account) => isMuseAccountUsable(account),
@@ -1227,6 +1242,32 @@ export function muse2apiBridge(): Plugin {
             });
 
             // 弹登录：启动官方助手脚本，它会开一个独立浏览器等用户登录
+            server.middlewares.use("/muse2api/account/window", async (req,res) => {
+                if (req.method !== "POST" || !isLocalRequest(req) || req.headers["x-canvas-local"] !== "1")
+                    return reply(res,403,{error:"仅允许本机画布打开账号"});
+                const id=new URL(req.url || "/", "http://localhost").searchParams.get("id") || "";
+                if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) return reply(res,400,{error:"账号无效"});
+                const home=findMuse2apiHome();
+                if (!home) return reply(res,404,{error:"未找到 Muse 服务"});
+                const python=["publisher/venv","venvs/flow"].map(p=>resolve(canvasStateDir(),p,"Scripts/python.exe")).find(p=>existsSync(p));
+                if (!python) return reply(res,503,{error:"请先安装画布的浏览器组件"});
+                const file=resolve(readEnv(museDataHome()).MUSE2API_KEY ? museDataHome() : home,"data/accounts.json");
+                const status=await new Promise<string>(done=>{
+                    const child=spawn(python,["-B",resolve(here,"muse-account-window.py"),file,id],{
+                        windowsHide:true,stdio:["ignore","pipe","ignore"],detached:true,
+                        env:{...process.env,TEMP:canvasStateDir(),TMP:canvasStateDir()},
+                    });
+                    const timer=setTimeout(()=>done("timeout"),30000);
+                    const finish=(s:string)=>{clearTimeout(timer);done(s);};
+                    child.once("error",()=>finish("failed"));
+                    child.stdout.once("data",buf=>finish(String(buf).trim()));
+                    child.once("close",()=>finish("closed"));
+                    child.unref();
+                });
+                if(status==="opened") return reply(res,200,{ok:true});
+                return reply(res,503,{error:status==="missing"?"未找到该账号的会话，请重新登录":status==="network"?"已打开窗口，Muse 加载失败，请检查该账号网络或代理":"打开失败，请检查 Edge 和画布浏览器组件"});
+            });
+
             server.middlewares.use("/muse2api/login", (req, res) => {
                 if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
                 if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });

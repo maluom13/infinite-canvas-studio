@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.23.69',
+    [string]$Version = 'v0.23.70',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart,
@@ -495,6 +495,8 @@ if ($after -eq $Version) {
     Write-Warn2 "程序目录的 VERSION 是 $after，与目标 $Version 不一致"
 }
 
+}
+
 # ---------------------------------------------------------------------------
 # 5.2 同步 Muse2API 程序文件
 # vendor\muse2api 会随版本更新，但运行目录 muse2api 只在首次安装 / 修复时被拷贝一次。
@@ -518,8 +520,8 @@ if ((Test-Path -LiteralPath (Join-Path $vendorMuse 'app.py')) -and (Test-Path -L
         }
     }
     & robocopy.exe $vendorMuse $runtimeMuse /E /NFL /NDL /NJH /NJS /NP /XF .env /XD data venv __pycache__ logs | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw 'Muse2API 程序文件同步失败' }
     Write-Ok 'Muse2API 程序文件已同步（数据与 venv 未动）'
-}
 }
 
 # ---------------------------------------------------------------------------
