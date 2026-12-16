@@ -93,6 +93,7 @@ import {
 } from "@/lib/canvas/product-tvc";
 import { ProductTvcPanel } from "@/components/canvas/product-tvc-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
+import { productBatches, resumeState } from "@/lib/canvas/product-resume";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
 import { PromoFilmDialog, type MediaPickerMode, type MediaPickerResult, type PromoFilmItem } from "@/components/canvas/promo-film-dialog";
@@ -2599,6 +2600,73 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
     }, [autoPremise, autoSegments, autoShotSeconds, autoGenre, autoVisualStyle, autoCharacters, effectiveConfig, message]);
 
+    const resumeBusy = useRef(false);
+    const resumeProduct = useCallback(function resume(ids: string[], jobId: string, plan: DirectorPlan | null = null) {
+        const jobs = useCanvasJobsStore.getState();
+        const read = () => {
+            if (loadedProjectIdRef.current !== projectId || !generateNodeRef.current) throw Error("请回到原画布再继续");
+            const batch = productBatches(nodesRef.current, connectionsRef.current).find(g => g.length === ids.length && g.every((s,i) => s.cfg.id === ids[i]));
+            if (!batch) throw Error("原分镜或连线不完整，请检查首帧和生成配置");
+            const state = resumeState(batch);
+            const active = new Set([...generationRequestsRef.current.values()].map(r => r.originNodeId));
+            if (state.busy || batch.some(s => active.has(s.frame.id) || active.has(s.cfg.id))) throw Error("还有镜头正在生成，请等当前任务结束");
+            return { batch, ...state };
+        };
+        const run = async (approved: ReturnType<typeof read>) => {
+            if (resumeBusy.current) return;
+            resumeBusy.current = true;
+            setAutoFilmOpen(false);
+            jobs.startJob(jobId, "商品大片 TVC · " + ids.length + " 段", "核对已有素材");
+            try {
+                for (const item of approved.missing) {
+                    const i = item.index - 1;
+                    const current = read();
+                    if (current.takes[i].length) continue;
+                    const {frame,cfg} = current.batch[i];
+                    if (current.frames.includes(current.batch[i])) {
+                        if (!approved.frames.some(s => s.frame.id === frame.id) || !frame.metadata?.prompt) throw Error("请先检查第 " + item.index + " 镜首帧");
+                        jobs.updateJob(jobId, {detail: "补第 " + item.index + " 镜首帧"});
+                        await generateNodeRef.current!(frame.id, "image", frame.metadata.prompt);
+                        await new Promise(r => setTimeout(r,350));
+                    }
+                    const ready = read();
+                    if (ready.takes[i].length) continue;
+                    if (ready.frames.some(s => s.index === item.index)) throw Error("第 " + item.index + " 镜首帧未就绪，已暂停");
+                    const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt;
+                    if (!prompt) throw Error("缺少第 " + item.index + " 镜提示词");
+                    jobs.updateJob(jobId, {detail: "补第 " + item.index + " 镜视频", progress: Math.round(80*i/ids.length)});
+                    await generateNodeRef.current!(cfg.id, "video", prompt);
+                    await new Promise(r => setTimeout(r,350));
+                    if (!read().takes[i].length) throw Error("第 " + item.index + " 镜未完成，请查看视频节点原因，已保留其他镜头");
+                }
+                const {batch,takes,missing} = read();
+                if (missing.length) throw Error("素材已变化，请重新确认缺镜");
+                const first = batch[0].cfg;
+                const sceneText = plan?.title || first.title;
+                const shots = batch.map(({cfg}) => ({title: cfg.title, prompt: cfg.metadata?.composerContent || cfg.metadata?.prompt || ""}));
+                filmSelectContextRef.current = {sceneText, shots, genre: detectFilmGenre(sceneText), startX:first.position.x, startY:first.position.y,
+                    imgWidth:NODE_DEFAULT_SIZE[CanvasNodeType.Image].width, jobId, directorPlan:plan};
+                setFilmSelectSegments(shots.map((s,i) => ({segmentIndex:i, title:s.title, takes:takes[i]})));
+                setFilmSelectOpen(true);
+                jobs.updateJob(jobId,{detail:"镜头已齐，请挑片合成",progress:86});
+            } catch (e) {
+                jobs.failJob(jobId, e instanceof Error ? e.message : "补镜失败");
+                jobs.updateJob(jobId,{onContinue:()=>resume(ids,jobId,plan),continueLabel:"继续生成"});
+            } finally {
+                resumeBusy.current = false;
+            }
+        };
+        try {
+            if (resumeBusy.current) throw Error("正在补镜，请勿重复提交");
+            const state = read();
+            modal.confirm({
+                title:"继续商品大片 · 已有 " + (ids.length-state.missing.length) + "/" + ids.length + " 镜视频",
+                content:<div>{state.missing.length ? "将补 " + state.frames.length + " 张首帧，并为第 " + state.missing.map(s=>s.index).join("、") + " 镜各生成一条视频，消耗模型额度。若已达每日上限，请恢复后再继续。" : "无需重新生成。"} 保留已有素材，完成后手动挑片，沿用当前合成设置。</div>,
+                okText:state.missing.length ? "确认补镜" : "挑片合成", cancelText:"取消", onOk:()=>{void run(state);},
+            });
+        } catch(e) { message.warning(e instanceof Error ? e.message : "无法继续"); }
+    }, [projectId,modal,message]);
+
     const finalizeSmartFilm = useCallback(
         async (
             ordered: CanvasNodeData[],
@@ -3368,6 +3436,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                   : "智能成片：正在规划电影分镜与角色设定…",
             0,
         );
+        let resumeFailed: (()=>void) | undefined;
         try {
             let directorPlan: DirectorPlan | null = !randomOverride && autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
             if (!directorPlan) {
@@ -3876,6 +3945,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         // 商品大片必须走「首帧图生视频 (frames)」强锁商业首帧，避免全能参考模式被文字漂移成无关物品
                         videoMode: isProductRun ? "frames" : "reference",
                         requiresProductFrame: isProductRun || undefined,
+                        productBatch: isProductRun ? { id: jobId, index: index + 1, total: shots.length } : undefined,
                         size: targetVideoSize,
                         seconds: String(effectiveShotSeconds),
                         prompt: fullSeg,
@@ -3888,6 +3958,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return created;
             });
             setNodes((prev) => [...prev, ...configs]);
+            if (isProductRun && mvKeyframeNodes.length === configs.length) resumeFailed = () => resumeProduct(configs.map(c=>c.id),jobId,directorPlan);
             setConnections((prev) => [
                 ...prev,
                 ...configs.flatMap((cfg, idx) => {
@@ -3925,7 +3996,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 if (missing.length) {
                     const failedFrame = mvKeyframeNodes[missing[0]-1];
                     const reason = nodesRef.current.find(n=>n.id===failedFrame?.id)?.metadata?.errorDetails;
-                    throw new Error(`第 ${missing.join("、")} 镜首帧未就绪。${reason ? "第 "+missing[0]+" 镜原因："+String(reason).slice(0,100)+"。" : ""}已保留成功图片，本轮未提交视频。请仅补齐缺图，再从配置节点生成视频。`);
+                    throw new Error(`第 ${missing.join("、")} 镜首帧未就绪。${reason ? "第 "+missing[0]+" 镜原因："+String(reason).slice(0,100)+"。" : ""}已保留成功图片，本轮未提交视频。请点「继续生成」补齐缺镜。`);
                 }
             }
             const anchors:string[]=[];
@@ -3992,7 +4063,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 });
                 message.info("已跳过当前等待，正在用已生成的视频继续下一步…");
             };
-            jobsStore.updateJob(jobId, { onContinue: handleSkipAndContinue, continueLabel: "继续执行" });
+            jobsStore.updateJob(jobId, { onContinue: handleSkipAndContinue, continueLabel: "跳过等待" });
 
             if (allHaveOwnKeyframe && videoConcurrency > 1) {
                 // 首帧先行 MV / 商品大片模式：每段已有独立首帧图，不依赖前一段尾帧 → 全部分段与候选直接打平进多账号并发池！
@@ -4232,6 +4303,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
                 const err = museRun ? "Muse 尚无可用片段，未自动重发。请先核对任务记录，再重试缺失镜头。" : "一段都没生成成功，检查图片/视频模型配置后重试";
                 jobsStore.failJob(jobId, err);
+                if (resumeFailed) jobsStore.updateJob(jobId,{onContinue:resumeFailed,continueLabel:"继续生成"});
                 message.error(err);
                 return;
             }
@@ -4302,9 +4374,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
             hide();
             const err = error instanceof Error ? error.message : "智能成片失败";
             jobsStore.failJob(jobId, err);
+            if (resumeFailed) jobsStore.updateJob(jobId,{onContinue:resumeFailed,continueLabel:"继续生成"});
             message.error(err);
         }
-    }, [modal, inspectProduct, productEngine, creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+    }, [resumeProduct, modal, inspectProduct, productEngine, creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
 
     const openDirectorBoard = useCallback(async (forceReplan = false) => {
@@ -8914,6 +8987,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         {autoFilmMode === "product" && (
                             <div className="w-full border-t border-current/10 py-2 text-left text-sm">
+                                {autoFilmOpen && <Select className="mb-2 w-full" placeholder="继续已有任务 · 补镜 / 挑片合成" value={null}
+                                    notFoundContent="当前画布未找到连线完整的商品分镜"
+                                    options={productBatches(nodes,connections).reverse().map(g=>{
+                                        const state=resumeState(g);
+                                        return {value:g[0].cfg.id,label:g[0].cfg.title+" · 已有 "+(g.length-state.missing.length)+"/"+g.length+" 镜视频 · "+g[0].cfg.id.slice(-5)+(state.busy?" · 生成中":"")};
+                                    })}
+                                    onChange={(id:string)=>{
+                                        const group=productBatches(nodes,connections).find(g=>g[0].cfg.id===id);
+                                        if(group) resumeProduct(group.map(s=>s.cfg.id),"recover-"+id);
+                                    }} />}
                                 {autoSegments} 段 · 每段 {filmShotDuration(autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model, autoShotSeconds)} 秒 · 约 {autoSegments * filmShotDuration(autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model, autoShotSeconds)} 秒
                                 <span className="ml-3 font-medium">预计生成 {autoSegments * autoTakes} 条候选视频</span>
                             </div>

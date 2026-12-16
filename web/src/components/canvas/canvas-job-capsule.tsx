@@ -128,12 +128,12 @@ function JobRow({
                     </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                    {job.status === "running" && job.onContinue ? (
+                    {job.status !== "done" && job.onContinue ? (
                         <button
                             type="button"
                             onClick={job.onContinue}
                             className="inline-flex h-6 items-center gap-1 rounded-md bg-amber-500/15 px-2 text-[11px] font-medium text-amber-600 transition hover:bg-amber-500/25 dark:text-amber-300"
-                            title="跳过当前卡住的等待，直接用已生成的视频继续下一步"
+                            title={job.status === "error" ? "保留成功素材，只补缺镜" : "跳过当前卡住的等待，直接用已生成的视频继续下一步"}
                         >
                             <FastForward className="size-3" />
                             {job.continueLabel || "继续执行"}

@@ -70,6 +70,7 @@ export type CanvasNodeMetadata = {
     watermark?: string;
     videoMode?: string;
     requiresProductFrame?: boolean;
+    productBatch?: { id: string; index: number; total: number };
     videoShot?: string;
     audioVoice?: string;
     audioFormat?: string;
