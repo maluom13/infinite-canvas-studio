@@ -3169,10 +3169,20 @@ const loadedProjectIdRef = useRef<string | null>(null);
     useEffect(() => {
         if (autoFilmOpen) setProductEngine(readAgentEngine());
     }, [autoFilmOpen]);
+    const resetProductImageContext = (selected: boolean) => {
+        productRequest.current++;
+        narrationVariation.current++;
+        setTvcRecognizing(false);
+        setTvcRecognizeNote(selected ? "已保留现有文案和设置。可手动编辑，或点「AI 自动填写」按新图更新。" : "");
+        setTvcAppearance("");
+        setAutoDraftOpen(false);
+        setAutoDirectorPlan(null);
+        setBoardCards([]);
+    };
     const recognizeTvcProduct = useCallback(
-        async (source?: { file?: File | null; nodeId?: string }) => {
-            const file = source?.file !== undefined ? source.file : tvcImageFile;
-            const nodeId = source?.nodeId !== undefined ? source.nodeId : tvcImageNodeId;
+        async () => {
+            const file = tvcImageFile;
+            const nodeId = tvcImageNodeId;
             if (!file && !nodeId) {
                 message.warning("请先上传商品图或选择画布图片");
                 return;
@@ -3180,11 +3190,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const request = ++productRequest.current;
             const engineLabel = productEngine === "workbuddy" ? "WorkBuddy" : "Codex";
             narrationVariation.current++;
-            if (source) {
-                setTvcProductName(""); setTvcSellingPoints(""); setTvcScene(""); setTvcAudience(""); setTvcSlogan("");
-                setTvcAppearance(""); setAutoDraftNarration(""); setAutoIntroTitle(""); setTvcCategory("auto");
-                setAutoDraftOpen(false); setAutoDirectorPlan(null); setBoardCards([]);
-            }
             setTvcRecognizing(true);
             setTvcRecognizeNote(engineLabel + " 正在看图并填写广告文案、生成参数与声音设置…");
             try {
@@ -9081,9 +9086,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 <div className="flex flex-wrap items-center gap-3">
                                     <span>识别与审片</span>
                                     <Segmented value={productEngine} options={[{label:"Codex",value:"codex"},{label:"WorkBuddy",value:"workbuddy"}]}
-                                        onChange={v=>{ productRequest.current++; setTvcRecognizing(false); setProductEngine(v as AgentEngine); setTvcRecognizeNote("已切换引擎。上传图片自动填写，已有图片请点「AI 自动填写」。"); }} />
+                                        onChange={v=>{ productRequest.current++; setTvcRecognizing(false); setProductEngine(v as AgentEngine); setTvcRecognizeNote("已切换引擎。需要看图填写时请点「AI 自动填写」。"); }} />
                                 </div>
-                                <p className="text-xs opacity-80">上传原图或选择画布图片后，所选 Agent 自动填写下方表单，可修改后再生成。不会自动提交 Muse 任务。</p>
+                                <p className="text-xs opacity-80">选图仅预览。点「AI 自动填写」后，所选 Agent 才会看图并更新文案和生成设置，不会自动提交 Muse 任务。</p>
                                 <div className="flex flex-wrap items-center gap-3">
                                     <Segmented disabled={tvcRecognizing} value={ugc ? "ugc" : "tvc"} options={[{ label:"品牌广告", value:"tvc" },{ label:"真人带货 UGC", value:"ugc" }]} onChange={v => {
                                         editProductBrief(setUgc, v === "ugc");
@@ -9137,25 +9142,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             onCategoryChange={(value) => editProductBrief(setTvcCategory, value)}
                             onToneChange={(value) => editProductBrief(setTvcTone, value)}
                             onSelectLocalImage={(file) => {
-                                setTvcAppearance("");
+                                resetProductImageContext(true);
                                 setTvcImageFile(file);
                                 setTvcImageNodeId("");
                                 setTvcPreviewUrl(URL.createObjectURL(file));
-                                setAutoDirectorPlan(null);
-                                setBoardCards([]);
-                                void recognizeTvcProduct({ file });
                             }}
                             onSelectCanvasImage={(nodeId) => {
-                                setTvcAppearance("");
+                                resetProductImageContext(Boolean(nodeId));
                                 setTvcImageNodeId(nodeId);
                                 setTvcImageFile(null);
                                 const found = autoImageNodes.find((n) => n.id === nodeId);
                                 setTvcPreviewUrl(found?.metadata?.content || "");
-
-                                setAutoDirectorPlan(null);
-                                setBoardCards([]);
-                                if (nodeId) void recognizeTvcProduct({ file: null, nodeId });
-                                else { productRequest.current++; setTvcRecognizing(false); setTvcRecognizeNote(""); }
                             }}
                             onRecognize={() => void recognizeTvcProduct()}
                             onRandomCopy={() => {
