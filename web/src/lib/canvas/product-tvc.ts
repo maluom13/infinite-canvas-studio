@@ -442,6 +442,7 @@ export function buildProductTvcDirectorPrompt(options: {
         "画幅与质感：" + ratio + "，" + styleMeta.badge + "，" + toneMeta.label + "。布光参考：" + toneMeta.lighting,
         animal ? "同一环境和光源，遵循真实解剖和受力，画面不加字幕。" : "先确定一套拍摄空间、光源方向、色温和商品朝向，贯穿全片。保留原图的比例、材质、颜色、已有图案和商标，不加字幕或新标志。",
         animal ? "保持同一只动物的体型、眼睛、毛色、花纹和可见饰物。先有注意力变化，再观察一个物种特有行为，最后揭示它与环境的关系。不要编造人物、互动对象或叫声。旁白只描述可见行为。" : "按所选镜数分配内容：让观众看清轮廓、真实细节和使用场景，先后次序由商品最有说服力的视觉证据决定。镜数少时合并目的，镜数多时各拍不同细节。",
+        !animal && "品牌片每镜必须有不同的构图和叙事作用。写明首帧主体位置、占比、实际接触面、光源方向和阴影；一次运镜只揭示一个新信息，写清落点。严守指定场景，避免每镜正中悬挂、举到脸旁。除真人带货或用户明确要求外，不安排人物出镜。挂件可用环的弧线、配饰的反光或摆动衔接，玩偶保持实物静态，不让它表演。",
         !animal && segments === 3 ? "三镜须能剪成一条宣传片。可从使用中的结果、局部悬念或整体造型开场，按主体选择。其余两镜补上观众还不知道的细节和使用关系。通过形状、动作落点或反光位置衔接，结尾留出文案位置。禁止三次手持展示。旁白各镜一句，分别对应实物、细节、用途。" : "",
         !animal && "让可见细节承担说服力。硬质表面用反射位置的改变呈现曲面，柔软材料用受力和回弹表现手感。只选择原图与资料能证明的特性。",
         "每镜开头就发生看得见的变化，中间交代动作如何影响主体或周围，结尾给出与开头有区别的画面。相邻镜头不能只换景别重复动作。呼吸、眨眼、浮尘只能陪衬。声音要能在画面或已知场景中找到来源。",
@@ -837,14 +838,26 @@ export function randomizeProductBrief(options: {
 }
 
 /** 发给视觉模型的商品识别 + 商业广告全案规划提示词（Product Identity Sheet + Director TVC Spec）。 */
-const narrationGuide = "用可直接说出口的中文。抓住一个真实生活困扰或小习惯，让一处商品细节回应它。画面已有的颜色、动作、光线不用逐一解说。长短句交替，至少一句短到一口气能说完，留给环境声停顿。避免晨光开头、排比、空泛升华和虚构功效。";
+const narrationGuide = [
+    "品牌短片先找一个只有这件商品才能成立的创意。心里比较三种切入点，舍弃换个商品名照样能用的句子，只交最贴图的一稿。",
+    "从一个能听见的声音、一个意外的比例或两处外形的反差开场。用两处可见细节推动同一件事，末句换个含义回应开头。广告语取自这个转折，读完能想起具体物件。",
+    "声音可以暗示画外空间，旁白补充画面没说出的意思。镜头已展示的颜色、部件不要逐项报读。用短句和停顿给动作留时间，收尾允许只说几个字。",
+    "禁止编造受委屈、自我疗愈等人物经历，不把玩偶表情当用户心情。避开‘小情绪’‘高级感’‘仪式感’‘每一次’等套话，不写虚构功效、品牌或参数。真人带货按用户要求改为自然口语。",
+].join(" ");
 const narrationAngles = [
-    "第一人称生活独白，从一个有点矛盾的日常选择说起，最后回到这个选择。",
-    "跟朋友聊天，用一个具体问题开场，中间给出意料之外又合理的回答，轻松收尾。",
-    "微型故事，用两个不同时间点串起同一件商品，结尾用一个小动作点题。",
-    "俏皮反差，先说一个常见误会，用实际使用细节翻转，末句简短有记忆点。",
-    "极简品牌短句，用一个反复出现的关键词串起四句，每次含义递进，克制收尾。",
+    "声音开场。把与实物有关的一声轻响作为剪辑点，结尾交代声音来自哪里。",
+    "尺度反差。由一处微小的特征引出使用环境，最后一句把两种尺度连起来。",
+    "视觉押韵。找到实物上两处相似或相反的形状，让第二处回答第一处。",
+    "时间推进。用使用前后两个紧邻的瞬间写一个小事件，避免虚构用户体验。",
+    "极简短句。先给一个具体动词，末句再次用它，含义随画面变化。",
 ];
+
+export function productVoiceDirection(script: string) {
+    const lines = script.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+    if (!lines.length) return "";
+    return "已定旁白（仅作剪辑依据，不在画面写字或让人物念出）：" + JSON.stringify(lines).slice(0,1600)
+        + "。按顺序给每句设计可拍的视觉回应，句数与镜数不同时按语义合并或留空镜。让上镜的声音、轮廓或运动落点引出下一镜，不照字面增添道具。";
+}
 
 export function buildProductRecognizePrompt(fileName = ""): string {
     return [
@@ -860,7 +873,7 @@ export function buildProductRecognizePrompt(fileName = ""): string {
             sellingPoints: "只写实物可见的1至3个外观亮点，顿号分隔，≤45字",
             scene: "最契合这件商品气质的电影级拍摄主场景（含光线与空间质感），≤28字",
             audience: "精准目标人群画像，≤18字",
-            slogan: "4~10字一线品牌广告语（兼作片头片名）",
+            slogan: "4~10字，从片中独有的细节或动作提炼，兼作片名，与末句呼应",
             tone: "luxury|fresh|kinetic|studio3d 之一（按商品气质选择）",
             visualStyle: "realistic|pixar3d|anime3d|anime2d|ink|cyberpunk|bwfilm 之一（真人实物选realistic，潮玩3D可选pixar3d）",
             ratio: "16:9 或 9:16（高奢横屏大片选16:9，穿搭种草竖屏选9:16）",
@@ -873,7 +886,7 @@ export function buildProductRecognizePrompt(fileName = ""): string {
             voiceSpeed: "数字0.85、1、1.15或1.25，自然语速为1",
             matchBgm: "布尔值。适合配乐用true，突出原声用false",
             burnSubtitles: "布尔值。通常true，纯视觉展示可用false",
-            narration: narrationGuide + " 每段一句，按所选段数和每段秒数、每秒约3字分配总字数，每行格式为旁白（语气）：台词，用换行分隔。",
+            narration: narrationGuide + " 每段一句，按所选段数和每段秒数、每秒约2字分配总字数，留出环境声和尾镜停顿，每行格式为旁白（语气）：台词，用换行分隔。",
         }),
     ]
         .filter(Boolean)
@@ -1074,10 +1087,11 @@ export function buildProductTvcNarrationPrompt(options: {
     const slogan = (options.slogan || "").trim();
     const appearance = (options.appearance || "").trim();
     const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === (options.tone || "luxury")) || PRODUCT_TONE_OPTIONS[0];
-    const totalSec = Math.max(1, (options.segments || 4) * (options.shotSeconds || 6));
+    const count = options.segments || 4;
+    const totalSec = Math.max(1, count * (options.shotSeconds || 6));
     return [
         `你是一线品牌（Apple / Aesop / Lululemon / 无印良品）首席广告文案导演。`,
-        `请严格根据下方这件商品的真实外观、材质、卖点与使用场景，撰写一段适配 ${totalSec} 秒商业宣传大片（共 4 幕）的中文品牌旁白配音稿：`,
+        `请严格根据下方这件商品的真实外观、材质、卖点与使用场景，撰写一段适配 ${totalSec} 秒商业宣传大片（共 ${count} 镜）的中文品牌旁白配音稿：`,
         `商品名：${name}`,
         appearance ? `商品真实外观特征：${appearance}` : "",
         `核心卖点：${sell}`,
@@ -1090,9 +1104,9 @@ export function buildProductTvcNarrationPrompt(options: {
         narrationGuide,
         narrationAngles[(options.variation ?? 0) % narrationAngles.length],
         options.previous ? "下面是旧稿，仅用于避重，换掉切入点、句式和结尾，保留指定品牌语：" + JSON.stringify(options.previous.slice(0, 800)) : "",
-        "1. 输出 4 行，正文共约 " + totalSec * 3 + " 字，按语义分配，不必等长。",
+        "1. 输出 " + count + " 行，每镜一句，正文共约 " + totalSec * 2 + " 字，按语义分配，不必等长。",
         `2. 每行必须严格以「旁白（情绪语气）：台词」开头（如「旁白（低沉温柔）：...」），严禁硬背参数列表、严禁电商叫卖腔（不要出现“家人们/买它/限时特惠”）；`,
-        `3. 只输出这 4 行台词，不要输出标题、序号或多余解释。`,
+        `3. 只输出这 ${count} 行台词，不要输出标题、序号或多余解释。`,
     ]
         .filter(Boolean)
         .join("\n");

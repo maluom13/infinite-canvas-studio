@@ -144,7 +144,7 @@ test("广告重写按时长分配字数并切换叙述视角", () => {
     }));
     assert.equal(new Set(prompts).size, 5);
     assert.match(prompts[0], /旧开场/);
-    assert.match(prompts[0], /72 字/);
+    assert.match(prompts[0], /48 字/); // 24 秒，按每秒两字给镜头留白
 });
 
 test("商品识别回填声音、字幕和时长，缺失商品资料时禁止随机补写", () => {
@@ -190,4 +190,16 @@ test("六镜广告的本地方案使用独立构图，尾镜不重复开场",()=
             assert.match(plan.shots[5].prompt,/负空间/);
         }
     }
+});
+
+test("广告识别和旁白重写按商品细节与实际镜数规划",async()=>{
+    const {buildProductRecognizePrompt,buildProductTvcNarrationPrompt,productVoiceDirection}=await import("./product-tvc");
+    assert.match(buildProductRecognizePrompt(),/两处可见细节/);
+    for(const segments of [3,4,6]){
+        const prompt=buildProductTvcNarrationPrompt({segments,shotSeconds:6,appearance:"蓝色泪眼，黄色靴子"});
+        assert.ok(prompt.includes("输出 "+segments+" 行"));
+        assert.ok(prompt.includes("黄色靴子"));
+    }
+    assert.equal(productVoiceDirection("  "),"");
+    assert.match(productVoiceDirection("旁白（轻声）：听见钥匙响了吗？"),/听见钥匙响了吗/);
 });

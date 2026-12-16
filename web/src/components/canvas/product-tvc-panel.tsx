@@ -100,7 +100,7 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
                     <strong>商品与广告文案</strong>
                     <div className="flex gap-2">
                         {!productPreviewUrl && <Button size="small" disabled={recognizing} onClick={onRandomProduct}>随机商品</Button>}
-                        <Button size="small" disabled={recognizing} onClick={onRandomCopy} title="保留商品名，更换卖点、场景、人群、广告语和调性">换一版文案</Button>
+                        <Button size="small" disabled={recognizing} onClick={onRandomCopy} title="有图时调用所选 Agent 看图重写广告语和旁白，保留生成设置；无图时按品类随机换文案">换一版文案</Button>
                     </div>
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
