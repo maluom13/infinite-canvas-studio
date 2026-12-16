@@ -95,6 +95,7 @@ import {
 } from "@/lib/canvas/product-tvc";
 import { ProductTvcPanel } from "@/components/canvas/product-tvc-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
+import { museDailyLimit, takeRounds } from "@/lib/canvas/muse-rounds";
 import { productBatches, resumeState } from "@/lib/canvas/product-resume";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
@@ -807,7 +808,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const viewportRef = useRef(viewport);
     const focusAnimRef = useRef<number | null>(null);
-    const generateNodeRef = useRef<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, options?: { parallelSlot?: string }) => Promise<void>) | null>(null);
+    const generateNodeRef = useRef<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, options?: { parallelSlot?: string; onVideoError?: (detail:string)=>void }) => Promise<void>) | null>(null);
     const connectingParamsRef = useRef(connectingParams);
     const connectionTargetNodeIdRef = useRef(connectionTargetNodeId);
     const selectionBoxRef = useRef(selectionBox);
@@ -4096,21 +4097,28 @@ const loadedProjectIdRef = useRef<string | null>(null);
             };
             jobsStore.updateJob(jobId, { onContinue: handleSkipAndContinue, continueLabel: "跳过等待" });
 
-            if (allHaveOwnKeyframe && videoConcurrency > 1) {
-                // 首帧先行 MV / 商品大片模式：每段已有独立首帧图，不依赖前一段尾帧 → 全部分段与候选直接打平进多账号并发池！
-                const flatJobs = configs.flatMap((cfgItem, segIdx) =>
-                    Array.from({ length: targetTakes }, (_, tIdx) => ({ cfgItem, segIdx, take: tIdx + 1 })),
-                );
+            const roundRobin = isProductRun && museRun;
+            let limited = false;
+            const onVideoError = (detail:string) => {
+                if (!roundRobin || !museDailyLimit(detail)) return;
+                limited = true;
+                jobsStore.updateJob(jobId,{detail:"Muse 返回今日视频限额，已暂停新提交，等待在途视频…"});
+            };
+            if (allHaveOwnKeyframe && (videoConcurrency > 1 || roundRobin)) {
+                const rounds = takeRounds(configs,targetTakes,roundRobin);
+                const flatJobs = rounds.flat();
                 let finishedJobs = 0;
                 jobsStore.updateJob(jobId, {
                     detail: `⚡ ${Math.min(videoConcurrency, flatJobs.length)} 个账号并行生成 ${flatJobs.length} 条视频…`,
                     progress: 28,
                 });
-                await runWithConcurrency(
-                    flatJobs,
+                for (const round of rounds) {
+                    if (limited || continueRequested) break;
+                    await runWithConcurrency(
+                    round,
                     videoConcurrency,
                     async ({ cfgItem, segIdx, take }) => {
-                        if (continueRequested) return;
+                        if (continueRequested || limited) return;
                         const cfg = nodesRef.current.find((item) => item.id === cfgItem.id) || cfgItem;
                         const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
                         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -4119,11 +4127,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             if (attempt === 2) await new Promise((resolve) => setTimeout(resolve, 2000));
                             if (continueRequested) break;
                             try {
-                                await gen(cfg.id, "video", takePrompt(prompt,segIdx,take), { parallelSlot: `seg${segIdx}-take${take}-a${attempt}` });
+                                await gen(cfg.id, "video", takePrompt(prompt,segIdx,take), { onVideoError, parallelSlot: `seg${segIdx}-take${take}-a${attempt}` });
                             } catch (attemptErr) {
+                                onVideoError(String(attemptErr));
                                 console.warn(`智能成片：${cfg.title || `镜${segIdx + 1}`} 候选 ${take} 第 ${attempt} 次尝试失败`, attemptErr);
                             }
-                            if (continueRequested) break;
+                            if (continueRequested || limited) break;
                             let produced = candidatesOf(cfg.id).some((n) => !beforeIds.has(n.id));
                             for (let wait = 0; !produced && !continueRequested && wait < 12; wait += 1) {
                                 await new Promise((resolve) => setTimeout(resolve, 500));
@@ -4134,12 +4143,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         if (continueRequested) return;
                         finishedJobs += 1;
                         jobsStore.updateJob(jobId, {
-                            detail: `⚡ 并发出片中：已处理 ${finishedJobs}/${flatJobs.length}，已出片 ${configs.reduce((sum,c)=>sum+candidatesOf(c.id).length,0)} 条…`,
+                            detail: limited ? "Muse 返回今日视频限额，已暂停新提交，等待在途视频…" : `⚡ 并发出片中：已处理 ${finishedJobs}/${flatJobs.length}，已出片 ${configs.reduce((sum,c)=>sum+candidatesOf(c.id).length,0)} 条…`,
                             progress: Math.round(28 + (finishedJobs / Math.max(1, flatJobs.length)) * 57),
                         });
                     },
                     220,
-                );
+                    );
+                }
+                if (limited) await new Promise(resolve=>setTimeout(resolve,350));
                 for (let index = 0; index < configs.length; index += 1) {
                     const cfg = configs[index];
                     const list = candidatesOf(cfg.id);
@@ -4312,6 +4323,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
             hide2();
             jobsStore.updateJob(jobId, { onContinue: undefined, continueLabel: undefined });
+            if (limited && !continueRequested) {
+                if (segmentTakes.length < configs.length) {
+                    throw Error("Muse 今日视频限额，已保留 "+segmentTakes.length+"/"+configs.length+" 镜视频和首帧。次数恢复后点继续生成，仅补缺镜。");
+                }
+                message.info("Muse 今日视频限额，已停止追加候选。每镜都有视频，继续使用已有片段。");
+            }
             if (continueRequested) {
                 // 跳过等待后重新兜底扫一遍所有分段，确保被中断前刚出片的视频也被收入成片/挑片列表
                 const seenSeg = new Set(segmentTakes.map((s) => s.segmentIndex));
@@ -6420,7 +6437,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
 
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, options?: { parallelSlot?: string }) => {
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, options?: { parallelSlot?: string; onVideoError?: (detail:string)=>void }) => {
             const parallelSlot = options?.parallelSlot;
             const reqKey = parallelSlot ? `${nodeId}:${parallelSlot}` : nodeId;
             // 提示词里写 @角色名，就在这里展开成角色锁定段（角色库里有同名卡才生效）
@@ -6923,6 +6940,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             } catch (error) {
                 if (isGenerationCanceled(error)) return;
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                if (mode === "video") options?.onVideoError?.(errorDetails);
                 message.error(errorDetails);
                 setNodes((prev) =>
                     prev.map((node) =>
