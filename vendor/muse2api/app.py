@@ -1360,6 +1360,46 @@ def _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image, 
     raise _hedge_error(errors)
 
 
+def _fast_video_account(tasks, directory, allowed=None):
+    """Rank only complete 15s clips. Ignore queue delays and other accounts' retries."""
+    import mmap
+    from statistics import median
+    from engine import _mp4_duration
+    samples = {}
+    for task in tasks:  # newest first
+        aid = task.get("account")
+        if not aid or (allowed and aid not in allowed) or task.get("kind") != "video":
+            continue
+        if "时长严格为 15 秒" not in (task.get("api_prompt") or ""):
+            continue
+        if task.get("status") not in ("completed", "failed"):
+            continue
+        values = samples.setdefault(aid, [])
+        if values is None or len(values) >= 5:
+            continue
+        if task["status"] == "failed":
+            if not values:
+                samples[aid] = None
+            continue
+        if (task.get("attempt") or 1) != 1:
+            continue
+        try:
+            elapsed = float(task.get("elapsed") or 0)
+            filename = (task.get("result") or {}).get("filename")
+            if elapsed <= 0 or not filename or os.path.basename(filename) != filename:
+                continue
+            with open(os.path.join(directory, filename), "rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                seconds = _mp4_duration(data)
+            if seconds and abs(seconds - 15) <= 0.1:
+                values.append(elapsed)
+            elif not values:
+                samples[aid] = None
+        except (OSError, ValueError, TypeError, OverflowError):
+            continue
+    ranked = [(median(values), aid) for aid, values in samples.items() if values and len(values) >= 2]
+    return min(ranked)[1] if ranked else None
+
+
 def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     account_id: str | None = None, on_progress=None,
                     reference_image: str | None = None,
@@ -1378,6 +1418,19 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
         remaining = max(0.001, queue_timeout - queued) if queue_timeout else None
         t0 = time.monotonic()
         try:
+            if (kind == "video" and not account_id and not kwargs.get("force_rotate")
+                    and "时长严格为 15 秒" in prompt):
+                try:
+                    eligible = {a["id"] for a in store.list_accounts()
+                                if a.get("enabled", True) and a.get("ok") is not False
+                                and "工作区暂未分配" not in (a.get("note") or "")}
+                    if kwargs.get("prefer_ids"):
+                        eligible.intersection_update(kwargs["prefer_ids"])
+                    fastest = eligible and _fast_video_account(store.list_tasks(500), CFG.media_dir, eligible)
+                    if fastest:
+                        kwargs.update(preferred_id=fastest, rotate=False)
+                except Exception:
+                    log.warning("无法读取长视频耗时，使用普通轮换", exc_info=True)
             return ACCOUNT_POOL.acquire(timeout=remaining, **kwargs)
         finally:
             waited = time.monotonic() - t0

@@ -197,6 +197,20 @@ with tempfile.TemporaryDirectory() as home:
     assert "blob:upload" in seen_baselines[1]
     print("PASS: uploaded reference is never delivered as the generated result")
 
+    # The fastest request may actually have delivered a short clip.
+    Path(media, "full.mp4").write_bytes(mp4(15))
+    Path(media, "short.mp4").write_bytes(mp4(10))
+    def sample(aid, elapsed, filename="full.mp4", **extra):
+        return dict(kind="video", api_prompt="时长严格为 15 秒", account=aid, elapsed=elapsed,
+                    status="completed", result=dict(filename=filename), **extra)
+    history = [sample("short", 30, "short.mp4"), sample("short", 25, "short.mp4"),
+               sample("a", 400), sample("b", 160, queue_elapsed=500), sample("a", 300),
+               sample("b", 180), sample("one", 1), sample("one", 2, attempt=2)]
+    assert app._fast_video_account(history, media) == "b"
+    assert app._fast_video_account(history, media, {"a"}) == "a"
+    assert app._fast_video_account([dict(history[3], status="failed")] + history, media) == "a"
+    print("PASS: fastest verified full 15s video account")
+
     from unittest.mock import patch
     with patch.object(guard, "_wait_attachment", return_value={"src":"poster","_posterOnly":True}), \
          patch.object(guard, "_full_video_src", side_effect=[None, {"src":"blob:late"}]) as reopen, \
