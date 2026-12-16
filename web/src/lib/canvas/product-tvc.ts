@@ -470,6 +470,36 @@ export function productTrio(name: string, seconds: number): DirectorShot[] {
     }));
 }
 
+/** A local plan needs actual compositions even when the director is unavailable. */
+function studioSequence(name: string, seconds: number, count: number, charm: boolean): DirectorShot[] {
+    const detail = charm ? "挂环和主体连接处" : "正面最有辨识度的细节";
+    const use = charm ? "挂环扣在素色帆布包的拉链孔上，包身在右，挂件在左，连接点和受力方向清晰" : "主体位于实际使用位置，露出与周围物体的比例关系";
+    const frames = [
+        ["悬念","极近特写","侧前方","固定机位",detail+"占画面八成，裁掉其余部分，明暗交界线穿过画面", "焦点从前缘过渡到"+detail+"，让细小纹理逐渐清晰"],
+        ["揭晓","全景","正上方","缓慢横移","完整主体平放在干净台面，沿左下到右上的对角线构图，影子贴着台面", "镜头从投影边缘横移到完整正面，让观众看清整体比例"],
+        ["辨认","大特写","平视","微幅推近","正面最具辨识度的图案或形态占满画面，四边出框，只看这一局部", "沿主视线轻推，在最清晰的轮廓处停住"],
+        ["层次","近景","贴近台面的低机位","缓慢侧移","沿主体前缘看过去，近侧轮廓遮住后方一部分，窄亮边与暗背景分离", "侧移使前后轮廓逐渐错开，展现厚度，主体不转动"],
+        ["使用","中景","侧前方","固定机位",use, charm ? "包身轻轻倾斜，挂件受重力牵引摆动一次，振幅减小后自然垂落，连接点不脱开" : "焦点从环境移至主体，交代它与周围空间的关系"],
+        ["收尾","中远景","平视","缓慢后拉",use+"，完整主体位于右下三分点，左上留出干净的负空间", "平稳后拉，停在主体与环境同时清楚的位置，保持留白"],
+    ];
+    const inserts = [
+        ["轮廓","左侧边缘与投影相接"],["纹理","正面纹理由亮转暗的交界"],["弧线","顶部外轮廓与背景明暗分界重叠"],
+        ["尺度","承托面上的接触阴影由实到虚"],["色彩","主体主色和点色交界处"],["纵深","主体近端边缘与远端在画面重叠"],
+        ["负空间","主体一侧留下的背景形状"],["斜线","最长的结构线贯穿画面对角"],["光泽","边缘受光最强的一小块表面"],
+    ];
+    const chosen = count<=6 ? ([[5],[1,5],[0,1,5],[0,1,4,5],[0,1,2,4,5],[0,1,2,3,4,5]][count-1]).map(i=>frames[i])
+        : [...frames.slice(0,4), ...Array.from({length:count-6},(_,i)=>{
+            const [role,subject]=inserts[i%inserts.length];
+            const angle=i%2?"斜俯拍":"贴近台面横拍";
+            return [role,i%2?"近景":"微距",angle,"固定机位",subject+"，只取局部，轮廓越过画框","将焦点移到"+subject+"的位置，停稳"];
+        }),...frames.slice(4)];
+    return chosen.map(([beatRole,shotScale,cameraAngle,cameraMove,opening,action],i)=>({
+        title:"镜"+(i+1)+"·"+beatRole,beatRole,shotScale,cameraAngle,cameraMove,
+        prompt:["【起始画面】"+name+"，"+opening+"。","【商品外观锁】仅保留原图可见的结构和配件。",
+            "0-"+seconds+"秒："+action+"。","【声音设计】保留同一空间的自然底声。"].join("\n"),
+    }));
+}
+
 /** 本地离线高质量商业大片分镜兜底（不依赖外部 API Key 也能直接生成大牌级广告分镜）。 */
 export function buildProductTvcFallbackPlan(options: {
     productName: string;
@@ -491,7 +521,8 @@ export function buildProductTvcFallbackPlan(options: {
     const count = Math.max(1, Math.round(segments || 4));
     const tMid = Math.max(2, Math.round(shotSeconds * 0.5));
 
-    const shots: DirectorShot[] = animalSubject(name) ? animalShots(name,count,shotSeconds) : count === 3 && resolvedCat !== "drinkware" ? productTrio(name, shotSeconds) : Array.from({ length: count }, (_, idx) => {
+    const shots: DirectorShot[] = animalSubject(name) ? animalShots(name,count,shotSeconds) :
+        (count > pool.length || (isProductCharm(name) && count !== 3)) ? studioSequence(name,shotSeconds,count,isProductCharm(name)) : count === 3 && resolvedCat !== "drinkware" ? productTrio(name, shotSeconds) : Array.from({ length: count }, (_, idx) => {
         const bp = pool[count === 3 && idx === 2 ? pool.length - 1 : idx % pool.length];
         const prompt = [
             "【起始画面】" + bp.shotScale + "，" + bp.cameraAngle + "，" + (resolvedCat === "drinkware" ? bp.action.split("。")[0] : name + "，" + bp.title.replace(/^镜\d+·/, "")),
@@ -549,6 +580,7 @@ export function buildProductKeyframePrompt(options: {
         animalSubject(productName) ? ratio+" 动物实拍，以原图为准，保持同一只"+productName+"的体型、毛色、眼睛、花纹和饰物，单幅起始画面。" : ratio + " 商品摄影，第" + (index + 1) + "/" + total + "镜的起始静帧。只拍一个瞬间，单幅构图。",
         !animalSubject(productName) && "【绝对锁品】以原图中的「" + (productName || "主商品") + "」为准，保留轮廓比例、颜色、材质、部件数量及原有标识。描述与图片冲突时以原图为准。",
         sellingPoints && (animalSubject(productName) ? "【主体与环境】" : "【商品与环境】") + sellingPoints,
+        "参考图只确定主体身份和外观。重新安排主体位置、拍摄距离与背景，按本镜取景。局部镜头允许主体越出画框，完整性只约束可见部分。",
         "【镜头】" + [shot.beatRole, cam, styleMeta.badge, filmStyle || toneMeta.lighting].filter(Boolean).join(" · "),
         opening && "【起始画面】" + opening,
         animalSubject(productName) ? "只拍原图中的动物，保持自然姿态和接触阴影，不拼图、不叠字。" : "保持自然接触阴影、材质反射和正确透视。微距只展示原图可辨认的细节。禁止拼图、额外商品、叠字和水印。",

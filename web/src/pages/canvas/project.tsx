@@ -3419,10 +3419,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         }
                     }
                     directorPlan = parseDirectorPlan(raw, segmentCount);
+                    if (isProductRun && directorPlan?.shots.length !== segmentCount) directorPlan = null;
                 } catch (error) {
                     console.warn("智能成片：导演分镜规划降级到主题动态分镜", error);
                 }
                 if (!directorPlan && isProductRun) {
+                    message.warning("AI 分镜未完整返回，正在使用本地方案。");
                     directorPlan = buildProductTvcFallbackPlan({
                         productName: effTvcName,
                         sellingPoints: effTvcFullSelling,
@@ -3843,8 +3845,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 await new Promise((resolve) => setTimeout(resolve, 350));
             }
 
+            const museRun=/muse/i.test(videoModel);
+            const museProduct=museRun && isProductRun && !boardOverride && !userEditedShots;
+            const sourcePrompts:string[]=[];
+            const motionFor=(prompt:string,index:number,take:number,anchor?:string)=>museMotion({
+                prompt,index,take,total:shots.length,seconds:effectiveShotSeconds,anchor,
+                purpose:"beatRole" in shots[index] ? String(shots[index].beatRole || "") : undefined,automatic:true
+            });
             const configs = shots.map((shot, index) => {
-                const fullSeg = isProductRun ? "首帧：@[node:" + mvKeyframeNodes[index].id + "]\n" + buildProductMotionPrompt(shot, effTvcName, effTvcAppearance, effTvcScene, effectiveShotSeconds, runRatio) : assembleCinemaPrompt({
+                const sourcePrompt = isProductRun ? "首帧：@[node:" + mvKeyframeNodes[index].id + "]\n" + buildProductMotionPrompt(shot, effTvcName, effTvcAppearance, effTvcScene, effectiveShotSeconds, runRatio) : assembleCinemaPrompt({
                     shotPrompt: shot.prompt,
                     scene: sceneText,
                     genre,
@@ -3857,6 +3866,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     characterRefs,
                     sceneRefNodeId,
                 });
+                sourcePrompts.push(sourcePrompt);
+                const fullSeg = museProduct ? motionFor(sourcePrompt,index,1) : sourcePrompt;
                 const created = createCanvasNode(
                     CanvasNodeType.Config,
                     { x: baseX, y: startY + index * rowGap },
@@ -3912,15 +3923,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
             if (isProductRun && useMvKeyframes) {
                 const missing = configs.flatMap((_, i) => mvKeyframeNodes[i] && frameReady(mvKeyframeNodes[i]) ? [] : [i + 1]);
                 if (missing.length) {
-                    throw new Error(`第 ${missing.join("、")} 镜首帧未就绪，已保留成功图片，未提交视频。请重试缺失首帧，再从对应配置生成视频。`);
+                    const failedFrame = mvKeyframeNodes[missing[0]-1];
+                    const reason = nodesRef.current.find(n=>n.id===failedFrame?.id)?.metadata?.errorDetails;
+                    throw new Error(`第 ${missing.join("、")} 镜首帧未就绪。${reason ? "第 "+missing[0]+" 镜原因："+String(reason).slice(0,100)+"。" : ""}已保留成功图片，本轮未提交视频。请仅补齐缺图，再从配置节点生成视频。`);
                 }
             }
-            const museRun=/muse/i.test(videoModel);
-            const museProduct=museRun && isProductRun && !boardOverride && !userEditedShots;
             const anchors:string[]=[];
             const maxAttempts=museRun?1:2;
             const takePrompt=(prompt:string,index:number,take:number)=>museProduct && prompt===configs[index]?.metadata?.composerContent
-                ? museMotion({prompt,index,take,total:configs.length,seconds:effectiveShotSeconds,anchor:anchors[index],purpose:"beatRole" in shots[index] ? String(shots[index].beatRole || "") : undefined,automatic:true})
+                ? motionFor(sourcePrompts[index],index,take,anchors[index])
                 : prompt;
             if (isProductRun && inspectProduct && !useMvKeyframes) throw Error("已开启首帧审图，请配置图片模型或提供分镜首帧。");
             if (isProductRun && useMvKeyframes) {
@@ -4351,7 +4362,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 } catch {
                     // 降级本地商业分镜引擎
                 }
-                const plan = parseDirectorPlan(raw, segCount) || buildProductTvcFallbackPlan({
+                const parsed = parseDirectorPlan(raw, segCount);
+                if (parsed?.shots.length !== segCount) message.warning("AI 分镜未完整返回，请核对本地方案。");
+                const plan = parsed?.shots.length === segCount ? parsed : buildProductTvcFallbackPlan({
                     productName: tvcProductName,
                     sellingPoints: fullSelling,
                     category: tvcCategory,

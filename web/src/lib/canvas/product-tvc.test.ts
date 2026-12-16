@@ -177,3 +177,17 @@ test("挂件广告三镜按全貌、结构和实际挂用推进", async () => {
     assert.match(shots[2].prompt,/拉链/);
     assert.ok(shots.every(s=>s.prompt.includes("0-5秒")));
 });
+
+test("六镜广告的本地方案使用独立构图，尾镜不重复开场",()=>{
+    for (const productName of ["黑色连帽女孩钥匙扣","亚麻衬衫","白瓷杯"]) {
+        const plan=buildProductTvcFallbackPlan({productName,sellingPoints:"",category:"auto",tone:"fresh",visualStyle:"realistic",ratio:"9:16",segments:6,shotSeconds:10});
+        assert.equal(plan.shots.length,6);
+        assert.equal(new Set(plan.shots.map(s=>s.prompt.split("\n")[0])).size,6);
+        assert.equal(new Set(plan.shots.map(s=>s.beatRole)).size,6);
+        if(productName.includes("钥匙扣")){
+            assert.match(plan.shots[0].prompt,/连接处/);
+            assert.match(plan.shots[4].prompt,/帆布包/);
+            assert.match(plan.shots[5].prompt,/负空间/);
+        }
+    }
+});

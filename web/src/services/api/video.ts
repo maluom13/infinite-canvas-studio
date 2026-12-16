@@ -211,7 +211,13 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
             await assertVideoBlob(content.data);
             return { status: "completed", result: { blob: content.data } };
         }
-        if (video.status === "failed" || video.status === "cancelled") return { status: "failed", error: formatApiError(undefined, video.error, apiText("videoGenerationFailed")) };
+        if (video.status === "failed" || video.status === "cancelled") {
+            const error = formatApiError(undefined, video.error, apiText("videoGenerationFailed"));
+            if (/muse/i.test(task.model) && /每日视频生成数量上限|daily video generation limit/i.test(error)) {
+                return { status: "failed", error: "Muse 账号今日视频次数已用完。首帧无需重做，请等次数恢复后重试视频。" };
+            }
+            return { status: "failed", error };
+        }
         return { status: "pending" };
     } catch (error) {
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
