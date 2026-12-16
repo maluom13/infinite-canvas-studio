@@ -1407,6 +1407,17 @@ def _fast_video_account(tasks, directory, allowed=None):
     return min(ranked)[1] if ranked else None
 
 
+def _record_video_outcome(aid, error=None):
+    if error is not None and not any(term in str(error).lower() for term in (
+            "今日视频次数已用完", "每日视频生成数量上限", "daily video generation limit")):
+        return
+    try:
+        store.record_video(aid, limited=error is not None)
+    except Exception:
+        # A stats write must never cause a paid generation to be retried.
+        print("[Muse] video statistics write failed")
+
+
 def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     account_id: str | None = None, on_progress=None,
                     reference_image: str | None = None,
@@ -1525,6 +1536,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                                       timeout=remaining, expires=cur_acc.get("cookies_exp"),
                                       account_id=cur_acc["id"], on_progress=on_progress,
                                       reference_image=reference_image, **engine_kwargs)
+                if kind == "video" and res.get("kind") == "video" and res.get("filename"):
+                    _record_video_outcome(cur_acc["id"])
                 store.mark(cur_acc["id"], True, "")
                 _sync_cookies(cur_acc["id"])
                 return res, cur_acc["id"]
@@ -1532,6 +1545,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 if cancelled():
                     # Stopped on purpose: not an account fault and never retried.
                     raise MuseCancelledError("另一路并行生成已先出片，本路已取消") from exc
+                if kind == "video":
+                    _record_video_outcome(cur_acc["id"], exc)
                 if isinstance(exc, MuseRetrievalError):
                     raise
                 if isinstance(exc, MuseServiceBusyError):

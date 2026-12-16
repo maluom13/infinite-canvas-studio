@@ -32,6 +32,7 @@ type Account = {
     expiresAt?: number | null;
     expiresEstimated?: boolean;
     useCount?: number;
+    videoDays?: {day:string;success:number;firstLimit?:string;atLimit?:number}[];
     lastUsed?: number | null;
     note?: string;
     createdAt?: number | null;
@@ -788,16 +789,30 @@ export function ConfigMuse2api() {
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
                                 {account.enabled !== false && /工作区暂未分配|未返回 assigned/.test(account.note || "") ? <Tag color="warning">工作区未就绪</Tag> : account.ready && weeklyExhausted ? (
-                                    hasMuseExtraQuota(account.quota) ? <Tag color="success">周额度已满 · 赠送额度可用</Tag> : <Tag color="warning">周额度已满 · 请核对赠送余额</Tag>
+                                    hasMuseExtraQuota(account.quota) ? <Tag color="success">周额度已满 · 赠送有余额</Tag> : <Tag color="warning">周额度已满 · 请核对赠送余额</Tag>
                                 ) : (
                                     <StatusTag status={account.status} />
                                 )}
                                 {account.enabled === false ? <Tag>已停用</Tag> : null}
                                 {freshness.resetPassed ? <Tag color="processing">已过重置日</Tag> : null}
                                 {account.quota?.plan ? <Tag>{account.quota.plan}</Tag> : null}
-                                {account.useCount ? <span className="text-xs opacity-55">已用 {account.useCount} 次</span> : null}
+                                {account.useCount ? <span className="text-xs opacity-55">累计调用 {account.useCount} 次</span> : null}
                                 <span className="ml-auto text-xs opacity-45">ID {account.id?.slice(0, 8)}</span>
                             </div>
+
+                            {account.videoDays?.length ? (
+                                <details className="text-xs">
+                                    <summary className="cursor-pointer">
+                                        今日视频成功 <strong>{account.videoDays[0].success}</strong> 条 · {account.videoDays[0].firstLimit
+                                            ? <span className="text-amber-500">首次限额 {account.videoDays[0].firstLimit}（当时成功 {account.videoDays[0].atLimit} 条）</span>
+                                            : "未记录到今日限额"} · 查看记录
+                                    </summary>
+                                    <div className="mt-2 space-y-1 rounded-md border p-2">
+                                        {account.videoDays.map(row=><div key={row.day}>{row.day}　成功 {row.success} 条　{row.firstLimit ? "首次限额 "+row.firstLimit+" · 当时成功 "+row.atLimit+" 条" : "未记录限额"}</div>)}
+                                        <p className="opacity-70">按本机日期，保留最近 7 个有记录的日期（含今天）。从更新生效起统计本机 Muse 返回的视频，含测试和候选，不含官网操作。首次限额时的条数不代表官方上限。</p>
+                                    </div>
+                                </details>
+                            ) : <div className="text-xs opacity-60">暂无视频统计，请确认 Muse 服务已更新并重启。</div>}
 
                             <div className="flex flex-wrap gap-1.5">
                                 {account.quota?.weeklyUsedPct != null ? (

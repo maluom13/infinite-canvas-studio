@@ -127,6 +127,10 @@ class Store:
     @staticmethod
     def public_account(account: dict) -> dict:
         item = {k: v for k, v in account.items() if k not in ("cookies", "proxy")}
+        history = item.pop("video_history", {})
+        today = time.strftime("%Y-%m-%d")
+        item["video_days"] = [dict(history.get(day, {"success": 0}), day=day)
+                              for day in sorted(set(history) | {today}, reverse=True)[:7]]
         item["proxy"] = public_proxy(account.get("proxy"))
         item["cookie_count"] = len(account.get("cookies", {}))
         return item
@@ -230,6 +234,25 @@ class Store:
                     if note:
                         a["note"] = note[:300]
                     a["checked_at"] = now_ts
+            _write(self.cfg.accounts_file, self.accounts)
+
+    def record_video(self, aid: str, limited: bool = False):
+        """Count local video outcomes, not quota or billing units."""
+        with _LOCK:
+            account = self.get_account(aid)
+            if not account:
+                return
+            now = time.localtime()
+            day = time.strftime("%Y-%m-%d", now)
+            history = dict(account.get("video_history", {}))
+            row = dict(history.get(day, {"success": 0}))
+            if limited:
+                row.setdefault("firstLimit", time.strftime("%H:%M:%S", now))
+                row.setdefault("atLimit", row["success"])
+            else:
+                row["success"] += 1
+            history[day] = row
+            account["video_history"] = {d: history[d] for d in sorted(history)[-7:]}
             _write(self.cfg.accounts_file, self.accounts)
 
     def mark(self, aid: str, ok: bool, note: str = ""):
