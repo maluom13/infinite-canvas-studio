@@ -386,6 +386,28 @@ const CATEGORY_BLUEPRINTS: Record<Exclude<ProductCategory, "auto">, CategoryShot
     ],
 };
 
+/** Only classify a living subject by its name. Do not animate animal-themed products. */
+function animalSubject(name: string) {
+    if (/玩具|公仔|挂件|钥匙|模型|摆件|图案|印花|玩偶|毛绒|仿真|雕塑|手办|抱枕|鸟笼|猫粮|狗粮|宠物用品/.test(name)) return "";
+    if (/鹦鹉|文鸟|八哥鸟|金丝雀|玄凤|虎皮鸟|宠物鸟/.test(name)) return "bird";
+    return /^(?:宠物|可爱|一只|小|幼|家|英短|美短|布偶|橘|奶|金毛|柴|柯基)*(?:猫咪?|狗狗?|犬|兔子?|仓鼠)$/.test(name.trim()) ? "pet" : "";
+}
+
+function animalShots(name:string, count:number, seconds:number): DirectorShot[] {
+    const bird = animalSubject(name)==="bird";
+    const ideas = [
+        ["注意", "中近景", "平视", "固定机位", "主体侧身，眼睛与身体轮廓清楚，视线前方留白", "目光先移向画面一侧，头随之转过来，略微歪头，停在看向镜头的位置"],
+        ["细节", "特写", "侧前方", "固定机位", bird ? "喙与肩侧羽毛同框，羽片边缘清楚" : "脸颊和颈侧毛发清楚可见", bird ? "低头用喙沿肩羽轻梳一下，羽片顺着喙尖分开，抬头后羽片逐层贴回" : "头向侧面轻偏，颈侧绒毛随动作分开，转回时毛尖落下"],
+        ["靠近", "中景", "低机位", "固定机位", "四周留出活动空间，脚下承托面连续可见", "重心移向一侧，向前迈一小步，站稳后抬头看向前方"],
+        ["回望", "全景", "平视", "缓慢后拉", "主体全身和周围空间同框，脚下接触清晰", "镜头慢慢后拉露出周围环境，主体顺着画面前方望去，回头时镜头停稳"],
+    ];
+    return Array.from({length:count},(_,i)=>{
+        const [beatRole,shotScale,cameraAngle,cameraMove,opening,action]=ideas[i===count-1 && i>0 ? 3 : i%3];
+        return {title:"镜"+(i+1)+"·"+beatRole,beatRole,shotScale,cameraAngle,cameraMove,
+            prompt:"【起始画面】"+name+"，"+opening+"。\n0-"+seconds+"秒："+action+"。\n【声音设计】保留同一空间的环境底声，近处动作声与画面同步。"};
+    });
+}
+
 /** 构造发给 AI 导演（WorkBuddy / Muse / Codex）的商业商品大片分镜规划提示词。 */
 export function buildProductTvcDirectorPrompt(options: {
     productName: string;
@@ -401,6 +423,7 @@ export function buildProductTvcDirectorPrompt(options: {
     const resolvedCat = detectProductCategory(`${productName} ${sellingPoints}`, category);
     const toneMeta = PRODUCT_TONE_OPTIONS.find((t) => t.value === tone) || PRODUCT_TONE_OPTIONS[0];
     const styleMeta = visualStyleMeta(visualStyle);
+    const animal = animalSubject(productName);
     const mid = Math.floor(shotSeconds / 2);
     const shot = {
         title: "镜次与短标题", beatRole: "本镜的叙事目的", shotScale: "一个景别", cameraAngle: "一个机位", cameraMove: "一个运动方向或固定机位",
@@ -412,15 +435,17 @@ export function buildProductTvcDirectorPrompt(options: {
         ].join("\n"),
     };
     return [
-        "你是商品广告摄影师。为「" + (productName || "主商品") + "」设计 " + segments + " 个单镜头，每镜 " + shotSeconds + " 秒。",
-        "商品资料：" + sellingPoints + "。品类：" + resolvedCat + "。以资料为准，不编造功能或配件。",
+        animal ? "你是动物纪录片导演。为「"+productName+"」设计 "+segments+" 个连贯观察镜头，每镜 "+shotSeconds+" 秒。" : "你是商品广告摄影师。为「" + (productName || "主商品") + "」设计 " + segments + " 个单镜头，每镜 " + shotSeconds + " 秒。",
+        animal ? "主体资料："+sellingPoints+"。外观以原图为准。" : "商品资料：" + sellingPoints + "。品类：" + resolvedCat + "。以资料为准，不编造功能或配件。",
         "画幅与质感：" + ratio + "，" + styleMeta.badge + "，" + toneMeta.label + "。布光参考：" + toneMeta.lighting,
-        "先确定一套拍摄空间、光源方向、色温和商品朝向，贯穿全片。保留原图的比例、材质、颜色、已有图案和商标，不加字幕或新标志。",
-        "按所选镜数分配内容：先让观众看清商品轮廓，再用侧光揭示一处可辨识的工艺，然后在真实环境展示用途，最后回到完整商品并留出干净背景。镜数少时合并目的，镜数多时各拍不同细节。",
-        segments === 3 ? "三镜须能剪成一条宣传片。第一镜俯拍完整轮廓，商品静置，交代是什么；第二镜侧面极近特写，画面只容纳一处真实细节，用焦点变化展示卖点；第三镜拉开到使用环境，展示用途后静止一秒留出文案位置。禁止三次手持展示。旁白各镜一句，分别对应实物、细节、用途。" : "",
-        "一个镜头只演示一个可见变化。机位移动时商品保持稳定；演示商品动作时固定镜头。避免给出备选动作、无关装饰、参数堆砌和抽象赞美。没有依据时不加人物、手、水雾或特效。",
+        animal ? "同一环境和光源，遵循真实解剖和受力，画面不加字幕。" : "先确定一套拍摄空间、光源方向、色温和商品朝向，贯穿全片。保留原图的比例、材质、颜色、已有图案和商标，不加字幕或新标志。",
+        animal ? "保持同一只动物的体型、眼睛、毛色、花纹和可见饰物。先有注意力变化，再观察一个物种特有行为，最后揭示它与环境的关系。不要编造人物、互动对象或叫声。旁白只描述可见行为。" : "按所选镜数分配内容：先让观众看清商品轮廓，再用侧光揭示一处可辨识的工艺，然后在真实环境展示用途，最后回到完整商品并留出干净背景。镜数少时合并目的，镜数多时各拍不同细节。",
+        !animal && segments === 3 ? "三镜须能剪成一条宣传片。第一镜俯拍完整轮廓，商品静置，交代是什么；第二镜侧面极近特写，画面只容纳一处真实细节，用焦点变化展示卖点；第三镜拉开到使用环境，展示用途后静止一秒留出文案位置。禁止三次手持展示。旁白各镜一句，分别对应实物、细节、用途。" : "",
+        !animal && "先选一处能看见的卖点，再设计能证明它的动作。比如挂件随包带起步轻摆，停步后摆幅逐次缩小；不要让模特每镜都举到脸旁。示例仅供理解，禁止照搬到无关品类。",
+        "每镜开头就发生看得见的变化，中间交代动作如何影响主体或周围，结尾给出与开头有区别的画面。相邻镜头不能只换景别重复动作。呼吸、眨眼、浮尘只能陪衬。声音要能在画面或已知场景中找到来源。",
+        animal ? "每镜选一个自然行为，写清重心、接触和动作结果。"+(animal==="bird"?"例如平视歪头看向镜头，下一镜近看喙梳过肩羽，最后拉开见到栖息环境。":"按物种设计，避免拟人。") : "一个镜头只演示一个可见变化。机位移动时商品保持稳定；演示商品动作时固定镜头。避免给出备选动作、无关装饰、参数堆砌和抽象赞美。没有依据时不加人物、手、水雾或特效。",
         "只输出合法 JSON。shots 按顺序写满 " + segments + " 项，每项填入具体画面，不照抄格式说明。",
-        narrationGuide,
+        animal ? "每镜一句简短观察，给动作和环境声留白，不写推销口号或拟人独白。" : narrationGuide,
         JSON.stringify({ title: "短片名", style: "统一的场景、主光和色调", hero: "", rival: "", narration: segments + "句自然旁白，每镜一句，每行以旁白（语气）：开头", shots: [shot] }),
     ].join("\n");
 }
@@ -464,7 +489,7 @@ export function buildProductTvcFallbackPlan(options: {
     const count = Math.max(1, Math.round(segments || 4));
     const tMid = Math.max(2, Math.round(shotSeconds * 0.5));
 
-    const shots: DirectorShot[] = count === 3 && resolvedCat !== "drinkware" ? productTrio(name, shotSeconds) : Array.from({ length: count }, (_, idx) => {
+    const shots: DirectorShot[] = animalSubject(name) ? animalShots(name,count,shotSeconds) : count === 3 && resolvedCat !== "drinkware" ? productTrio(name, shotSeconds) : Array.from({ length: count }, (_, idx) => {
         const bp = pool[count === 3 && idx === 2 ? pool.length - 1 : idx % pool.length];
         const prompt = [
             "【起始画面】" + bp.shotScale + "，" + bp.cameraAngle + "，" + (resolvedCat === "drinkware" ? bp.action.split("。")[0] : name + "，" + bp.title.replace(/^镜\d+·/, "")),
@@ -491,7 +516,7 @@ export function buildProductTvcFallbackPlan(options: {
         style: `${ratio} ${styleMeta.badge} · ${toneMeta.lighting}`,
         hero: "",
         rival: "",
-        narration: `旁白（沉稳克制）：真正的好设计，从触碰的那一刻便与众不同。\n旁白（温柔有力）：${name}，${sell.slice(0, 24)}。`,
+        narration: animalSubject(name) ? "" : `旁白（沉稳克制）：真正的好设计，从触碰的那一刻便与众不同。\n旁白（温柔有力）：${name}，${sell.slice(0, 24)}。`,
         shots,
     };
 }
@@ -517,23 +542,23 @@ export function buildProductKeyframePrompt(options: {
         .map((line) => line.replace(/^\d+(?:\.\d+)?\s*[-–~至]\s*\d+(?:\.\d+)?\s*秒[：:]?\s*/, ""))
         .find(Boolean);
     return [
-        ratio + " 商品摄影，第" + (index + 1) + "/" + total + "镜的起始静帧。只拍一个瞬间，单幅构图。",
-        "【绝对锁品】以原图中的「" + (productName || "主商品") + "」为准，保留轮廓比例、颜色、材质、部件数量及原有标识。描述与图片冲突时以原图为准。",
-        sellingPoints && "【商品与环境】" + sellingPoints,
+        animalSubject(productName) ? ratio+" 动物实拍，以原图为准，保持同一只"+productName+"的体型、毛色、眼睛、花纹和饰物，单幅起始画面。" : ratio + " 商品摄影，第" + (index + 1) + "/" + total + "镜的起始静帧。只拍一个瞬间，单幅构图。",
+        !animalSubject(productName) && "【绝对锁品】以原图中的「" + (productName || "主商品") + "」为准，保留轮廓比例、颜色、材质、部件数量及原有标识。描述与图片冲突时以原图为准。",
+        sellingPoints && (animalSubject(productName) ? "【主体与环境】" : "【商品与环境】") + sellingPoints,
         "【镜头】" + [shot.beatRole, cam, styleMeta.badge, toneMeta.lighting].filter(Boolean).join(" · "),
         opening && "【起始画面】" + opening,
-        "保持自然接触阴影、材质反射和正确透视。微距只展示原图可辨认的细节。禁止拼图、额外商品、叠字和水印。",
+        animalSubject(productName) ? "只拍原图中的动物，保持自然姿态和接触阴影，不拼图、不叠字。" : "保持自然接触阴影、材质反射和正确透视。微距只展示原图可辨认的细节。禁止拼图、额外商品、叠字和水印。",
     ].filter(Boolean).join("\n");
 }
 
 export function buildProductMotionPrompt(shot: DirectorShot, name: string, appearance: string, scene: string, seconds: number, ratio: string) {
     return [
-        ratio + "，" + seconds + " 秒，一镜到底。以输入首帧直接起拍，保持「" + (name || "主商品") + "」的结构、颜色、纹理、部件和已有标识连续稳定。",
+        animalSubject(name) ? ratio+"，"+seconds+" 秒，一镜到底。以输入首帧直接起拍，保持同一只「"+name+"」的外貌、花纹、体型及饰物。" : ratio + "，" + seconds + " 秒，一镜到底。以输入首帧直接起拍，保持「" + (name || "主商品") + "」的结构、颜色、纹理、部件和已有标识连续稳定。",
         appearance && "外观核对：" + appearance,
         scene && "场景：" + scene + "。只延续首帧中可见的环境，首帧没有的人脸、手和物品不得进入画面。",
-        "运镜：" + (shot.cameraMove || "缓慢稳定推进") + "。沿首帧视角平顺运动，避免突然旋转到参考图没有展示的背面。",
+        "运镜：" + (shot.cameraMove || "缓慢稳定推进") + "。",
         shot.prompt.replace(/【商品外观锁】[^\n【]*/g, "").replace(/无任何文字\/Logo\/水印/g, "无新增叠字、标志或水印"),
-        "保持真实尺度、接触和重力。商品保持原形，动作只发生在分镜指定的部位。无额外切镜、闪烁、凭空出现的道具或字幕。",
+        animalSubject(name) ? "动作符合物种习性，保持真实重心与足部接触，不新增字幕或水印。" : "保持真实尺度、接触和重力。商品保持原形，动作只发生在分镜指定的部位。无额外切镜、闪烁、凭空出现的道具或字幕。",
     ].filter(Boolean).join("\n");
 }
 

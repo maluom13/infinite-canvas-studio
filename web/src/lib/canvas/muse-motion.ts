@@ -6,7 +6,8 @@ export function museMotion(input:{
 }){
     const {prompt,index,total,take,seconds,automatic}=input;
     if(!automatic || !prompt.includes("以输入首帧直接起拍")) return prompt;
-    const lines=prompt.split("\n");
+    const animal=prompt.includes("保持同一只「");
+    const lines=prompt.split(/\r*\n/);
     const camera=lines.find(line=>line.startsWith("运镜："))||"";
     const fixed=/固定|静止|锁定机位/.test(camera.split("。")[0]);
     const timing=/(?:^|\n)\s*\d+(?:\.\d+)?\s*[-–~至]\s*\d+(?:\.\d+)?\s*秒/.test(prompt);
@@ -15,7 +16,7 @@ export function museMotion(input:{
         if(timing && /^【起始画面】/.test(line)) return false;
         return !/^(场景：|【商业摄影规格】|【物理与运镜约束】|【单镜连贯动作】)/.test(line);
     });
-    const role=total===1?"突出商品最易辨认的外形，最后稳住。":
+    const role=animal ? (total===1?"完整呈现一个自然行为。":index===0?"先让观众注意到视线或姿态的改变。":index===total-1?"让动物与周围环境的关系清楚可见，动作自然结束。":"让观众看清动作产生的细微变化。") : total===1?"突出商品最易辨认的外形，最后稳住。":
         index===0?"开场让观众认清商品，动作起点清楚，结尾保持主体清晰，方便切入细节。":
         index===total-1?"收尾让画面回稳，最后一秒保持商品清晰，给剪辑留出落点。":
         "集中展示本镜指定的一个细节或用途，保持当前景别，不再从头展示整件商品。";
@@ -32,11 +33,16 @@ export function museMotion(input:{
     ];
     const anchor=input.anchor?.trim();
     return [
-        ...body,
-        "【首帧连续性】保留上传帧的原始构图、光向和遮挡关系。首帧没有的人脸、手、配件和背景物不得入镜。商品自身不可自行旋转、融化或改变比例。",
+        ...body.map(line=>seconds!==15 ? line : line
+            .replace("15 秒，一镜到底。以输入首帧直接起拍","恰好 15 秒（15 seconds），一镜到底，不要生成 10 秒版本。以输入首帧直接起拍")
+            .replace(/^\s*(\d+(?:\.\d+)?)\s*[-–~至]\s*\d+(?:\.\d+)?\s*秒[：:]/,(_,start)=>Number(start)===0?"起拍时，":"接着，")
+            .replace(/^最后\s*[\d.]+秒[：:]/,"收尾时，")
+            .replace(/约?第\s*[\d.]+秒(?=停稳|停止|落定)/g,"临近结尾")
+            .replace(/最后\s*[\d.]+秒(?=完全静止|静止|停稳)/g,"收尾时")),
+        animal ? "沿用首帧环境、光向和遮挡关系，画面外的人手与道具不入镜。" : "【首帧连续性】保留上传帧的原始构图、光向和遮挡关系。首帧没有的人脸、手、配件和背景物不得入镜。商品自身不可自行旋转、融化或改变比例。",
         anchor && "【画面锚点】"+anchor+"。跟随原有结构自然移动，保持各部分相对位置。",
         "【剪辑目的】"+role,
-        "【运动节奏】"+variants[(take-1)%4]+" 在 "+seconds+" 秒内只完成上述动作，不重复播放。",
+        "【运动节奏】"+variants[(take-1)%4]+" 只完成上述动作，不循环播放。",
     ].filter(Boolean).join("\n");
 }
 
