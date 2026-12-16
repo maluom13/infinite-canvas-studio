@@ -193,6 +193,7 @@ class AccountPoolManager:
 
     def acquire(self, account_id: str | None = None, preferred_id: str | None = None,
                 rotate: bool = True, force_rotate: bool = False,
+                prefer_ids: set[str] | list[str] | None = None,
                 timeout: float | None = 60.0, record_use: bool = True) -> dict:
         deadline = None if timeout is None else time.monotonic() + timeout
         with self.cond:
@@ -210,13 +211,16 @@ class AccountPoolManager:
                         return acc
                 else:
                     pref = preferred_id if preferred_id not in self.busy_accounts else None
-                    acc = self.store.pick_account(
+                    pick_kwargs = dict(
                         preferred_id=pref,
                         rotate=rotate,
                         force_rotate=force_rotate,
                         exclude_ids=self.busy_accounts,
                         record_use=record_use,
                     )
+                    if prefer_ids:
+                        pick_kwargs["prefer_ids"] = prefer_ids
+                    acc = self.store.pick_account(**pick_kwargs)
                     if acc:
                         self.busy_accounts.add(acc["id"])
                         return acc
@@ -1260,7 +1264,8 @@ def _run_generation(prompt: str, kind: str, timeout: int,
                     account_id: str | None = None, on_progress=None,
                     reference_image: str | None = None,
                     reference_images: list[str] | None = None,
-                    on_acquired=None, on_account=None, on_queue=None, on_error=None) -> tuple[dict, str | None]:
+                    on_acquired=None, on_account=None, on_queue=None, on_error=None,
+                    prefer_ids: set[str] | None = None) -> tuple[dict, str | None]:
     if not any(a.get("enabled", True) and a.get("cookies") for a in store.accounts):
         raise MuseGenerationError("没有可用的生成账号，请检查账号池")
     queue_timeout = QUEUE_POLICY.settings()["queue_timeout"]
@@ -1275,13 +1280,14 @@ def _run_generation(prompt: str, kind: str, timeout: int,
         # Both slots now belong to the two parallel attempts, which release them.
         return _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image,
                                       reference_images, on_acquired, on_account, on_queue,
-                                      on_error, queued, queue_timeout)
+                                      on_error, queued, queue_timeout, prefer_ids=prefer_ids)
     try:
         return _run_generation_locked(prompt, kind, timeout, account_id,
                                       on_progress, reference_image, reference_images,
                                       on_acquired=on_acquired, on_account=on_account,
                                       on_queue=on_queue, on_error=on_error,
-                                      queued=queued, queue_timeout=queue_timeout)
+                                      queued=queued, queue_timeout=queue_timeout,
+                                      prefer_ids=prefer_ids)
     finally:
         GEN_LOCK.release()
 
@@ -1304,7 +1310,8 @@ def _hedge_error(errors: list[BaseException]) -> BaseException:
 
 
 def _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image, reference_images,
-                           on_acquired, on_account, on_queue, on_error, queued, queue_timeout):
+                           on_acquired, on_account, on_queue, on_error, queued, queue_timeout,
+                           prefer_ids=None):
     """Run one video on two accounts at once; the first delivered video wins.
 
     The caller already holds two GEN_LOCK slots; each branch releases one.
@@ -1337,7 +1344,7 @@ def _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image, 
                 on_queue=on_queue if index == 0 else None,
                 on_error=on_error, queued=queued if index == 0 else 0.0,
                 queue_timeout=queue_timeout if index == 0 else VIDEO_HEDGE_LEASE_TIMEOUT,
-                stop_event=stops[index])
+                stop_event=stops[index], prefer_ids=prefer_ids)
             results.put((index, True, res))
         except BaseException as exc:  # noqa: BLE001 - reported to the waiting caller
             results.put((index, False, exc))
@@ -1406,7 +1413,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     reference_images: list[str] | None = None,
                     deadline=None, on_acquired=None, on_account=None,
                     on_queue=None, on_error=None, queued=0.0, queue_timeout=None,
-                    stop_event: threading.Event | None = None) -> tuple[dict, str | None]:
+                    stop_event: threading.Event | None = None,
+                    prefer_ids: set[str] | None = None) -> tuple[dict, str | None]:
     def cancelled() -> bool:
         return stop_event is not None and stop_event.is_set()
 
@@ -1440,7 +1448,7 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 deadline += waited
             _generation_callback(on_queue, queued)
 
-    cur_acc = lease(account_id=account_id, preferred_id=None, rotate=True)
+    cur_acc = lease(account_id=account_id, preferred_id=None, rotate=True, prefer_ids=prefer_ids)
     if deadline is None:
         deadline = time.monotonic() + max(1, timeout)
     last_exc = None
@@ -1488,7 +1496,7 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     ACCOUNT_POOL.release(old_id)
                 cur_acc = None
                 try:
-                    alt = lease(rotate=True, force_rotate=True)
+                    alt = lease(rotate=True, force_rotate=True, prefer_ids=prefer_ids)
                 except (MuseAuthError, MuseGenerationError):
                     raise last_exc
                 cur_acc = alt
@@ -1979,6 +1987,18 @@ async def _parse_video_request(request: Request) -> tuple[VideoRequest, str]:
     return req, note
 
 
+def _video_prefer_account_ids(duration: int | None) -> set[str] | None:
+    """duration >= 15 的视频优先派给实测能出 15 秒的账号（2026-12-15）。
+
+    同提示词下，157c/fbf0 账号能出 15 秒，1e03/d808 只出 10 秒，所以 15 秒请求要优先落到能出的账号；
+    配置为空、或账号池里没有这些账号时返回 None（不做偏好，走普通轮换）。
+    """
+    if (duration or 0) < CFG.video_long_duration:
+        return None
+    wanted = {aid.strip() for aid in (CFG.video_long_accounts or "").split(",") if aid.strip()}
+    return {aid for aid in wanted if store.get_account(aid)} or None
+
+
 @app.post("/v1/videos")
 @app.post("/v1/videos/generations")
 async def create_video(request: Request, _=Depends(auth)):
@@ -2001,9 +2021,11 @@ async def create_video(request: Request, _=Depends(auth)):
         try:
             def prog_cb(p):
                 store.update_task(task["id"], progress=p)
+            # 15 秒视频目前只有部分 Muse 账号能出（2026-12-15 实测）；duration >= 15 优先派给能出的账号
+            prefer_ids = _video_prefer_account_ids(req.duration)
             res, acc_id = _run_generation(prompt, "video", timeout, on_progress=prog_cb,
                                           reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
-                on_queue=timing.queued, on_error=timing.error)
+                on_queue=timing.queued, on_error=timing.error, prefer_ids=prefer_ids)
             vurl = media_url(res["filename"])
             store.update_task(task["id"], status="completed", progress=100, account=acc_id,
                               **timing.finish(),

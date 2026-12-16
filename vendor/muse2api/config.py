@@ -104,6 +104,13 @@ class Config:
     chat_timeout: int = field(default_factory=lambda: int(_env("MUSE2API_CHAT_TIMEOUT", "300")))
     max_concurrency: int = field(default_factory=lambda: max(1, int(_env("MUSE2API_CONCURRENCY", "8"))))
 
+    # 长视频优先账号（2026-12-15 实测）：muse.ai 的 15 秒视频目前只有部分账号能出，
+    # 其它账号即使提示词写了「恰好 15 秒（15 seconds）」也会退回 10 秒。
+    # duration >= video_long_duration 的视频请求优先派给 video_long_accounts（逗号分隔的账号 ID；留空=不启用）。
+    video_long_duration: int = field(default_factory=lambda: int(_env("MUSE2API_VIDEO_LONG_DURATION", "15")))
+    video_long_accounts: str = field(
+        default_factory=lambda: _env("MUSE2API_VIDEO_LONG_ACCOUNTS", "157c1afb58b7,fbf0ab66c711"))
+
     # 参考图输入默认只允许调用方直接提供数据和公网 URL。
     # 仅可信单用户部署可显式设为 1 恢复服务器本地文件或私网抓取。
     ref_image_local_files: bool = field(

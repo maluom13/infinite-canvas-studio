@@ -156,9 +156,13 @@ class Store:
     def pick_account(self, preferred_id: str | None = None, rotate: bool = True,
                      force_rotate: bool = False, exclude_id: str | None = None,
                      exclude_ids: set[str] | list[str] | None = None,
+                     prefer_ids: set[str] | list[str] | None = None,
                      record_use: bool = True) -> dict | None:
         """选择可用账号：优先复用当前已预热的健康账号（减少切号重连耗时），每满 15 次或遇错自动轮转。
-        exclude_ids: 需要排除的账号 ID 集合（例如正在被其他并发线程占用的账号）。"""
+        exclude_ids: 需要排除的账号 ID 集合（例如正在被其他并发线程占用的账号）。
+        prefer_ids: 优先派给的账号 ID 集合（如 15 秒视频只在部分账号能出）。优先账号还在、只是忙（被占用）时
+        返回 None 让调用方排队等，绝不回落到普通账号（回落可能出 10 秒）；只有优先账号本身都不可用
+        （被禁 / 没 cookie / 被标失效）时才退回普通轮换。"""
         with _LOCK:
             live = [a for a in self.accounts if a.get("enabled", True) and a.get("cookies")]
             if not live:
@@ -187,6 +191,19 @@ class Store:
                         return a
             healthy = [a for a in live if a.get("ok") is not False]
             candidates = healthy if healthy else live
+            prefer = set(prefer_ids or ())
+            if prefer:
+                # 15 秒这类只在特定账号成立的请求：优先账号没空就返回 None 让调用方排队等，
+                # 绝不回落到普通账号（回落可能出 10 秒）。只有优先账号本身都不可用（被禁/没
+                # cookie/被标失效）时才退回普通轮换，避免死等。
+                prefer_pool = [a for a in self.accounts
+                               if a.get("enabled", True) and a.get("cookies") and a["id"] in prefer]
+                if prefer_pool:
+                    preferred = [a for a in candidates if a["id"] in prefer]
+                    if preferred:
+                        candidates = preferred
+                    elif any(a.get("ok") is not False for a in prefer_pool):
+                        return None
             candidates.sort(key=lambda a: (a.get("last_used") or 0.0, a.get("use_count") or 0))
             acc = candidates[0]
             self._sticky_id = acc["id"]

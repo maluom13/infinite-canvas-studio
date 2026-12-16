@@ -186,6 +186,41 @@ test("智能成片：支持任意段数（如 12 段）、5s 紧凑双拍与 3 �
     assert.ok(assembled.includes("@[node:c3]"));
 });
 
+test("智能成片：Muse 15 秒走一镜到底写法，不带秒级时间点并明写「恰好 15 秒」", () => {
+    // 实测：Muse 只在提示词明写「恰好 15 秒（15 seconds）…一镜到底…不要生成 10 秒版本」且无分拍时间点时出 15 秒；
+    // 带 0-3秒/3-6秒/6-10秒 分拍或「N 秒电影片段」「N 秒短片」会退回 10 秒。
+    const shots = buildSegmentShots("雨夜老街三人密谋", 2, "suspense", 15);
+    assert.equal(shots.length, 2);
+    assert.match(shots[0].prompt, /一镜到底·15秒连续长镜头/);
+    assert.ok(!/^\d+-\d+秒：/m.test(shots[0].prompt));
+    assert.ok(!shots[0].prompt.includes("【时间轴分镜】"));
+
+    const assembled = assembleCinemaPrompt({
+        shotPrompt: shots[0].prompt,
+        scene: "雨夜老街三人密谋",
+        genre: "suspense",
+        ratio: "16:9",
+        segmentIndex: 0,
+        totalSegments: 2,
+        shotSeconds: 15,
+        characterRefs: [{ name: "主角", nodeId: "c1" }],
+    });
+    assert.match(assembled, /请生成一个恰好 15 秒（15 seconds）的一镜到底视频，不要生成 10 秒版本/);
+    assert.ok(!assembled.includes("秒电影片段"));
+    assert.ok(!assembled.includes("秒电影短片"));
+    assert.ok(!/^\d+-\d+秒：/m.test(assembled));
+    assert.ok(assembled.includes("@[node:c1]"));
+
+    const plan = buildDirectorPlanPrompt("雨夜老街秘密接头", 3, "suspense", 15);
+    assert.ok(plan.includes("一镜到底"));
+    assert.ok(plan.includes("起势：..."));
+    assert.ok(!plan.includes("0-3秒：..."));
+
+    const custom = buildSegmentShots("宋朝时期男主和女儿出去买菜顺便看戏", 2, "auto", 15, ["男主", "女儿"]);
+    assert.ok(!/^\d+-\d+秒：/m.test(custom[0].prompt));
+    assert.match(custom[0].prompt, /一镜到底·15秒连续长镜头/);
+});
+
 test("智能成片：画风锁、角色外貌定制与主场景参考图锁定", () => {
     const charPrompt = buildCharacterTurnaroundPrompt(
         "雨夜古城追凶",

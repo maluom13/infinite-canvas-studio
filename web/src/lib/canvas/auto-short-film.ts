@@ -191,16 +191,21 @@ export function buildDirectorPlanPrompt(
         ? `出场角色设定（必须严格沿用这些角色名与外貌服装，不要擅自改名或替换角色）：\n${characters.map((c, i) => `- ${c.name || `角色${i + 1}`}${c.desc?.trim() ? `：${c.desc.trim()}` : ""}`).join("\n")}`
         : "";
     const isShort = shotSeconds <= 6;
+    const isLongShot = shotSeconds >= 15;
     const beatSpec = shotSeconds <= 5
         ? "0-2秒：...\\n2-5秒：..."
         : shotSeconds === 6
             ? "0-3秒：...\\n3-6秒：..."
             : shotSeconds === 8
                 ? "0-2秒：...\\n2-5秒：...\\n5-8秒：..."
-                : "0-3秒：...\\n3-6秒：...\\n6-10秒：...";
+                : isLongShot
+                    ? "起势：...\\n推进：...\\n收束：..."
+                    : "0-3秒：...\\n3-6秒：...\\n6-10秒：...";
     const beatRule = isShort
         ? `1. shots 数量严格等于 ${segments}，每段时长 ${shotSeconds} 秒，内部拆成 2 个紧凑节拍（${shotSeconds <= 5 ? "0-2秒 / 2-5秒" : "0-3秒 / 3-6秒"}），单镜只做一件明确动作，干净利落不臃肿。`
-        : `1. shots 数量严格等于 ${segments}，每段时长 ${shotSeconds} 秒，内部拆成 3 个秒级节拍（${shotSeconds === 8 ? "0-2秒 / 2-5秒 / 5-8秒" : "0-3秒 / 3-6秒 / 6-10秒"}），做到「一镜有起势、有动作/微表情外化、有收束定格」，严禁原地站桩。`;
+        : isLongShot
+            ? `1. shots 数量严格等于 ${segments}，每段时长 ${shotSeconds} 秒，一镜到底、全程不切镜：严禁写「0-3秒」这类秒级时间点（写了视频模型会退回 10 秒），改用「起势 / 推进 / 收束」三拍写成一镜连贯的长镜头（景别与运镜在一镜内连续推移），做到「一镜有起势、有动作/微表情外化、有收束定格」，严禁原地站桩。`
+            : `1. shots 数量严格等于 ${segments}，每段时长 ${shotSeconds} 秒，内部拆成 3 个秒级节拍（${shotSeconds === 8 ? "0-2秒 / 2-5秒 / 5-8秒" : "0-3秒 / 3-6秒 / 6-10秒"}），做到「一镜有起势、有动作/微表情外化、有收束定格」，严禁原地站桩。`;
     const styleBaseRule =
         visualStyle === "anime3d" || visualStyle === "pixar3d"
             ? "9. 影像基底铁律（3D/仿真人）：人物脸部特写一律采用侧45°/侧面/微俯仰，严禁「特写×平视正面」组合，彻底杜绝塑料感与恐怖谷。"
@@ -551,6 +556,18 @@ export function assembleCinemaPrompt(options: {
         refParts.push(`@[node:${options.tailFrameNodeId}] 仅用于延续上一镜的真实场景色调、天气介质与光线方向，本段必须切换为全新机位与景别，严禁沿用上一镜构图`);
     }
     const refRule = `参考图分工：${refParts.join("；")}${refParts.length ? "，" : ""}全段不得换脸、改变性别或换装。`;
+    if (shotSec >= 15) {
+        // Muse 15 秒实测（2026-12-15）：必须明写「恰好 15 秒（15 seconds）…不要生成 10 秒版本」，
+        // 且不能带「N 秒电影片段」「N 秒短片」「0-15秒」这类其它时长数字，否则模型退回 10 秒。
+        return [
+            `请生成一个恰好 ${shotSec} 秒（${shotSec} seconds）的一镜到底视频，不要生成 10 秒版本。`,
+            `[${ratioLabel} · ${styleMeta.badge}] 延续同一人物、场景、光线与画面质感。`,
+            `场景与画风：${options.scene.slice(0, 180)}；${style}。`,
+            refRule,
+            options.shotPrompt.trim(),
+            "限制与禁止：不要血迹或血腥画面、不要任何字幕文字与水印、不要塑料感磨皮或无源霓虹光、不要多组冲突运镜、不要原地呆板站桩、不要穿模变形。",
+        ].join("\n");
+    }
     return [
         `[${ratioLabel} · ${styleMeta.badge} · ${shotSec}秒电影片段] 本段为 ${totalSec} 秒电影短片的第 ${segIndex} 段（${startSec}-${endSec}秒），延续同一人物、场景、光线与画面质感。`,
         `场景与画风：${options.scene.slice(0, 180)}；${style}。`,
@@ -561,6 +578,30 @@ export function assembleCinemaPrompt(options: {
 }
 
 function adaptShotToDuration(prompt: string, shotSeconds: number): string {
+    if (shotSeconds >= 15) {
+        // Muse 15 秒只认「一镜到底 + 不带秒级时间点」的提示词：保留 0-3秒/3-6秒/6-10秒 这种分拍
+        // 会退回 10 秒。把三拍合并成一段连贯长镜头描述，切镜标记也改柔。
+        const lines = prompt.split("\n");
+        const out: string[] = [];
+        let beats: string[] = [];
+        const flush = () => {
+            if (!beats.length) return;
+            out.push(`【一镜到底·${shotSeconds}秒连续长镜头（不切镜）】：${beats.join("；")}。`);
+            beats = [];
+        };
+        for (const line of lines) {
+            const beat = /^\d+-\d+秒：(.+)$/.exec(line);
+            if (beat) {
+                beats.push(beat[1].trim().replace(/^\[切/, "[").replace(/[。；;]\s*$/, ""));
+                continue;
+            }
+            if (/^【时间轴分镜】[:：]?\s*$/.test(line.trim())) continue;
+            flush();
+            out.push(line);
+        }
+        flush();
+        return out.join("\n");
+    }
     if (shotSeconds >= 10) return prompt;
     const lines = prompt.split("\n");
     const out: string[] = [];
@@ -669,7 +710,7 @@ export function buildSegmentPrompts(premise: string, segments = 6, genreChoice: 
     return buildSegmentShots(premise, segments, genreChoice, shotSeconds, characterNames).map((shot) => shot.prompt);
 }
 
-/** 返回带镜名的电影分镜列表，支持任意段数、5s/6s/8s/10s 节拍适配与自定义主题动态分镜。 */
+/** 返回带镜名的电影分镜列表，支持任意段数、5s/6s/8s/10s 节拍适配、15s 一镜到底与自定义主题动态分镜。 */
 export function buildSegmentShots(
     premise: string,
     segments = 6,
