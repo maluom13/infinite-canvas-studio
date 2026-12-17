@@ -1134,6 +1134,8 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     is_vertical = ratio == "9:16"
 
     parts = []
+    if dur in (20, 30):
+        parts.append(f"单条视频完整时长 {dur} 秒（{dur} seconds），原生连续生成，不要循环或定格补时。")
     if is_vertical:
         if has_ref:
             parts.append(f"{reference_instruction}：生成一个严格9:16竖屏手机满屏的动态{gen_word}（9:16 vertical portrait video，高大于宽的手机全屏竖版画面，严禁生成横屏或黑边，时长严格为 {dur} 秒）：{user_prompt}")
@@ -1281,7 +1283,7 @@ def _run_generation(prompt: str, kind: str, timeout: int,
     _generation_callback(on_queue, queued)
     if not acquired:
         raise MuseGenerationError("排队时限已到，尚未开始生成；请稍后重试或调整独立排队时限")
-    if (kind == "video" and "时长严格为 15 秒" not in prompt and not account_id and VIDEO_HEDGE and _overload_recent()
+    if (kind == "video" and not re.search(r"时长严格为 (?:15|20|30) 秒", prompt) and not account_id and VIDEO_HEDGE and _overload_recent()
             and _idle_account_count() >= 2 and GEN_LOCK.acquire(blocking=False)):
         # Both slots now belong to the two parallel attempts, which release them.
         return _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image,
@@ -1484,7 +1486,7 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
             if busy:
                 first_busy = first_busy or last_exc
             # A 15s request gets at most one alternate after a confirmed outage.
-            long_clip = kind == "video" and "时长严格为 15 秒" in prompt
+            long_clip = kind == "video" and bool(re.search(r"时长严格为 (?:15|20|30) 秒", prompt))
             if busy and not long_clip and busy_used < BUSY_RETRIES:
                 busy_used += 1
                 attempt_limit += 1
@@ -1639,10 +1641,10 @@ def _test_one_account(rows):
             elif row.get("duration"):
                 seconds = row["duration"]
                 prompt = build_video_prompt(VideoRequest(
-                    prompt=f"请生成一个恰好 {seconds} 秒（{seconds} seconds）的一镜到底视频，不要生成 10 秒版本。"
+                    prompt=f"请生成一个恰好 {seconds} 秒（{seconds} seconds）的一镜到底视频，{'不要生成 10 秒版本' if seconds == 15 else '全程连续'}。"
                            "固定机位，溪水持续流过灰色卵石，水面反射晨光，保持自然连续运动，无字幕，无拼接或循环。",
                     duration=seconds, size="16:9", resolution="720p"))
-                timeout = CFG.video_timeout
+                timeout = _video_timeout(seconds)
             else:
                 prompt = build_video_prompt(VideoRequest(prompt="固定机位，白色桌面上一颗红苹果缓慢滚动，无文字", duration=5))
                 timeout = CFG.video_timeout
@@ -2013,6 +2015,10 @@ async def _parse_video_request(request: Request) -> tuple[VideoRequest, str]:
     return req, note
 
 
+def _video_timeout(duration):
+    return max(CFG.video_timeout, 1800) if (duration or 0) >= 20 else CFG.video_timeout
+
+
 def _video_prefer_account_ids(duration: int | None) -> set[str] | None:
     """duration >= 15 的视频优先派给实测能出 15 秒的账号（2026-12-15）。
 
@@ -2102,7 +2108,7 @@ async def create_video(request: Request, _=Depends(auth)):
         _prepare_reference_images, _video_references(req))
 
     prompt = _validated_video_prompt(req, ref_images, frames_note)
-    timeout = req.timeout or CFG.video_timeout
+    timeout = req.timeout or _video_timeout(req.duration)
     task = store.create_task("video", req.prompt)
     store.update_task(task["id"], api_prompt=prompt, queue_elapsed=0.0)
 

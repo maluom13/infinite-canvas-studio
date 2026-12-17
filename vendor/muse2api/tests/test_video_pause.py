@@ -14,6 +14,11 @@ import video_daily
 
 
 class VideoPauseTests(unittest.TestCase):
+    def test_long_video_timeout(self):
+        self.assertEqual(app._video_timeout(15), app.CFG.video_timeout)
+        for seconds in (20, 30):
+            self.assertGreaterEqual(app._video_timeout(seconds), 1800)
+
     def setUp(self):
         app.store.accounts = []
         app.store.tasks = {}

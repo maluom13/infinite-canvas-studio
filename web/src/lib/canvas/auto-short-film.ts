@@ -562,7 +562,7 @@ export function assembleCinemaPrompt(options: {
         // Muse 15 秒实测（2026-12-15）：必须明写「恰好 15 秒（15 seconds）…不要生成 10 秒版本」，
         // 且不能带「N 秒电影片段」「N 秒短片」「0-15秒」这类其它时长数字，否则模型退回 10 秒。
         return [
-            `请生成一个恰好 ${shotSec} 秒（${shotSec} seconds）的一镜到底视频，不要生成 10 秒版本。`,
+            `请生成一个恰好 ${shotSec} 秒（${shotSec} seconds）的一镜到底视频，${shotSec===15?"不要生成 10 秒版本":"全程连续，不循环补时"}。`,
             `[${ratioLabel} · ${styleMeta.badge}] 延续同一人物、场景、光线与画面质感。`,
             `场景与画风：${options.scene.slice(0, 180)}；${style}。`,
             refRule,

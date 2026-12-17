@@ -264,7 +264,7 @@ function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: C
     };
 }
 
-function filmShotDuration(model: string, seconds: 5 | 6 | 8 | 10 | 15) {
+function filmShotDuration(model: string, seconds: 5 | 6 | 8 | 10 | 15 | 20 | 30) {
     if (!/muse/i.test(model)) return seconds;
     return seconds === 5 ? 6 : seconds === 8 ? 10 : seconds;
 }
@@ -467,7 +467,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoImageModel, setAutoImageModel] = useState(effectiveConfig.imageModel || effectiveConfig.model || "");
     const [autoVideoModel, setAutoVideoModel] = useState(effectiveConfig.videoModel || "");
     const [autoSegments, setAutoSegments] = useState(6);
-    const [autoShotSeconds, setAutoShotSeconds] = useState<5 | 6 | 8 | 10 | 15>(6);
+    const [autoShotSeconds, setAutoShotSeconds] = useState<5 | 6 | 8 | 10 | 15 | 20 | 30>(6);
     const [autoTakes, setAutoTakes] = useState(3);
     const [autoPickBeforeStitch, setAutoPickBeforeStitch] = useState(true);
     const [autoRatio, setAutoRatio] = useState<"9:16" | "16:9" | "1:1">("16:9");
@@ -530,7 +530,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         genre: FilmGenreChoice;
         ratio: "9:16" | "1:1" | "16:9";
         segments: number;
-        shotSeconds: 5 | 6 | 8 | 10 | 15;
+        shotSeconds: 5 | 6 | 8 | 10 | 15 | 20 | 30;
         takes: number;
         transition: "auto" | "fade" | "dissolve" | "none";
         sceneRefMode: string;
@@ -9401,13 +9401,19 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 value={autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model}
                                 onChange={(nextModel) => {
                                     setAutoVideoModel(nextModel);
+                                    if (!/muse/i.test(nextModel) && autoShotSeconds >= 15) {
+                                        setAutoShotSeconds(10);
+                                        setAutoDirectorPlan(null);
+                                        setBoardCards([]);
+                                        if (autoDraftOpen) setAutoDraftShots(buildSegmentShots(autoPremise,autoSegments,autoGenre,10));
+                                    }
                                     if (/muse/i.test(nextModel) && (autoShotSeconds === 5 || autoShotSeconds === 8)) {
                                         const snapped = autoShotSeconds === 5 ? 6 : 10;
                                         setAutoShotSeconds(snapped);
                                         if (autoDraftOpen) {
                                             setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, snapped));
                                         }
-                                        message.info(`Muse 视频原生支持 6 秒 / 10 秒 / 15 秒，已自动切换为 ${snapped} 秒`);
+                                        message.info(`Muse 导演台可选 6、10、15、20、30 秒，已自动切换为 ${snapped} 秒`);
                                     }
                                 }}
                                 capability="video"
@@ -9445,6 +9451,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                           { value: 6, label: "6 秒" },
                                           { value: 10, label: "10 秒" },
                                           { value: 15, label: "15 秒（一镜到底）" },
+                                          { value: 20, label: "20 秒（长镜头）" },
+                                          { value: 30, label: "30 秒（长镜头）" },
                                           { value: 5, label: "5 秒（Muse 不支持）", disabled: true },
                                       ]
                                     : [
@@ -9458,8 +9466,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         className="min-w-0 flex-1"
                                         value={isMuse && (autoShotSeconds === 5 || autoShotSeconds === 8) ? (autoShotSeconds === 5 ? 6 : 10) : autoShotSeconds}
                                         onChange={(next) => {
-                                            const sec = next as 5 | 6 | 8 | 10 | 15;
+                                            const sec = next as 5 | 6 | 8 | 10 | 15 | 20 | 30;
                                             setAutoShotSeconds(sec);
+                                            setBoardCards([]);
                                             setAutoDirectorPlan(null);
                                             if (autoDraftOpen) {
                                                 setAutoDraftShots(buildSegmentShots(autoPremise, autoSegments, autoGenre, sec));

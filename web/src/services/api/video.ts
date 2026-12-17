@@ -55,7 +55,8 @@ const isSlowLocalVideo = (config: AiConfig) => /doubao|muse2api|\/muse\b|flow|gr
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
     // 豆包 / Muse2API / Flow / Grok 走网页自动化生成，5–10 分钟较常见（Muse2API 服务端默认 600s），
     // 用默认的 5 分钟（120×2.5s）容易提前误判成「生成超时」。统一放宽至 12.5 分钟（300×2.5s）。
-    const maxAttempts = isSlowLocalVideo(config) ? 300 : 120;
+    const longMuse = /muse/i.test(task.model) && Number(config.videoSeconds) >= 20;
+    const maxAttempts = longMuse ? 780 : isSlowLocalVideo(config) ? 300 : 120;
     let waiting = false;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");

@@ -63,3 +63,12 @@ test("挂件品牌片首帧和实际视频稿使用同一构图，保留真人�
         });
     }
 });
+
+test("Muse 长镜头沿用所选时长",()=>{
+    for (const seconds of [20,30]) {
+        const prompt=buildProductMotionPrompt(productTrio("钥匙扣",seconds)[0],"钥匙扣","黑白纹理","桌面",seconds,"9:16");
+        const result=museMotion({prompt,index:0,total:3,seconds,automatic:true,take:1});
+        assert.ok(result.includes(seconds+" seconds"),result);
+        assert.doesNotMatch(result,/(?:10|15) 秒/);
+    }
+});

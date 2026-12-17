@@ -34,8 +34,9 @@ export function museMotion(input:{
     if (!animal) body.push("延续实际首帧的构图与场景，首帧没有的人脸、手和道具不得入镜。");
     const anchor=input.anchor?.trim();
     return [
-        ...body.map(line=>seconds!==15 ? line : line
-            .replace("15 秒，一镜到底。以输入首帧直接起拍","恰好 15 秒（15 seconds），一镜到底，不要生成 10 秒版本。以输入首帧直接起拍")
+        seconds>=20 && "长镜头节奏：开场建立动作起点，中段通过受力变化或焦点转移揭示新细节，后段让动作自然完成并停稳。沿用本镜指定机位，不重置、不循环、不用静帧填满时长。",
+        ...body.map(line=>seconds<15 ? line : line
+            .replace(seconds+" 秒，一镜到底。以输入首帧直接起拍","恰好 "+seconds+" 秒（"+seconds+" seconds），一镜到底，"+(seconds===15?"不要生成 10 秒版本":"全程连续")+"。以输入首帧直接起拍")
             .replace(/^\s*(\d+(?:\.\d+)?)\s*[-–~至]\s*\d+(?:\.\d+)?\s*秒[：:]/,(_,start)=>Number(start)===0?"起拍时，":"接着，")
             .replace(/^最后\s*[\d.]+秒[：:]/,"收尾时，")
             .replace(/约?第\s*[\d.]+秒(?=停稳|停止|落定)/g,"临近结尾")
