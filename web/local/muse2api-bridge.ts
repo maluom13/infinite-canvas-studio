@@ -866,7 +866,12 @@ export function muse2apiBridge(): Plugin {
                     results = lines.length ? lines : ["没有启用的账号，请登录或启用账号"];
                 } catch (e) {
                     results = [e instanceof Error && e.name === "TimeoutError" ? "本机 Muse 服务响应超时" : "本机 Muse 服务不可达或账号列表异常，请检查服务"];
-                } finally { checked = Date.now(); checking = false; }
+                    // 启动瞬间或短暂抖动时不锁死整整 3 分钟，15 秒后自动重试
+                    checked = Date.now() - minutes * 60000 + 15000;
+                    checking = false;
+                    return;
+                } finally { checking = false; }
+                checked = Date.now();
             }
             const monitor = setInterval(() => void checkMuse(), 5000);
             server.httpServer?.once("close", () => clearInterval(monitor));

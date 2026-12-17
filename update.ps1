@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.23.73',
+    [string]$Version = 'v0.23.74',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart,
@@ -344,7 +344,9 @@ if (-not $downloaded) {
     Write-Host "      https://github.com/$repo/archive/refs/tags/$Version.zip" -ForegroundColor Gray
     Write-Host '   3) 把 ZIP 放到任意目录，然后运行：' -ForegroundColor Gray
     Write-Host "      .\update.ps1 -Destination `"$Destination`" -FromZip `"<ZIP 路径>`"" -ForegroundColor Gray
+    if ($work -and (Test-Path -LiteralPath $work)) {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
     exit 1
 }
 Write-Ok ("已下载 {0:N1} MB" -f ((Get-Item -LiteralPath $zip).Length / 1MB))
@@ -639,7 +641,9 @@ if (-not $NoStart) {
     }
 }
 
-Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+if ($work -and (Test-Path -LiteralPath $work)) {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host ''
 Write-Host '------------------------------------------------------------' -ForegroundColor DarkGray

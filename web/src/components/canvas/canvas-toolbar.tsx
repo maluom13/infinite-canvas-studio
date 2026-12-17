@@ -301,13 +301,20 @@ export function CanvasToolbar({
 
             {workflowMenu ? (
                 <div
-                    className="pointer-events-auto absolute bottom-[72px] z-30 w-[268px] -translate-x-1/2 rounded-xl border p-2 shadow-xl backdrop-blur"
-                    style={{ left: workflowPanelX || "50%", background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+                    className="thin-scrollbar pointer-events-auto absolute z-30 w-[268px] -translate-x-1/2 overflow-x-hidden overflow-y-auto rounded-xl border p-2 shadow-xl backdrop-blur"
+                    style={{
+                        bottom: "calc(100% + 12px)",
+                        maxHeight: "calc(100vh - 140px)",
+                        left: workflowPanelX || "50%",
+                        background: theme.toolbar.panel,
+                        borderColor: theme.toolbar.border,
+                        color: theme.toolbar.item,
+                    }}
                 >
                     <div className="px-2 pb-1.5 text-[11px] font-medium opacity-55">
                         {workflowMenu === "voice" ? "配音与背景音乐" : "创作与出片工作流"}
                     </div>
-                    <div className="grid gap-1">
+                    <div className="grid grid-cols-1 gap-1">
                         {workflowMenu === "voice" ? (
                             <>
                                 <WorkflowMenuItem
@@ -427,8 +434,14 @@ export function CanvasToolbar({
 
             {extensionsOpen && extensionDefs.length ? (
                 <div
-                    className="thin-scrollbar pointer-events-auto absolute bottom-[72px] z-30 max-h-[50vh] w-[240px] -translate-x-1/2 overflow-y-auto rounded-xl border p-2 shadow-xl backdrop-blur"
-                    style={{ left: extPanelX || "50%", background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+                    className="thin-scrollbar pointer-events-auto absolute z-30 max-h-[50vh] w-[240px] -translate-x-1/2 overflow-y-auto rounded-xl border p-2 shadow-xl backdrop-blur"
+                    style={{
+                        bottom: "calc(100% + 12px)",
+                        left: extPanelX || "50%",
+                        background: theme.toolbar.panel,
+                        borderColor: theme.toolbar.border,
+                        color: theme.toolbar.item,
+                    }}
                 >
                     <div className="px-1.5 pb-1.5 text-[11px] font-medium opacity-50">{t("canvas.toolbar.extensions")}</div>
                     <div className="grid gap-0.5">
@@ -646,7 +659,7 @@ function WorkflowMenuItem({
         <button
             type="button"
             onClick={onClick}
-            className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition"
+            className="flex w-full min-w-0 items-start gap-2.5 overflow-hidden rounded-lg px-2 py-2 text-left transition"
             style={{ color: theme.toolbar.item }}
             onMouseEnter={(event) => (event.currentTarget.style.background = theme.toolbar.itemHover)}
             onMouseLeave={(event) => (event.currentTarget.style.background = "transparent")}
