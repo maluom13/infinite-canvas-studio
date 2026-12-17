@@ -47,6 +47,7 @@ export type CanvasNodeText = {
 
 export type CanvasNodeMetadata = {
     backgroundRemakeId?: string;
+    filmRecipe?: import("@/lib/canvas/series-continuation").FilmRemixRecipe;
     content?: string;
     composerContent?: string;
     prompt?: string;

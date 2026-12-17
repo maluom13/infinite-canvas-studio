@@ -39,6 +39,7 @@ type ProductTvcPanelProps = {
     onRandomCopy: () => void;
     onRandomProduct: () => void;
     onClearImage: () => void;
+    onMatrixGenerate?: () => void;
 };
 
 export function ProductTvcPanel(props: ProductTvcPanelProps) {
@@ -68,6 +69,7 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
         onRandomCopy,
         onRandomProduct,
         onClearImage,
+        onMatrixGenerate,
     } = props;
     const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -98,7 +100,19 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
             <div className="min-w-0 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <strong>商品与广告文案</strong>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                        {onMatrixGenerate ? (
+                            <Button
+                                size="small"
+                                type="primary"
+                                ghost
+                                disabled={recognizing || (!productPreviewUrl && !productNodeId)}
+                                onClick={onMatrixGenerate}
+                                title="基于当前商品图一键生成「16:9高奢 + 9:16种草 + 9:16带货」三套爆款方案与五平台文案并加入批量队列"
+                            >
+                                🔥 一图三爆款矩阵
+                            </Button>
+                        ) : null}
                         {!productPreviewUrl && <Button size="small" disabled={recognizing} onClick={onRandomProduct}>随机商品</Button>}
                         <Button size="small" disabled={recognizing} onClick={onRandomCopy} title="有图时调用所选 Agent 看图重写广告语和旁白，保留生成设置；无图时按品类随机换文案">换一版文案</Button>
                     </div>

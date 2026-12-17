@@ -1,0 +1,196 @@
+import { Button, Input, Modal, Select, Tag } from "antd";
+import { Pause, Play, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
+import { useState } from "react";
+
+import { useBatchFilmStore, type BatchFilmItemStatus } from "@/stores/use-batch-film-store";
+
+type Props = {
+    open: boolean;
+    onClose: () => void;
+    onStartQueue: () => void;
+    onPauseQueue: () => void;
+    onAddCurrentSmartFilm: () => void;
+};
+
+const STATUS_META: Record<BatchFilmItemStatus, { color: string; label: string }> = {
+    queued: { color: "default", label: "排队中" },
+    running: { color: "processing", label: "出片中" },
+    waiting_quota: { color: "warning", label: "等待日限额恢复" },
+    done: { color: "success", label: "已完成" },
+    failed: { color: "error", label: "失败" },
+};
+
+export function BatchFilmQueueModal(props: Props) {
+    const { open, onClose, onStartQueue, onPauseQueue, onAddCurrentSmartFilm } = props;
+    const { items, running, paused, standbyReason, enqueue, remove, clearFinished, clearAll, retryFailed } = useBatchFilmStore();
+    const [bulkText, setBulkText] = useState("");
+    const [bulkRatio, setBulkRatio] = useState<"16:9" | "9:16">("16:9");
+    const [bulkSegments, setBulkSegments] = useState(4);
+
+    const queuedCount = items.filter((i) => i.status === "queued" || i.status === "waiting_quota").length;
+    const failedCount = items.filter((i) => i.status === "failed").length;
+    const doneCount = items.filter((i) => i.status === "done").length;
+
+    const handleBulkAddStories = () => {
+        const lines = bulkText
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+        if (!lines.length) return;
+        enqueue(
+            lines.map((line, idx) => ({
+                mode: "story",
+                title: line.slice(0, 14) || `批量剧集 #${idx + 1}`,
+                premise: line,
+                genre: "auto",
+                visualStyle: "realistic",
+                ratio: bulkRatio,
+                segments: bulkSegments,
+                shotSeconds: 6,
+                introTitle: line.slice(0, 10),
+            })),
+        );
+        setBulkText("");
+    };
+
+    return (
+        <Modal
+            open={open}
+            title={
+                <div className="flex items-center gap-2">
+                    <Zap className="size-4 text-amber-500" />
+                    <span>批量无人值守出片队列</span>
+                    <Tag color={running ? "processing" : "default"}>
+                        {running ? (paused ? "已暂停" : "自动出片运行中") : `待跑 ${queuedCount} 条 · 已完 ${doneCount} 条`}
+                    </Tag>
+                </div>
+            }
+            width={740}
+            onCancel={onClose}
+            footer={
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <Button size="small" onClick={onAddCurrentSmartFilm}>
+                            + 加入当前导演台配置
+                        </Button>
+                        {failedCount > 0 ? (
+                            <Button size="small" icon={<RefreshCw className="size-3.5" />} onClick={retryFailed}>
+                                重试失败（{failedCount}）
+                            </Button>
+                        ) : null}
+                        {doneCount > 0 ? (
+                            <Button size="small" onClick={clearFinished}>
+                                清空已完成
+                            </Button>
+                        ) : null}
+                        {items.length > 0 ? (
+                            <Button size="small" danger onClick={clearAll}>
+                                清空全部
+                            </Button>
+                        ) : null}
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <Button onClick={onClose}>关闭</Button>
+                        {running && !paused ? (
+                            <Button icon={<Pause className="size-3.5" />} onClick={onPauseQueue}>
+                                暂停队列
+                            </Button>
+                        ) : (
+                            <Button
+                                type="primary"
+                                icon={<Play className="size-3.5" />}
+                                disabled={queuedCount === 0}
+                                onClick={onStartQueue}
+                            >
+                                {paused ? "继续队列" : `开始无人值守出片（${queuedCount}）`}
+                            </Button>
+                        )}
+                    </div>
+                </div>
+            }
+        >
+            <div className="max-h-[65vh] space-y-3 overflow-y-auto pr-1 text-sm">
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.04] px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+                    ⚡ 挂机模式：按顺序自动出片并监测本机 Muse 账号可用额度；全部账号触达日限额时自动进入待机，额度恢复或次日自动续跑，队列持久化保存不怕刷新。
+                    {standbyReason ? <div className="mt-1 font-medium">当前状态：{standbyReason}</div> : null}
+                </div>
+
+                {/* 批量粘贴多集/多主题一键入队 */}
+                <div className="space-y-2 rounded-lg border border-stone-200/70 p-3 dark:border-white/10">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400">
+                        <span>批量添加多集剧情（每行 1 个主题，点右侧一键入队；商品矩阵请直接点「商品大片 → 🔥 一图三爆款矩阵」）</span>
+                        <div className="flex items-center gap-1.5">
+                            <Select
+                                size="small"
+                                value={bulkRatio}
+                                onChange={(v) => setBulkRatio(v)}
+                                options={[
+                                    { value: "16:9", label: "16:9 横屏" },
+                                    { value: "9:16", label: "9:16 竖屏" },
+                                ]}
+                            />
+                            <Select
+                                size="small"
+                                value={bulkSegments}
+                                onChange={(v) => setBulkSegments(v)}
+                                options={[
+                                    { value: 3, label: "3段" },
+                                    { value: 4, label: "4段" },
+                                    { value: 6, label: "6段" },
+                                ]}
+                            />
+                        </div>
+                    </div>
+                    <div className="flex gap-2">
+                        <Input.TextArea
+                            rows={2}
+                            value={bulkText}
+                            onChange={(e) => setBulkText(e.target.value)}
+                            placeholder="每行输入 1 集主题，例如：&#10;雨夜古街，女侦探拦下神秘黑衣人夺回密函&#10;次日清晨，咖啡馆里暗藏的证人突然现身"
+                        />
+                        <Button type="primary" ghost icon={<Plus className="size-3.5" />} className="shrink-0 self-end" onClick={handleBulkAddStories}>
+                            批量入队
+                        </Button>
+                    </div>
+                </div>
+
+                {/* 队列列表 */}
+                {items.length ? (
+                    <div className="space-y-1.5">
+                        {items.map((item, idx) => {
+                            const meta = STATUS_META[item.status];
+                            return (
+                                <div
+                                    key={item.id}
+                                    className="flex flex-wrap items-center gap-2 rounded-lg border border-stone-200/70 px-3 py-2 text-xs dark:border-white/10"
+                                >
+                                    <span className="font-mono opacity-45">#{idx + 1}</span>
+                                    <Tag color={item.mode === "product" ? "gold" : "blue"} className="m-0">
+                                        {item.mode === "product" ? "🛍️ 商品大片" : "🎬 剧情成片"}
+                                    </Tag>
+                                    <span className="min-w-0 flex-1 truncate font-medium" title={item.title}>
+                                        {item.title}
+                                    </span>
+                                    <span className="opacity-55">
+                                        {item.ratio} · {item.segments}段×{item.shotSeconds}s
+                                    </span>
+                                    <Tag color={meta.color} className="m-0">
+                                        {meta.label}
+                                    </Tag>
+                                    {item.status !== "running" ? (
+                                        <Button size="small" type="text" danger icon={<Trash2 className="size-3.5" />} onClick={() => remove(item.id)} />
+                                    ) : null}
+                                    {item.detail ? <div className="w-full truncate text-[11px] opacity-60">{item.detail}</div> : null}
+                                </div>
+                            );
+                        })}
+                    </div>
+                ) : (
+                    <div className="rounded-lg border border-dashed border-stone-300/60 py-8 text-center text-xs text-stone-400 dark:border-white/10">
+                        队列为空：在上方每行粘贴一个主题，或在「导演台 → 商品大片」点「🔥 一图三爆款矩阵」一键加入。
+                    </div>
+                )}
+            </div>
+        </Modal>
+    );
+}

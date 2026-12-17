@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Segmented, Switch } from "antd";
-import { AudioLines, ChevronUp, CircleDot, Clapperboard, Eraser, Film, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, Layers, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Settings2, Sparkles, Square, Sun, Trash2, Type, Undo2, Upload, Users, Video, Wand2 } from "lucide-react";
+import { AudioLines, ChevronUp, CircleDot, Clapperboard, Eraser, Film, Flame, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, Layers, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Scissors, Settings2, Sparkles, Square, Sun, Trash2, Type, Undo2, Upload, Users, Video, Wand2, Zap } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
 import { getNodePluginId, listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
@@ -47,6 +47,10 @@ export function CanvasToolbar({
     onPoster,
     onCaption,
     onCardset,
+    onFilmRemix,
+    onViralClone,
+    onBatchQueue,
+    batchQueueCount = 0,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -95,6 +99,13 @@ export function CanvasToolbar({
     onCaption: () => void;
     /** 图文：选中的图排成一组同版式的 3:4 卡（封面 / 内容 / 收尾） */
     onCardset: () => void;
+    /** 成片精剪与单镜重拍台 */
+    onFilmRemix?: () => void;
+    /** 爆款视频一键拆镜仿拍 */
+    onViralClone?: () => void;
+    /** 批量无人值守出片队列 */
+    onBatchQueue?: () => void;
+    batchQueueCount?: number;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -382,6 +393,42 @@ export function CanvasToolbar({
                                         onCharacters();
                                     }}
                                 />
+                                {onFilmRemix ? (
+                                    <WorkflowMenuItem
+                                        icon={<Scissors className="size-4 text-emerald-500" />}
+                                        title="精剪 / 单镜重拍"
+                                        desc="只重拍某 1 镜或换配乐/字幕重新合成"
+                                        theme={theme}
+                                        onClick={() => {
+                                            setWorkflowMenu(null);
+                                            onFilmRemix();
+                                        }}
+                                    />
+                                ) : null}
+                                {onViralClone ? (
+                                    <WorkflowMenuItem
+                                        icon={<Flame className="size-4 text-orange-500" />}
+                                        title="爆款拆镜仿拍"
+                                        desc="上传参考爆款视频，复刻节奏拍你的商品/主角"
+                                        theme={theme}
+                                        onClick={() => {
+                                            setWorkflowMenu(null);
+                                            onViralClone();
+                                        }}
+                                    />
+                                ) : null}
+                                {onBatchQueue ? (
+                                    <WorkflowMenuItem
+                                        icon={<Zap className="size-4 text-amber-500" />}
+                                        title={batchQueueCount > 0 ? `批量挂机队列（${batchQueueCount}）` : "批量挂机队列"}
+                                        desc="多集/多商品无人值守出片，限额自动待机续跑"
+                                        theme={theme}
+                                        onClick={() => {
+                                            setWorkflowMenu(null);
+                                            onBatchQueue();
+                                        }}
+                                    />
+                                ) : null}
                                 {canPromoFilm ? (
                                     <>
                                         <WorkflowMenuItem

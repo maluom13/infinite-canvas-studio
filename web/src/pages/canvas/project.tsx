@@ -95,6 +95,18 @@ import {
 } from "@/lib/canvas/product-tvc";
 import { ProductTvcPanel } from "@/components/canvas/product-tvc-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
+import { FilmRemixModal, type FilmRemixResult } from "@/components/canvas/film-remix-modal";
+import { ViralCloneModal } from "@/components/canvas/viral-clone-modal";
+import { BatchFilmQueueModal } from "@/components/canvas/batch-film-queue-modal";
+import { buildProductMatrixVariants, formatMatrixSocialDoc } from "@/lib/canvas/product-matrix";
+import {
+    buildNextEpisodePremise,
+    loadSeriesSnapshots,
+    saveSeriesSnapshot,
+    type FilmRemixRecipe,
+    type SeriesEpisodeSnapshot,
+} from "@/lib/canvas/series-continuation";
+import { useBatchFilmStore, type BatchFilmQueueItem } from "@/stores/use-batch-film-store";
 import { museDailyLimit, takeRounds } from "@/lib/canvas/muse-rounds";
 import { productBatches, resumeState } from "@/lib/canvas/product-resume";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
@@ -486,6 +498,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
     ]);
     const [filmSelectOpen, setFilmSelectOpen] = useState(false);
     const [filmSelectSegments, setFilmSelectSegments] = useState<FilmSegmentCandidates[]>([]);
+    const [filmRemixOpen, setFilmRemixOpen] = useState(false);
+    const [filmRemixRecipe, setFilmRemixRecipe] = useState<FilmRemixRecipe | null>(null);
+    const [viralCloneOpen, setViralCloneOpen] = useState(false);
+    const [batchQueueOpen, setBatchQueueOpen] = useState(false);
+    const [seriesSnapshots, setSeriesSnapshots] = useState<SeriesEpisodeSnapshot[]>(() => loadSeriesSnapshots(projectId));
+    const batchPausedRef = useRef(false);
+    const batchQueueCount = useBatchFilmStore((s) => s.items.filter((i) => i.status === "queued" || i.status === "running" || i.status === "waiting_quota").length);
     const filmSelectContextRef = useRef<{
         sceneText: string;
         shots: DirectorShot[];
@@ -577,7 +596,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             roleVoices: autoRoleVoices,
             voiceSpeed: autoVoiceSpeed,
             voiceAmbient: autoVoiceAmbient,
-            subtitleStyle: autoSubtitleStyle,
+            subtitleStyle: autoSubtitleStyle as "outline" | "bar" | "punch" | "yellow" | "minimal",
             outroFade: autoOutroFade,
             letterbox: autoLetterbox,
         };
@@ -2747,7 +2766,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     transitionStyle: mvStitch.transitionStyle,
                     music: mvMusic,
                     burnSubtitles: ctx.musicCtx.burnLyrics && mvStitch.subtitleCues.length > 0,
-                    subtitleStyle: autoSubtitleStyle,
+                    subtitleStyle: autoSubtitleStyle as "outline" | "bar" | "punch" | "yellow" | "minimal",
                     subtitleCues: mvStitch.subtitleCues.length > 0 ? mvStitch.subtitleCues : undefined,
                     // MV 模式遵循主歌曲母版法则：不插入片头黑幕卡，保证第 1 帧严格对齐音乐拍点
                     outroFade: autoOutroFade,
@@ -2985,13 +3004,67 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 voice,
                 music,
                 burnSubtitles: autoBurnSubtitles,
-                subtitleStyle: autoSubtitleStyle,
+                subtitleStyle: autoSubtitleStyle as "outline" | "bar" | "punch" | "yellow" | "minimal",
                 subtitleCues: exactSubtitleCues,
                 introTitle: autoIntroTitle.trim() || undefined,
                 outroFade: autoOutroFade,
                 letterbox: autoLetterbox,
             });
             const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
+            if (finalVideo) {
+                const segConfigIds = ordered.map((vidNode) => {
+                    const incoming = connectionsRef.current.find((c) => c.toNodeId === vidNode.id);
+                    const src = incoming ? nodesRef.current.find((n) => n.id === incoming.fromNodeId && n.type === CanvasNodeType.Config) : undefined;
+                    return src?.id || "";
+                });
+                const recipe: FilmRemixRecipe = {
+                    version: 1,
+                    mode: autoFilmMode,
+                    title: autoIntroTitle.trim() || ctx.sceneText.slice(0, 14) || "智能成片",
+                    segmentNodeIds: ordered.map((n) => n.id),
+                    segmentConfigIds: segConfigIds,
+                    segmentTitles: ordered.map((n, idx) => ctx.shots[idx]?.title || n.title || `镜${idx + 1}`),
+                    bgmNodeId: autoMusicNodeId || undefined,
+                    ratio: autoRatio,
+                    transition: autoTransition,
+                    burnSubtitles: autoBurnSubtitles,
+                    subtitleStyle: autoSubtitleStyle as "outline" | "bar" | "punch" | "yellow" | "minimal",
+                    introTitle: autoIntroTitle.trim(),
+                    outroFade: autoOutroFade,
+                    letterbox: autoLetterbox,
+                    voiceMode: autoVoiceMode,
+                    voiceNarration: autoDraftNarration,
+                    createdAt: Date.now(),
+                };
+                setNodes((prev) =>
+                    prev.map((n) => (n.id === finalVideo.id ? { ...n, metadata: { ...n.metadata, filmRecipe: recipe } } : n)),
+                );
+                if (autoFilmMode === "story") {
+                    const prevLatest = loadSeriesSnapshots(projectId)[0];
+                    const baseSeriesName = (autoIntroTitle.trim() || ctx.sceneText.slice(0, 10) || "连载短剧").replace(/[\s·\-]*第\d+集$/, "");
+                    const nextNum = prevLatest && prevLatest.seriesTitle === baseSeriesName ? prevLatest.episodeNumber + 1 : 1;
+                    const updated = saveSeriesSnapshot({
+                        id: `ep-${finalVideo.id}`,
+                        projectId: projectId || "default",
+                        seriesTitle: baseSeriesName,
+                        episodeNumber: nextNum,
+                        premise: ctx.sceneText,
+                        genre: autoGenre,
+                        visualStyle: autoVisualStyle,
+                        ratio: autoRatio,
+                        shotSeconds: autoShotSeconds,
+                        segments: ordered.length,
+                        characters: autoCharacters.map((c) => ({ name: c.name, desc: c.desc, nodeId: c.nodeId })),
+                        sceneRefNodeId: autoSceneRefMode !== "none" && autoSceneRefMode !== "auto" && autoSceneRefMode !== "local" ? autoSceneRefMode : undefined,
+                        voiceMode: autoVoiceMode,
+                        voiceId: autoVoiceId || undefined,
+                        roleVoices: autoRoleVoices,
+                        finalVideoNodeId: finalVideo.id,
+                        createdAt: Date.now(),
+                    });
+                    setSeriesSnapshots(updated);
+                }
+            }
             jobsStore.finishJob(ctx.jobId, `已完成 ${ordered.length} 段电影成片`, finalVideo?.id);
         },
         [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
@@ -3311,6 +3384,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         boardOverride?: StoryboardCardState[],
         productOverride?: {
             file?: File;
+            productNodeId?: string;
             productName?: string;
             sellingPoints?: string;
             scene?: string;
@@ -3334,8 +3408,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     ) => {
         const isMusicRun = Boolean(musicOverride) || (!randomOverride && !productOverride && autoFilmMode === "music");
         const isProductRun = Boolean(productOverride) || (!randomOverride && !musicOverride && autoFilmMode === "product");
-        const effTvcFile = productOverride?.file ?? tvcImageFile;
-        const effTvcNodeId = productOverride?.file ? "" : tvcImageNodeId;
+        const effTvcFile = productOverride?.productNodeId ? null : (productOverride?.file ?? tvcImageFile);
+        const effTvcNodeId = productOverride?.productNodeId ?? (productOverride?.file ? "" : tvcImageNodeId);
         const effTvcName = (productOverride?.productName ?? tvcProductName).trim();
         const effTvcSelling = (productOverride?.sellingPoints ?? tvcSellingPoints).trim();
         const effTvcScene = (productOverride?.scene ?? tvcScene).trim();
@@ -4434,6 +4508,423 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.error(err);
         }
     }, [autoDraftNarration, ugc, creatorMemory, resumeProduct, modal, inspectProduct, productEngine, creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
+
+    // 1. 商品「一图三爆款」矩阵裂变：16:9 高奢 + 9:16 治愈种草 + 9:16 爆款带货 + 五平台投放文案卡
+    const handleProductMatrix = useCallback(async () => {
+        if (!tvcImageFile && !tvcImageNodeId) {
+            message.warning("请先上传一张商品原图，或从画布选择已有商品图");
+            return;
+        }
+        let sharedNodeId = tvcImageNodeId;
+        if (!sharedNodeId && tvcImageFile) {
+            const uploaded = await uploadImage(tvcImageFile);
+            const imgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+            const pos = { x: nodesRef.current.reduce((acc, n) => Math.max(acc, n.position.x + (n.width || 240)), 80) + 80, y: 120 };
+            const prodNode: CanvasNodeData = {
+                id: nanoid(),
+                type: CanvasNodeType.Image,
+                title: `🛍️ ${tvcProductName.trim() || "矩阵商品原图"}`,
+                position: pos,
+                ...fitNodeSize(uploaded.width, uploaded.height, imgSpec.width, imgSpec.height),
+                metadata: imageMetadata(uploaded),
+            };
+            setNodes((prev) => [...prev, prodNode]);
+            sharedNodeId = prodNode.id;
+            setTvcImageNodeId(prodNode.id);
+            setTvcImageFile(null);
+        }
+        const variants = buildProductMatrixVariants({
+            productName: tvcProductName.trim() || "精选单品",
+            sellingPoints: tvcSellingPoints,
+            scene: tvcScene,
+            audience: tvcAudience,
+            slogan: tvcSlogan,
+            appearance: tvcAppearance,
+            category: tvcCategory,
+        });
+        const socialDoc = formatMatrixSocialDoc(tvcProductName.trim() || "精选单品", variants);
+        const textPos = { x: nodesRef.current.reduce((acc, n) => Math.max(acc, n.position.x + (n.width || 240)), 80) + 80, y: 460 };
+        const docNode = createCanvasNode(CanvasNodeType.Text, textPos, { content: socialDoc });
+        docNode.title = `🔥 ${tvcProductName.trim() || "商品"}·三爆款矩阵文案`;
+        setNodes((prev) => [...prev, docNode]);
+
+        useBatchFilmStore.getState().enqueue(
+            variants.map((v) => ({
+                mode: "product",
+                title: `${v.productName} · ${v.label}`,
+                productName: v.productName,
+                sellingPoints: v.sellingPoints,
+                scene: v.scene,
+                audience: v.audience,
+                slogan: v.slogan,
+                appearance: v.appearance,
+                category: v.category,
+                tone: v.tone,
+                productNodeId: sharedNodeId,
+                visualStyle: v.visualStyle,
+                ratio: v.ratio,
+                segments: v.segments,
+                shotSeconds: v.shotSeconds,
+                transition: v.transition,
+                subtitleStyle: v.subtitleStyle,
+                letterbox: v.letterbox,
+                introTitle: v.introTitle,
+                narration: v.narration,
+            })),
+        );
+        setAutoFilmOpen(false);
+        setBatchQueueOpen(true);
+        message.success("🔥 已生成「16:9 高奢 + 9:16 种草 + 9:16 转化」3 套矩阵任务与五平台文案卡，点「开始无人值守出片」即可依次自动生成！");
+    }, [tvcImageFile, tvcImageNodeId, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, message]);
+
+    // 2. 漫剧/短剧「多集连载 · 续拍下一集」
+    const handleContinueNextEpisode = useCallback(
+        (prevEp: SeriesEpisodeSnapshot) => {
+            const next = buildNextEpisodePremise(prevEp);
+            setAutoFilmMode("story");
+            setAutoPremise(next.premise);
+            setAutoGenre(prevEp.genre);
+            setAutoVisualStyle(prevEp.visualStyle);
+            setAutoRatio(prevEp.ratio);
+            setAutoShotSeconds(prevEp.shotSeconds);
+            setAutoSegments(prevEp.segments);
+            setAutoIntroTitle(next.introTitle);
+            if (prevEp.characters.length) {
+                setAutoCharacters(
+                    prevEp.characters.map((c, i) => ({
+                        id: `char-${Date.now()}-${i}`,
+                        name: c.name,
+                        desc: c.desc,
+                        nodeId: nodesRef.current.some((n) => n.id === c.nodeId) ? c.nodeId : "",
+                    })),
+                );
+            }
+            if (prevEp.sceneRefNodeId && nodesRef.current.some((n) => n.id === prevEp.sceneRefNodeId)) {
+                setAutoSceneRefMode(prevEp.sceneRefNodeId);
+            }
+            setAutoVoiceMode(prevEp.voiceMode);
+            if (prevEp.voiceId) setAutoVoiceId(prevEp.voiceId);
+            if (prevEp.roleVoices) setAutoRoleVoices(prevEp.roleVoices);
+            setAutoDirectorPlan(null);
+            setBoardCards([]);
+            message.success(`📺 已继承《${prevEp.seriesTitle}》原班角色、画风与音色，进入第 ${next.nextEpisodeNumber} 集！`);
+        },
+        [message],
+    );
+
+    // 3. 成片精剪 / 单镜重拍台
+    const openFilmRemix = useCallback(() => {
+        const selectedVideo = nodesRef.current.find((n) => selectedNodeIds.has(n.id) && n.type === CanvasNodeType.Video && n.metadata?.filmRecipe);
+        const latestRecipeVideo =
+            selectedVideo ||
+            [...nodesRef.current].reverse().find((n) => n.type === CanvasNodeType.Video && n.metadata?.filmRecipe);
+        if (latestRecipeVideo?.metadata?.filmRecipe) {
+            setFilmRemixRecipe(latestRecipeVideo.metadata.filmRecipe);
+            setFilmRemixOpen(true);
+            return;
+        }
+        // 兼容老画布：若用户选中了任意多个视频节点，也能直接打开精剪台重新排序/换配乐/烧字幕
+        const selectedVideos = nodesRef.current.filter((n) => selectedNodeIds.has(n.id) && n.type === CanvasNodeType.Video && n.metadata?.content);
+        const fallbackVideos = selectedVideos.length
+            ? selectedVideos
+            : nodesRef.current.filter((n) => n.type === CanvasNodeType.Video && n.metadata?.content).slice(-6);
+        if (!fallbackVideos.length) {
+            message.info("当前画布还没有可精剪的视频节点，请先生成或选中视频片段");
+            return;
+        }
+        setFilmRemixRecipe({
+            version: 1,
+            mode: "story",
+            title: fallbackVideos[0].title || "画布精剪",
+            segmentNodeIds: fallbackVideos.map((v) => v.id),
+            segmentConfigIds: fallbackVideos.map((v) => {
+                const inc = connectionsRef.current.find((c) => c.toNodeId === v.id);
+                const src = inc ? nodesRef.current.find((n) => n.id === inc.fromNodeId && n.type === CanvasNodeType.Config) : undefined;
+                return src?.id || "";
+            }),
+            segmentTitles: fallbackVideos.map((v, i) => v.title || `镜${i + 1}`),
+            ratio: "keep",
+            transition: "dissolve",
+            burnSubtitles: true,
+            subtitleStyle: "outline",
+            introTitle: "",
+            outroFade: true,
+            letterbox: false,
+            createdAt: Date.now(),
+        });
+        setFilmRemixOpen(true);
+    }, [selectedNodeIds, message]);
+
+    const handleReshootSegment = useCallback(
+        async (configId: string, title: string): Promise<string | null> => {
+            const gen = generateNodeRef.current;
+            const cfg = nodesRef.current.find((n) => n.id === configId && n.type === CanvasNodeType.Config);
+            if (!gen || !cfg) {
+                message.warning("未找到该镜对应的生成配置节点");
+                return null;
+            }
+            const before = new Set(
+                connectionsRef.current
+                    .filter((c) => c.fromNodeId === configId)
+                    .map((c) => c.toNodeId),
+            );
+            const hide = message.loading(`正在单独重拍「${title}」（不影响其他已满意镜头）…`, 0);
+            try {
+                const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
+                await gen(configId, "video", prompt, { parallelSlot: `reshoot-${Date.now()}` });
+                for (let i = 0; i < 16; i += 1) {
+                    const outIds = connectionsRef.current.filter((c) => c.fromNodeId === configId).map((c) => c.toNodeId);
+                    const fresh = nodesRef.current.find((n) => outIds.includes(n.id) && !before.has(n.id) && n.type === CanvasNodeType.Video && n.metadata?.content);
+                    if (fresh) {
+                        hide();
+                        message.success(`🔄 「${title}」重拍完成，已自动替换进精剪台！`);
+                        return fresh.id;
+                    }
+                    await new Promise((r) => setTimeout(r, 500));
+                }
+                hide();
+                message.warning(`「${title}」重拍已提交，请稍后在候选下拉中切换`);
+                return null;
+            } catch (err) {
+                hide();
+                message.error(err instanceof Error ? err.message : `「${title}」重拍失败`);
+                return null;
+            }
+        },
+        [message],
+    );
+
+    const handleRestitchFilm = useCallback(
+        async (res: FilmRemixResult) => {
+            const ordered = res.orderedVideoIds
+                .map((id) => nodesRef.current.find((n) => n.id === id && n.type === CanvasNodeType.Video && n.metadata?.content))
+                .filter((n): n is CanvasNodeData => Boolean(n));
+            if (!ordered.length) {
+                message.warning("没有可用的视频片段可合成");
+                return;
+            }
+            setFilmRemixOpen(false);
+            const clips = ordered.map((node) => {
+                const duration = Math.max(1, (node.metadata?.durationMs || 6000) / 1000);
+                return {
+                    id: node.id,
+                    nodeId: node.id,
+                    url: node.metadata?.content || "",
+                    storageKey: node.metadata?.storageKey,
+                    title: node.title,
+                    duration,
+                    start: 0,
+                    end: duration,
+                };
+            });
+            let music: { url: string; storageKey?: string; name: string; loop: boolean; musicVolume: number; originalVolume: number; duck: boolean; duckDepth: number } | undefined;
+            if (res.bgmNodeId) {
+                const audioNode = nodesRef.current.find((n) => n.id === res.bgmNodeId && n.type === CanvasNodeType.Audio);
+                if (audioNode?.metadata?.content) {
+                    music = {
+                        url: audioNode.metadata.content,
+                        storageKey: audioNode.metadata.storageKey,
+                        name: audioNode.title || "背景配乐",
+                        loop: true,
+                        musicVolume: 0.42,
+                        originalVolume: 1,
+                        duck: true,
+                        duckDepth: 0.35,
+                    };
+                }
+            }
+            const resolvedTrans =
+                res.transition === "none"
+                    ? { transition: 0, transitionStyle: "fade" as const }
+                    : res.transition === "fade"
+                      ? { transition: 0.2, transitionStyle: "fade" as const }
+                      : { transition: 0.25, transitionStyle: "dissolve" as const };
+            await exportTimeline(clips, {
+                ratio: res.ratio,
+                transition: resolvedTrans.transition,
+                transitionStyle: resolvedTrans.transitionStyle,
+                music,
+                burnSubtitles: res.burnSubtitles,
+                subtitleStyle: res.subtitleStyle,
+                introTitle: res.introTitle.trim() || undefined,
+                outroFade: res.outroFade,
+                letterbox: res.letterbox,
+            });
+            message.success(`✂️ 已按新剪辑方案重新合成 ${ordered.length} 段成片！`);
+        },
+        [exportTimeline, message],
+    );
+
+    // 5. 批量无人值守出片队列
+    const enqueueCurrentSmartFilm = useCallback(async () => {
+        if (autoFilmMode === "product") {
+            let sharedNodeId = tvcImageNodeId;
+            if (!sharedNodeId && tvcImageFile) {
+                const uploaded = await uploadImage(tvcImageFile);
+                const imgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+                const pos = { x: nodesRef.current.reduce((acc, n) => Math.max(acc, n.position.x + (n.width || 240)), 80) + 80, y: 120 };
+                const prodNode: CanvasNodeData = {
+                    id: nanoid(),
+                    type: CanvasNodeType.Image,
+                    title: `🛍️ ${tvcProductName.trim() || "商品原图"}`,
+                    position: pos,
+                    ...fitNodeSize(uploaded.width, uploaded.height, imgSpec.width, imgSpec.height),
+                    metadata: imageMetadata(uploaded),
+                };
+                setNodes((prev) => [...prev, prodNode]);
+                sharedNodeId = prodNode.id;
+                setTvcImageNodeId(prodNode.id);
+                setTvcImageFile(null);
+            }
+            if (!sharedNodeId) {
+                message.warning("请先上传或选择商品原图后再加入批量队列");
+                return;
+            }
+            useBatchFilmStore.getState().enqueue([
+                {
+                    mode: "product",
+                    title: tvcProductName.trim() || "商品大片",
+                    productName: tvcProductName.trim() || "精选单品",
+                    sellingPoints: tvcSellingPoints,
+                    scene: tvcScene,
+                    audience: tvcAudience,
+                    slogan: tvcSlogan,
+                    appearance: tvcAppearance,
+                    category: tvcCategory,
+                    tone: tvcTone,
+                    productNodeId: sharedNodeId,
+                    visualStyle: autoVisualStyle,
+                    ratio: autoRatio,
+                    segments: autoSegments,
+                    shotSeconds: autoShotSeconds,
+                    transition: autoTransition,
+                    subtitleStyle: autoSubtitleStyle as "outline" | "bar" | "punch" | "yellow" | "minimal",
+                    letterbox: autoLetterbox,
+                    introTitle: autoIntroTitle,
+                    narration: autoDraftNarration,
+                },
+            ]);
+            message.success(`⚡ 已将商品大片《${tvcProductName.trim() || "精选单品"}》加入批量挂机队列`);
+            return;
+        }
+        const premiseText = autoPremise.trim();
+        if (!premiseText) {
+            message.warning("请先输入剧情主题再加入批量队列");
+            return;
+        }
+        useBatchFilmStore.getState().enqueue([
+            {
+                mode: "story",
+                title: autoIntroTitle.trim() || premiseText.slice(0, 14),
+                premise: premiseText,
+                genre: autoGenre,
+                visualStyle: autoVisualStyle,
+                ratio: autoRatio,
+                segments: autoSegments,
+                shotSeconds: autoShotSeconds,
+                transition: autoTransition,
+                subtitleStyle: autoSubtitleStyle as "outline" | "bar" | "punch" | "yellow" | "minimal",
+                letterbox: autoLetterbox,
+                introTitle: autoIntroTitle,
+                narration: autoDraftNarration,
+            },
+        ]);
+        message.success(`⚡ 已将《${autoIntroTitle.trim() || premiseText.slice(0, 12)}》加入批量挂机队列`);
+    }, [autoFilmMode, tvcImageNodeId, tvcImageFile, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, autoVisualStyle, autoRatio, autoSegments, autoShotSeconds, autoTransition, autoSubtitleStyle, autoLetterbox, autoIntroTitle, autoDraftNarration, autoPremise, autoGenre, message]);
+
+    const runBatchQueueLoop = useCallback(async () => {
+        const store = useBatchFilmStore.getState();
+        if (store.running && !store.paused) return;
+        batchPausedRef.current = false;
+        store.setRunning(true);
+        store.setPaused(false);
+        store.setStandbyReason("");
+        setBatchQueueOpen(false);
+        try {
+            while (!batchPausedRef.current) {
+                const nextItem: BatchFilmQueueItem | undefined = useBatchFilmStore
+                    .getState()
+                    .items.find((i) => i.status === "queued" || i.status === "waiting_quota");
+                if (!nextItem) break;
+
+                // 出片前监测本机 Muse 可用账号数，全部触达日限额时自动进入待机等待恢复
+                try {
+                    const accRes = await fetch("/muse2api/accounts", { cache: "no-store" });
+                    if (accRes.ok) {
+                        const accData = (await accRes.json()) as { stats?: { total?: number; usable?: number } };
+                        if ((accData.stats?.total || 0) > 0 && (accData.stats?.usable || 0) === 0) {
+                            useBatchFilmStore.getState().updateItem(nextItem.id, {
+                                status: "waiting_quota",
+                                detail: "全部 Muse 账号已达今日限额，每 5 分钟自动检测恢复后继续…",
+                            });
+                            useBatchFilmStore.getState().setStandbyReason("全部 Muse 账号今日限额已满，自动待机中（每 5 分钟巡检恢复）");
+                            await new Promise((r) => setTimeout(r, 5 * 60_000));
+                            continue;
+                        }
+                    }
+                } catch {
+                    // 忽略探测异常，继续尝试执行
+                }
+
+                useBatchFilmStore.getState().setStandbyReason("");
+                useBatchFilmStore.getState().updateItem(nextItem.id, { status: "running", detail: "正在自动规划并生成视频成片…" });
+                try {
+                    setAutoSegments(nextItem.segments);
+                    setAutoShotSeconds(nextItem.shotSeconds);
+                    setAutoRatio(nextItem.ratio);
+                    setAutoVisualStyle(nextItem.visualStyle);
+                    if (nextItem.transition) setAutoTransition(nextItem.transition);
+                    if (nextItem.subtitleStyle) setAutoSubtitleStyle(nextItem.subtitleStyle);
+                    if (typeof nextItem.letterbox === "boolean") setAutoLetterbox(nextItem.letterbox);
+                    if (nextItem.introTitle !== undefined) setAutoIntroTitle(nextItem.introTitle);
+                    if (nextItem.narration !== undefined) setAutoDraftNarration(nextItem.narration);
+
+                    if (nextItem.mode === "product") {
+                        await autoShortFilm(undefined, undefined, {
+                            productNodeId: nextItem.productNodeId,
+                            productName: nextItem.productName,
+                            sellingPoints: nextItem.sellingPoints,
+                            scene: nextItem.scene,
+                            audience: nextItem.audience,
+                            slogan: nextItem.slogan,
+                            appearance: nextItem.appearance,
+                            category: nextItem.category,
+                            tone: nextItem.tone,
+                            visualStyle: nextItem.visualStyle,
+                            ratio: nextItem.ratio,
+                        });
+                    } else {
+                        await autoShortFilm({
+                            title: nextItem.title,
+                            premise: nextItem.premise || nextItem.title,
+                            genre: (nextItem.genre && nextItem.genre !== "auto" ? nextItem.genre : "suspense") as FilmGenre,
+                            visualStyle: nextItem.visualStyle,
+                            ratio: nextItem.ratio === "9:16" ? "9:16" : "16:9",
+                            subtitleStyle: nextItem.subtitleStyle || "outline",
+                            letterbox: Boolean(nextItem.letterbox),
+                            characters: autoCharacters.map((c) => ({ name: c.name, desc: c.desc })),
+                        });
+                    }
+                    useBatchFilmStore.getState().updateItem(nextItem.id, {
+                        status: "done",
+                        finishedAt: Date.now(),
+                        detail: "已完成出片",
+                    });
+                } catch (err) {
+                    useBatchFilmStore.getState().updateItem(nextItem.id, {
+                        status: "failed",
+                        detail: err instanceof Error ? err.message : "生成失败",
+                    });
+                }
+            }
+        } finally {
+            useBatchFilmStore.getState().setRunning(false);
+            useBatchFilmStore.getState().setStandbyReason("");
+            if (!batchPausedRef.current) {
+                message.success("⚡ 批量无人值守队列已全部处理完毕！");
+            }
+        }
+    }, [autoShortFilm, autoCharacters, message]);
 
 
     const openDirectorBoard = useCallback(async (forceReplan = false) => {
@@ -8524,6 +9015,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         nodes.filter((node) => node.metadata?.status === "loading").length
                     }
                     onCharacters={() => setCharactersOpen(true)}
+                    onFilmRemix={() => openFilmRemix()}
+                    onViralClone={() => setViralCloneOpen(true)}
+                    onBatchQueue={() => setBatchQueueOpen(true)}
+                    batchQueueCount={batchQueueCount}
                     onFlowMusic={() => setFlowMusicOpen(true)}
                     onFreeBgm={() => setFreeBgmOpen(true)}
                     onAutoShortFilm={() => setAutoFilmOpen(true)}
@@ -9058,9 +9553,16 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 <span className="ml-3 font-medium">预计生成 {autoSegments * autoTakes} 条候选视频</span>
                             </div>
                         )}
-                        <Button disabled={autoFilmMode === "product" && tvcRecognizing} onClick={() => void triggerRandomSmartFilm(true)}>
-                            {autoFilmMode === "product" ? "随机并生成" : "🎲 随机一键成片"}
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Button disabled={autoFilmMode === "product" && tvcRecognizing} onClick={() => void triggerRandomSmartFilm(true)}>
+                                {autoFilmMode === "product" ? "随机并生成" : "🎲 随机一键成片"}
+                            </Button>
+                            {autoFilmMode !== "music" ? (
+                                <Button size="small" onClick={() => void enqueueCurrentSmartFilm()}>
+                                    + 加入队列
+                                </Button>
+                            ) : null}
+                        </div>
                         <div className="flex flex-wrap items-center gap-2">
                             <Button onClick={() => setAutoFilmOpen(false)}>取消</Button>
                             <Button loading={autoPlanning} disabled={autoFilmMode === "product" && tvcRecognizing} onClick={() => void openDirectorBoard(false)}>
@@ -9266,6 +9768,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 setAutoDirectorPlan(null);
                                 setBoardCards([]);
                             }}
+                            onMatrixGenerate={() => void handleProductMatrix()}
                         />
                         </div>
                     ) : null}
@@ -9341,6 +9844,24 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         />
                     ) : null}
 
+                    {autoFilmMode === "story" && seriesSnapshots.length > 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/[0.06] px-3 py-2 text-xs">
+                            <div className="min-w-0 flex-1">
+                                <span className="font-semibold text-indigo-400">📺 多集连载工作台</span>
+                                <span className="ml-2 opacity-75">
+                                    上一集：《{seriesSnapshots[0].seriesTitle}》第 {seriesSnapshots[0].episodeNumber} 集（已锁 {seriesSnapshots[0].characters.length} 角 + 画风 + 音色）
+                                </span>
+                            </div>
+                            <Button
+                                size="small"
+                                type="primary"
+                                ghost
+                                onClick={() => handleContinueNextEpisode(seriesSnapshots[0])}
+                            >
+                                续拍第 {seriesSnapshots[0].episodeNumber + 1} 集
+                            </Button>
+                        </div>
+                    ) : null}
                     {autoFilmMode === "product" && <div className="pt-1 font-medium">生成设置</div>}
                     {/* 系列剧模板栏：一键保存/套用全套画风、多角色、场景与配音设置 */}
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200/70 px-2.5 py-1.5 dark:border-white/10">
@@ -10252,6 +10773,71 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     if (!ctx || !pickedNodes.length) return;
                     void finalizeSmartFilm(pickedNodes, ctx);
                 }}
+            />
+            <FilmRemixModal
+                open={filmRemixOpen}
+                recipe={filmRemixRecipe}
+                allVideoNodes={nodes.filter((n) => n.type === CanvasNodeType.Video)}
+                allAudioNodes={nodes.filter((n) => n.type === CanvasNodeType.Audio)}
+                getTakesForConfig={(configId) => {
+                    const outIds = new Set(connectionsRef.current.filter((c) => c.fromNodeId === configId).map((c) => c.toNodeId));
+                    return nodesRef.current.filter((n) => outIds.has(n.id) && n.type === CanvasNodeType.Video && Boolean(n.metadata?.content));
+                }}
+                onReshootSegment={handleReshootSegment}
+                onClose={() => setFilmRemixOpen(false)}
+                onRestitch={(res) => void handleRestitchFilm(res)}
+            />
+            <ViralCloneModal
+                open={viralCloneOpen}
+                videoNodes={nodes.filter((n) => n.type === CanvasNodeType.Video && Boolean(n.metadata?.content))}
+                imageNodes={autoImageNodes}
+                onClose={() => setViralCloneOpen(false)}
+                onApplyBlueprint={(payload) => {
+                    setViralCloneOpen(false);
+                    const isProd = payload.targetType === "product";
+                    setAutoFilmMode(isProd ? "product" : "story");
+                    if (isProd) {
+                        setTvcProductName(payload.subjectName);
+                        setTvcSellingPoints(payload.subjectDetails);
+                        if (payload.subjectImageNodeId) {
+                            setTvcImageNodeId(payload.subjectImageNodeId);
+                            setTvcImageFile(null);
+                            const hit = autoImageNodes.find((n) => n.id === payload.subjectImageNodeId);
+                            setTvcPreviewUrl(hit?.metadata?.content || "");
+                        }
+                    } else {
+                        setAutoPremise(`${payload.subjectName}：${payload.subjectDetails || payload.blueprint.pacingSummary}`);
+                    }
+                    setAutoSegments(payload.blueprint.shots.length);
+                    setAutoRatio(payload.blueprint.recommendedRatio);
+                    setAutoTransition(payload.blueprint.recommendedTransition);
+                    setAutoIntroTitle(payload.blueprint.title.slice(0, 12));
+                    setBoardCards(
+                        payload.blueprint.shots.map((s) => ({
+                            id: nanoid(),
+                            title: s.title,
+                            beatRole: s.beatRole,
+                            shotScale: s.shotScale,
+                            cameraAngle: s.cameraAngle,
+                            cameraMove: s.cameraMove,
+                            prompt: s.prompt,
+                        })),
+                    );
+                    setAutoFilmOpen(true);
+                    setBoardOpen(true);
+                    message.success(`🔥 已载入「${payload.blueprint.title}」爆款拆镜蓝图（${payload.blueprint.shots.length} 镜），审定后即可一键开机！`);
+                }}
+            />
+            <BatchFilmQueueModal
+                open={batchQueueOpen}
+                onClose={() => setBatchQueueOpen(false)}
+                onStartQueue={() => void runBatchQueueLoop()}
+                onPauseQueue={() => {
+                    batchPausedRef.current = true;
+                    useBatchFilmStore.getState().setPaused(true);
+                    message.info("已请求暂停批量队列（当前正在生成的片段完成后停止）");
+                }}
+                onAddCurrentSmartFilm={() => void enqueueCurrentSmartFilm()}
             />
             </section>
         </main>
