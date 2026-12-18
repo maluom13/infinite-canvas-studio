@@ -4,7 +4,13 @@ import { nanoid } from "nanoid";
 import type { FilmGenreChoice, FilmVisualStyle } from "@/lib/canvas/auto-short-film";
 import type { ProductCategory, ProductTvcTone } from "@/lib/canvas/product-tvc";
 
-export type BatchFilmItemStatus = "queued" | "running" | "waiting_quota" | "done" | "failed";
+type MuseStatus = {enabled?: boolean; ready?: boolean; videoDays?: {day:string; firstLimit?:string}[]};
+export function allMuseVideoLimited(accounts: MuseStatus[] = [], today = new Date().toLocaleDateString("sv-SE")) {
+    const ready = accounts.filter(a => a.enabled && a.ready);
+    return ready.length > 0 && ready.every(a => a.videoDays?.some(d => d.day === today && d.firstLimit));
+}
+
+export type BatchFilmItemStatus = "queued" | "running" | "waiting_quota" | "picking" | "done" | "failed";
 
 export type BatchFilmQueueItem = {
     id: string;
@@ -51,7 +57,7 @@ function loadPersistedQueue(): BatchFilmQueueItem[] {
         if (!Array.isArray(parsed)) return [];
         // 重启后把中断的 running/waiting_quota 恢复为 queued，方便一键继续无人值守出片
         return parsed.map((item) =>
-            item.status === "running" || item.status === "waiting_quota"
+            item.status === "picking" ? { ...item, status: "failed" as const, detail:"挑片中断，请检查画布上保留的候选" } : item.status === "running" || item.status === "waiting_quota"
                 ? { ...item, status: "queued" as const, detail: "上次中断，已自动重新排队" }
                 : item,
         );

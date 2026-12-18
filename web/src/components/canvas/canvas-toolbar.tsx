@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Segmented, Switch } from "antd";
-import { AudioLines, ChevronUp, CircleDot, Clapperboard, Eraser, Film, Flame, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, Layers, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Scissors, Settings2, Sparkles, Square, Sun, Trash2, Type, Undo2, Upload, Users, Video, Wand2, Zap } from "lucide-react";
+import { AudioLines, ChevronUp, CircleDot, Clapperboard, Eraser, Film, Flame, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, Layers, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Scissors, Settings2, Sparkles, Square, Sun, Trash2, Type, Undo2, Upload, Users, Video, Zap } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
 import { getNodePluginId, listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
@@ -83,7 +83,7 @@ export function CanvasToolbar({
     onFlowMusic: () => void;
     /** 免费配乐库：在线检索可试听可下载的电影配乐与环境音效，一键导入画布 */
     onFreeBgm?: () => void;
-    /** 智能成片：一键生成角色三视图 → 6 段分镜逐段生成 → 拼接成片 */
+    /** 智能成片：一键生成按导演台设置生成分镜与成片 */
     onAutoShortFilm: () => void;
     /** 开口：把选中的文本节点用本地真人音色念出来，各自生成一个音频节点 */
     onSpeakSelection: () => void;
@@ -166,7 +166,7 @@ export function CanvasToolbar({
                 <button
                     type="button"
                     className="ds-launch" onClick={()=>{setWorkflowMenu(null);setAppearanceOpen(false);setExtensionsOpen(false);onAutoShortFilm();}}
-                    title="智能成片 · 剧情、商品、音乐"><Clapperboard size={16}/>导演台</button>
+                    title="导演台 · 剧情、商品、音乐"><Clapperboard size={16}/>导演台</button>
                 <button type="button"
                     aria-label="配音与音乐"
                     title="配音与音乐：开口、配全本（多角色配音）、Flow Music"
@@ -323,7 +323,7 @@ export function CanvasToolbar({
                     }}
                 >
                     <div className="px-2 pb-1.5 text-[11px] font-medium opacity-55">
-                        {workflowMenu === "voice" ? "配音与背景音乐" : "创作与出片工作流"}
+                        {workflowMenu === "voice" ? "配音与背景音乐" : "剪辑与批量出片"}
                     </div>
                     <div className="grid grid-cols-1 gap-1">
                         {workflowMenu === "voice" ? (
@@ -374,16 +374,6 @@ export function CanvasToolbar({
                         ) : (
                             <>
                                 <WorkflowMenuItem
-                                    icon={<Wand2 className="size-4" />}
-                                    title="智能成片"
-                                    desc="角色三视图 → 6 段分镜 → 自动成片"
-                                    theme={theme}
-                                    onClick={() => {
-                                        setWorkflowMenu(null);
-                                        onAutoShortFilm();
-                                    }}
-                                />
-                                <WorkflowMenuItem
                                     icon={<Users className="size-4" />}
                                     title="角色库"
                                     desc="管理人物参考图与角色设定"
@@ -397,7 +387,7 @@ export function CanvasToolbar({
                                     <WorkflowMenuItem
                                         icon={<Scissors className="size-4 text-emerald-500" />}
                                         title="精剪 / 单镜重拍"
-                                        desc="只重拍某 1 镜或换配乐/字幕重新合成"
+                                        desc="重拍单镜、换配乐或调整字幕"
                                         theme={theme}
                                         onClick={() => {
                                             setWorkflowMenu(null);
@@ -409,7 +399,7 @@ export function CanvasToolbar({
                                     <WorkflowMenuItem
                                         icon={<Flame className="size-4 text-orange-500" />}
                                         title="爆款拆镜仿拍"
-                                        desc="上传参考爆款视频，复刻节奏拍你的商品/主角"
+                                        desc="拆解参考视频，换成自己的主角"
                                         theme={theme}
                                         onClick={() => {
                                             setWorkflowMenu(null);
@@ -421,7 +411,7 @@ export function CanvasToolbar({
                                     <WorkflowMenuItem
                                         icon={<Zap className="size-4 text-amber-500" />}
                                         title={batchQueueCount > 0 ? `批量挂机队列（${batchQueueCount}）` : "批量挂机队列"}
-                                        desc="多集/多商品无人值守出片，限额自动待机续跑"
+                                        desc="查看进度、暂停或继续出片"
                                         theme={theme}
                                         onClick={() => {
                                             setWorkflowMenu(null);
@@ -431,10 +421,11 @@ export function CanvasToolbar({
                                 ) : null}
                                 {canPromoFilm ? (
                                     <>
+                                        <div className="mx-2 mt-1 border-t pt-2 text-[11px] font-medium opacity-60" style={{borderColor:theme.toolbar.border}}>图文与字幕</div>
                                         <WorkflowMenuItem
                                             icon={<Film className="size-4" />}
-                                            title="15 秒片"
-                                            desc="从本地或画布选 6~12 张图排成 1080p60 卡片片"
+                                            title="15 秒图集"
+                                            desc="用 6–12 张图片合成短片"
                                             theme={theme}
                                             onClick={() => {
                                                 setWorkflowMenu(null);
@@ -444,7 +435,7 @@ export function CanvasToolbar({
                                         <WorkflowMenuItem
                                             icon={<Type className="size-4" />}
                                             title="字幕片"
-                                            desc="本地/画布选音频与文稿 → 竖版逐字字幕"
+                                            desc="用音频和文稿生成逐字字幕"
                                             theme={theme}
                                             onClick={() => {
                                                 setWorkflowMenu(null);
@@ -454,7 +445,7 @@ export function CanvasToolbar({
                                         <WorkflowMenuItem
                                             icon={<ImageIcon className="size-4" />}
                                             title="封面"
-                                            desc="本地/画布选 1 张图 + 标题 → 4 套 3:4 封面"
+                                            desc="一张图加标题，生成四套封面"
                                             theme={theme}
                                             onClick={() => {
                                                 setWorkflowMenu(null);
@@ -464,7 +455,7 @@ export function CanvasToolbar({
                                         <WorkflowMenuItem
                                             icon={<Layers className="size-4" />}
                                             title="图文"
-                                            desc="本地/画布选 2~9 张图排成 3:4 图文卡组"
+                                            desc="把 2–9 张图排成图文卡组"
                                             theme={theme}
                                             onClick={() => {
                                                 setWorkflowMenu(null);
@@ -718,7 +709,7 @@ function WorkflowMenuItem({
                 <span className="block text-xs font-semibold leading-4" style={{ color: theme.toolbar.activeText }}>
                     {title}
                 </span>
-                <span className="mt-0.5 block truncate text-[11px] leading-4 opacity-65">{desc}</span>
+                <span className="mt-0.5 block whitespace-normal break-words text-[11px] leading-4 opacity-65">{desc}</span>
             </span>
         </button>
     );

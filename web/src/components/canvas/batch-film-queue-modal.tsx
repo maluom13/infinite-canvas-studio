@@ -13,6 +13,7 @@ type Props = {
 };
 
 const STATUS_META: Record<BatchFilmItemStatus, { color: string; label: string }> = {
+    picking: { color: "gold", label: "等待挑片" },
     queued: { color: "default", label: "排队中" },
     running: { color: "processing", label: "出片中" },
     waiting_quota: { color: "warning", label: "等待日限额恢复" },
@@ -61,7 +62,7 @@ export function BatchFilmQueueModal(props: Props) {
                     <Zap className="size-4 text-amber-500" />
                     <span>批量无人值守出片队列</span>
                     <Tag color={running ? "processing" : "default"}>
-                        {running ? (paused ? "已暂停" : "自动出片运行中") : `待跑 ${queuedCount} 条 · 已完 ${doneCount} 条`}
+                        {running ? (paused ? "正在暂停" : "自动出片运行中") : `待跑 ${queuedCount} 条 · 已完 ${doneCount} 条`}
                     </Tag>
                 </div>
             }
@@ -84,7 +85,7 @@ export function BatchFilmQueueModal(props: Props) {
                             </Button>
                         ) : null}
                         {items.length > 0 ? (
-                            <Button size="small" danger onClick={clearAll}>
+                            <Button size="small" danger disabled={running || items.some(i => i.status === "picking")} onClick={clearAll}>
                                 清空全部
                             </Button>
                         ) : null}
@@ -99,7 +100,7 @@ export function BatchFilmQueueModal(props: Props) {
                             <Button
                                 type="primary"
                                 icon={<Play className="size-3.5" />}
-                                disabled={queuedCount === 0}
+                                disabled={running || queuedCount === 0 || items.some(i => i.status === "picking")}
                                 onClick={onStartQueue}
                             >
                                 {paused ? "继续队列" : `开始无人值守出片（${queuedCount}）`}
@@ -111,7 +112,7 @@ export function BatchFilmQueueModal(props: Props) {
         >
             <div className="max-h-[65vh] space-y-3 overflow-y-auto pr-1 text-sm">
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.04] px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
-                    ⚡ 挂机模式：按顺序自动出片并监测本机 Muse 账号可用额度；全部账号触达日限额时自动进入待机，额度恢复或次日自动续跑，队列持久化保存不怕刷新。
+                    请保持画布页面打开。任务按顺序执行，Muse 视频次数用完后每 5 分钟检查一次。刷新后请核对已有结果，再手动启动队列。
                     {standbyReason ? <div className="mt-1 font-medium">当前状态：{standbyReason}</div> : null}
                 </div>
 
@@ -177,7 +178,7 @@ export function BatchFilmQueueModal(props: Props) {
                                     <Tag color={meta.color} className="m-0">
                                         {meta.label}
                                     </Tag>
-                                    {item.status !== "running" ? (
+                                    {item.status !== "running" && item.status !== "picking" ? (
                                         <Button size="small" type="text" danger icon={<Trash2 className="size-3.5" />} onClick={() => remove(item.id)} />
                                     ) : null}
                                     {item.detail ? <div className="w-full truncate text-[11px] opacity-60">{item.detail}</div> : null}

@@ -106,7 +106,7 @@ import {
     type FilmRemixRecipe,
     type SeriesEpisodeSnapshot,
 } from "@/lib/canvas/series-continuation";
-import { useBatchFilmStore, type BatchFilmQueueItem } from "@/stores/use-batch-film-store";
+import { allMuseVideoLimited, useBatchFilmStore, type BatchFilmQueueItem } from "@/stores/use-batch-film-store";
 import { museDailyLimit, takeRounds } from "@/lib/canvas/muse-rounds";
 import { productBatches, resumeState } from "@/lib/canvas/product-resume";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
@@ -504,8 +504,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [batchQueueOpen, setBatchQueueOpen] = useState(false);
     const [seriesSnapshots, setSeriesSnapshots] = useState<SeriesEpisodeSnapshot[]>(() => loadSeriesSnapshots(projectId));
     const batchPausedRef = useRef(false);
+    const wakeBatch = useRef<(() => void) | null>(null);
     const batchQueueCount = useBatchFilmStore((s) => s.items.filter((i) => i.status === "queued" || i.status === "running" || i.status === "waiting_quota").length);
     const filmSelectContextRef = useRef<{
+        batch?: BatchFilmQueueItem;
         sceneText: string;
         shots: DirectorShot[];
         genre: FilmGenre;
@@ -2057,6 +2059,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setTimeline({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
                 useCanvasJobsStore.getState().finishJob(jobId, `成片已就绪（${outWidth}×${outHeight}）`, created.id);
                 message.success("成片已生成");
+                return created;
             } catch (error) {
                 setTimeline((prev) => ({ ...prev, exporting: false }));
                 const errMsg = error instanceof Error ? error.message : "合成失败";
@@ -2696,6 +2699,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         async (
             ordered: CanvasNodeData[],
             ctx: {
+                batch?: BatchFilmQueueItem;
                 sceneText: string;
                 shots: DirectorShot[];
                 genre: FilmGenre;
@@ -2722,7 +2726,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 : null;
             const clips: TimelineClip[] = ordered.map((node, index) => {
                 const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
-                const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : autoShotSeconds;
+                const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : (ctx.batch?.shotSeconds ?? autoShotSeconds);
                 if (mvStitch && mvStitch.segmentDurations[index]) {
                     const targetEnd = Math.min(duration, Math.max(1.2, mvStitch.segmentDurations[index]));
                     return { id: node.id, title: node.title || `MV段${index + 1}`, url: node.metadata?.content || "", storageKey: node.metadata?.storageKey, thumb: "", duration, start: 0, end: targetEnd, keepFull: false };
@@ -2758,21 +2762,20 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             offsetSec: ctx.musicCtx.startOffsetSec,
                         }
                       : null;
-                const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
                 jobsStore.updateJob(ctx.jobId, { detail: "正在按音乐节拍精准裁切并合成 MV 成片…", progress: 94 });
-                await exportTimeline(clips, {
-                    ratio: autoRatio,
+                const finalVideo = await exportTimeline(clips, {
+                    ratio: (ctx.batch?.ratio ?? autoRatio),
                     transition: mvStitch.transition,
                     transitionStyle: mvStitch.transitionStyle,
                     music: mvMusic,
                     burnSubtitles: ctx.musicCtx.burnLyrics && mvStitch.subtitleCues.length > 0,
-                    subtitleStyle: autoSubtitleStyle as "outline" | "bar" | "punch" | "yellow" | "minimal",
+                    subtitleStyle: (ctx.batch?.subtitleStyle ?? autoSubtitleStyle) as "outline" | "bar" | "punch" | "yellow" | "minimal",
                     subtitleCues: mvStitch.subtitleCues.length > 0 ? mvStitch.subtitleCues : undefined,
                     // MV 模式遵循主歌曲母版法则：不插入片头黑幕卡，保证第 1 帧严格对齐音乐拍点
                     outroFade: autoOutroFade,
-                    letterbox: autoLetterbox,
+                    letterbox: (ctx.batch?.letterbox ?? autoLetterbox),
                 });
-                const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
+                if (!finalVideo) throw new Error("合成未完成，请查看画布任务中的导出错误");
                 if (finalVideo && ctx.musicCtx.trackNodeId) {
                     const audioNodeId = ctx.musicCtx.trackNodeId;
                     setConnections((prev) =>
@@ -2922,7 +2925,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                 }
             } else if (autoVoiceMode === "ai") {
-                const narrationScript = autoDraftNarration.trim() || ctx.directorPlan?.narration || buildFilmNarration(ctx.sceneText, ctx.genre);
+                const narrationScript = (ctx.batch?.narration ?? autoDraftNarration).trim() || ctx.directorPlan?.narration || buildFilmNarration(ctx.sceneText, ctx.genre);
                 if (narrationScript.trim()) {
                     jobsStore.updateJob(ctx.jobId, { detail: "正在合成电影配音轨…", progress: 92 });
                     const hideVoice = message.loading("智能成片：正在合成电影配音 / 多角色对白…", 0);
@@ -2990,27 +2993,26 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
             }
 
-            const resolvedTrans = autoTransition === "auto"
+            const resolvedTrans = (ctx.batch?.transition ?? autoTransition) === "auto"
                 ? defaultTransitionForGenre(ctx.genre)
-                : autoTransition === "none"
+                : (ctx.batch?.transition ?? autoTransition) === "none"
                     ? { transition: 0, transitionStyle: "fade" as const }
-                    : { transition: autoTransition === "dissolve" ? 0.25 : 0.2, transitionStyle: autoTransition };
-            const videoIdsBeforeExport = new Set(nodesRef.current.filter((n) => n.type === CanvasNodeType.Video).map((n) => n.id));
+                    : { transition: (ctx.batch?.transition ?? autoTransition) === "dissolve" ? 0.25 : 0.2, transitionStyle: (ctx.batch?.transition ?? autoTransition) };
             jobsStore.updateJob(ctx.jobId, { detail: "正在拼接最终成片…", progress: 94 });
-            await exportTimeline(clips, {
-                ratio: autoRatio,
+            const finalVideo = await exportTimeline(clips, {
+                ratio: (ctx.batch?.ratio ?? autoRatio),
                 transition: resolvedTrans.transition,
                 transitionStyle: resolvedTrans.transitionStyle,
                 voice,
                 music,
                 burnSubtitles: autoBurnSubtitles,
-                subtitleStyle: autoSubtitleStyle as "outline" | "bar" | "punch" | "yellow" | "minimal",
+                subtitleStyle: (ctx.batch?.subtitleStyle ?? autoSubtitleStyle) as "outline" | "bar" | "punch" | "yellow" | "minimal",
                 subtitleCues: exactSubtitleCues,
-                introTitle: autoIntroTitle.trim() || undefined,
+                introTitle: (ctx.batch?.introTitle ?? autoIntroTitle).trim() || undefined,
                 outroFade: autoOutroFade,
-                letterbox: autoLetterbox,
+                letterbox: (ctx.batch?.letterbox ?? autoLetterbox),
             });
-            const finalVideo = nodesRef.current.find((n) => n.type === CanvasNodeType.Video && !videoIdsBeforeExport.has(n.id));
+            if (!finalVideo) throw new Error("合成未完成，请查看画布任务中的导出错误");
             if (finalVideo) {
                 const segConfigIds = ordered.map((vidNode) => {
                     const incoming = connectionsRef.current.find((c) => c.toNodeId === vidNode.id);
@@ -3019,29 +3021,29 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 });
                 const recipe: FilmRemixRecipe = {
                     version: 1,
-                    mode: autoFilmMode,
-                    title: autoIntroTitle.trim() || ctx.sceneText.slice(0, 14) || "智能成片",
+                    mode: (ctx.batch?.mode ?? autoFilmMode),
+                    title: (ctx.batch?.introTitle ?? autoIntroTitle).trim() || ctx.sceneText.slice(0, 14) || "智能成片",
                     segmentNodeIds: ordered.map((n) => n.id),
                     segmentConfigIds: segConfigIds,
                     segmentTitles: ordered.map((n, idx) => ctx.shots[idx]?.title || n.title || `镜${idx + 1}`),
                     bgmNodeId: autoMusicNodeId || undefined,
-                    ratio: autoRatio,
-                    transition: autoTransition,
+                    ratio: (ctx.batch?.ratio ?? autoRatio),
+                    transition: (ctx.batch?.transition ?? autoTransition),
                     burnSubtitles: autoBurnSubtitles,
-                    subtitleStyle: autoSubtitleStyle as "outline" | "bar" | "punch" | "yellow" | "minimal",
-                    introTitle: autoIntroTitle.trim(),
+                    subtitleStyle: (ctx.batch?.subtitleStyle ?? autoSubtitleStyle) as "outline" | "bar" | "punch" | "yellow" | "minimal",
+                    introTitle: (ctx.batch?.introTitle ?? autoIntroTitle).trim(),
                     outroFade: autoOutroFade,
-                    letterbox: autoLetterbox,
+                    letterbox: (ctx.batch?.letterbox ?? autoLetterbox),
                     voiceMode: autoVoiceMode,
-                    voiceNarration: autoDraftNarration,
+                    voiceNarration: (ctx.batch?.narration ?? autoDraftNarration),
                     createdAt: Date.now(),
                 };
                 setNodes((prev) =>
                     prev.map((n) => (n.id === finalVideo.id ? { ...n, metadata: { ...n.metadata, filmRecipe: recipe } } : n)),
                 );
-                if (autoFilmMode === "story") {
+                if ((ctx.batch?.mode ?? autoFilmMode) === "story") {
                     const prevLatest = loadSeriesSnapshots(projectId)[0];
-                    const baseSeriesName = (autoIntroTitle.trim() || ctx.sceneText.slice(0, 10) || "连载短剧").replace(/[\s·\-]*第\d+集$/, "");
+                    const baseSeriesName = ((ctx.batch?.introTitle ?? autoIntroTitle).trim() || ctx.sceneText.slice(0, 10) || "连载短剧").replace(/[\s·\-]*第\d+集$/, "");
                     const nextNum = prevLatest && prevLatest.seriesTitle === baseSeriesName ? prevLatest.episodeNumber + 1 : 1;
                     const updated = saveSeriesSnapshot({
                         id: `ep-${finalVideo.id}`,
@@ -3050,9 +3052,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         episodeNumber: nextNum,
                         premise: ctx.sceneText,
                         genre: autoGenre,
-                        visualStyle: autoVisualStyle,
-                        ratio: autoRatio,
-                        shotSeconds: autoShotSeconds,
+                        visualStyle: (ctx.batch?.visualStyle ?? autoVisualStyle),
+                        ratio: (ctx.batch?.ratio ?? autoRatio),
+                        shotSeconds: (ctx.batch?.shotSeconds ?? autoShotSeconds),
                         segments: ordered.length,
                         characters: autoCharacters.map((c) => ({ name: c.name, desc: c.desc, nodeId: c.nodeId })),
                         sceneRefNodeId: autoSceneRefMode !== "none" && autoSceneRefMode !== "auto" && autoSceneRefMode !== "local" ? autoSceneRefMode : undefined,
@@ -3066,6 +3068,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
             }
             jobsStore.finishJob(ctx.jobId, `已完成 ${ordered.length} 段电影成片`, finalVideo?.id);
+            if (ctx.batch) useBatchFilmStore.getState().updateItem(ctx.batch.id, { status: "done", finishedAt: Date.now(), detail: "已完成出片" });
         },
         [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
     );
@@ -3405,6 +3408,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             visualStyle: FilmVisualStyle;
             ratio: "16:9" | "9:16" | "1:1";
         },
+        batch?: BatchFilmQueueItem,
     ) => {
         const isMusicRun = Boolean(musicOverride) || (!randomOverride && !productOverride && autoFilmMode === "music");
         const isProductRun = Boolean(productOverride) || (!randomOverride && !musicOverride && autoFilmMode === "product");
@@ -3471,11 +3475,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
             ? boardOverride.length
             : isMusicRun && enrichedMvAnalysis
               ? enrichedMvAnalysis.segments.length
-              : Math.max(1, Math.min(50, Math.round(autoSegments || (isProductRun ? 4 : 6))));
+              : Math.max(1, Math.min(50, Math.round(batch?.segments || autoSegments || (isProductRun ? 4 : 6))));
         const imageModel = autoImageModel || buildGenerationConfig(effectiveConfig, undefined, "image").model;
         const videoModel = autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model;
         // Muse 原生仅支持 6s / 10s，若当前选中 Muse 但时长为 5s/8s，自动对齐到 6s/10s
-        const effectiveShotSeconds = filmShotDuration(videoModel, autoShotSeconds);
+        const effectiveShotSeconds = filmShotDuration(videoModel, batch?.shotSeconds ?? autoShotSeconds);
         const activeChars = skipCharacters
             ? []
             : runChars.length > 0
@@ -3523,7 +3527,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 ? `商品大片 TVC · ${segmentCount} 段${speedTag}`
                 : isMusicRun
                   ? `听歌成片 MV · ${segmentCount} 段卡点${speedTag}`
-                  : `智能成片 · ${segmentCount} 段×${autoShotSeconds}s${speedTag}`,
+                  : `智能成片 · ${segmentCount} 段×${effectiveShotSeconds}s${speedTag}`,
             isProductRun
                 ? "正在规划品牌商业大片分镜并锁定商品外观…"
                 : isMusicRun
@@ -3541,7 +3545,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         );
         let resumeFailed: (()=>void) | undefined;
         try {
-            let directorPlan: DirectorPlan | null = !randomOverride && autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
+            let directorPlan: DirectorPlan | null = !batch && !randomOverride && autoDirectorPlan && autoDirectorPlan.shots.length === segmentCount ? autoDirectorPlan : null;
             let localProductPlan = false;
             if (!directorPlan) {
                 const promptText = isProductRun
@@ -3824,7 +3828,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 useExternalVoice
                     ? text.replace(/，?台词：[^。\n]+[。]?/g, "，无对白，纯写实环境与动作声效。")
                     : text;
-            const userEditedShots = !randomOverride && autoDraftOpen && autoDraftShots.length === segmentCount && autoDraftShots.every((item) => item.prompt.trim().length > 0);
+            const userEditedShots = !batch && !randomOverride && autoDraftOpen && autoDraftShots.length === segmentCount && autoDraftShots.every((item) => item.prompt.trim().length > 0);
             if (localProductPlan && directorPlan && isProductRun && !boardOverride && !userEditedShots && !creatorMemory.trim()) {
                 const campaign = charmCampaign(effTvcName,segmentCount,effectiveShotSeconds,ugc);
                 if (campaign) directorPlan = {...directorPlan, shots:campaign};
@@ -4147,7 +4151,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 })) throw Error("首帧已更改，请重新核对后生成。");
             }
             const hide2 = message.loading(
-                `智能成片：正在${videoConcurrency > 1 ? ` ${videoConcurrency} 路并发` : "逐段"}生成 ${configs.length} 段（每段 ${autoShotSeconds}s${targetTakes > 1 ? ` × ${targetTakes} 条候选` : ""}）…`,
+                `智能成片：正在${videoConcurrency > 1 ? ` ${videoConcurrency} 路并发` : "逐段"}生成 ${configs.length} 段（每段 ${effectiveShotSeconds}s${targetTakes > 1 ? ` × ${targetTakes} 条候选` : ""}）…`,
                 0,
             );
             const candidatesOf = (cfgId: string) => {
@@ -4248,7 +4252,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const cfg = nodesRef.current.find((item) => item.id === configs[index].id) || configs[index];
                     const prompt = cfg.metadata?.composerContent || cfg.metadata?.prompt || "";
                     jobsStore.updateJob(jobId, {
-                        detail: `正在生成 ${cfg.title || `镜${index + 1}`}（${index + 1}/${configs.length} · ${autoShotSeconds}s×${targetTakes}${videoConcurrency > 1 && targetTakes > 1 ? ` · ⚡${Math.min(videoConcurrency, targetTakes)}路并发` : ""}）…`,
+                        detail: `正在生成 ${cfg.title || `镜${index + 1}`}（${index + 1}/${configs.length} · ${effectiveShotSeconds}s×${targetTakes}${videoConcurrency > 1 && targetTakes > 1 ? ` · ⚡${Math.min(videoConcurrency, targetTakes)}路并发` : ""}）…`,
                         progress: Math.round(25 + (index / configs.length) * 60),
                     });
                     try {
@@ -4366,7 +4370,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                                 visualStyle: runVisualStyle,
                                                 segmentIndex: index + 1,
                                                 totalSegments: shots.length,
-                                                shotSeconds: autoShotSeconds,
+                                                shotSeconds: effectiveShotSeconds,
                                                 styleOverride: directorPlan?.style,
                                                 characterRefs,
                                                 sceneRefNodeId,
@@ -4443,6 +4447,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 throw new Error("第 " + missing.join("、") + " 镜视频缺失，已保留其他片段，暂停合成以免广告缺镜。");
             }
             const filmCtx = {
+                batch,
                 sceneText,
                 shots,
                 genre,
@@ -4497,15 +4502,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setFilmSelectOpen(true);
                 jobsStore.updateJob(jobId, { detail: `已生成 ${segmentTakes.length} 段视频，等待挑片合成…`, progress: 86 });
                 message.success(reviewEnabled ? "请核对审片结果后再合成" : "请挑选每段的最佳候选后合成");
-                return;
+                return "pick" as const;
             }
             await finalizeSmartFilm(results, filmCtx);
+            return "done" as const;
         } catch (error) {
             hide();
             const err = error instanceof Error ? error.message : "智能成片失败";
             jobsStore.failJob(jobId, err);
             if (resumeFailed) jobsStore.updateJob(jobId,{onContinue:resumeFailed,continueLabel:"继续生成"});
             message.error(err);
+            if (batch) throw error;
         }
     }, [autoDraftNarration, ugc, creatorMemory, resumeProduct, modal, inspectProduct, productEngine, creatorNotes, autoReview, autoPremise, autoFilmMode, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, tvcImageFile, tvcImageNodeId, mvMode, mvAnalysis, mvTrackFile, mvTrackNodeId, mvTrackName, mvStartOffsetSec, mvCustomLyrics, mvBurnLyrics, mvGenerateKeyframes, museReadyCount, analyzeMvTrack, autoImageModel, autoVideoModel, autoSegments, autoShotSeconds, autoTakes, autoPickBeforeStitch, autoRatio, autoGenre, autoVisualStyle, autoSceneRefMode, autoSceneLocalFile, autoCharacters, characterAssets, autoMusicNodeId, autoVoiceMode, autoDraftOpen, autoDirectorPlan, autoDraftShots, effectiveConfig, finalizeSmartFilm, message]);
 
@@ -4739,7 +4746,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     : res.transition === "fade"
                       ? { transition: 0.2, transitionStyle: "fade" as const }
                       : { transition: 0.25, transitionStyle: "dissolve" as const };
-            await exportTimeline(clips, {
+            const finalVideo = await exportTimeline(clips, {
                 ratio: res.ratio,
                 transition: resolvedTrans.transition,
                 transitionStyle: resolvedTrans.transitionStyle,
@@ -4750,7 +4757,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 outroFade: res.outroFade,
                 letterbox: res.letterbox,
             });
-            message.success(`✂️ 已按新剪辑方案重新合成 ${ordered.length} 段成片！`);
+            if (finalVideo) message.success(`✂️ 已按新剪辑方案重新合成 ${ordered.length} 段成片！`);
         },
         [exportTimeline, message],
     );
@@ -4804,6 +4811,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     narration: autoDraftNarration,
                 },
             ]);
+            setAutoFilmOpen(false);
+            setBatchQueueOpen(true);
             message.success(`⚡ 已将商品大片《${tvcProductName.trim() || "精选单品"}》加入批量挂机队列`);
             return;
         }
@@ -4829,12 +4838,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 narration: autoDraftNarration,
             },
         ]);
+        setAutoFilmOpen(false);
+        setBatchQueueOpen(true);
         message.success(`⚡ 已将《${autoIntroTitle.trim() || premiseText.slice(0, 12)}》加入批量挂机队列`);
     }, [autoFilmMode, tvcImageNodeId, tvcImageFile, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, tvcTone, autoVisualStyle, autoRatio, autoSegments, autoShotSeconds, autoTransition, autoSubtitleStyle, autoLetterbox, autoIntroTitle, autoDraftNarration, autoPremise, autoGenre, message]);
 
     const runBatchQueueLoop = useCallback(async () => {
         const store = useBatchFilmStore.getState();
-        if (store.running && !store.paused) return;
+        if (store.running || store.items.some(i => i.status === "picking")) return;
+        const checkMuse = /muse/i.test(autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model);
         batchPausedRef.current = false;
         store.setRunning(true);
         store.setPaused(false);
@@ -4849,16 +4861,21 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
                 // 出片前监测本机 Muse 可用账号数，全部触达日限额时自动进入待机等待恢复
                 try {
-                    const accRes = await fetch("/muse2api/accounts", { cache: "no-store" });
-                    if (accRes.ok) {
-                        const accData = (await accRes.json()) as { stats?: { total?: number; usable?: number } };
-                        if ((accData.stats?.total || 0) > 0 && (accData.stats?.usable || 0) === 0) {
+                    const accRes = checkMuse ? await fetch("/muse2api/accounts", { cache: "no-store" }) : null;
+                    if (accRes?.ok && !batchPausedRef.current) {
+                        const accData = await accRes.json();
+                        if (batchPausedRef.current) break;
+                        if (allMuseVideoLimited(accData.accounts)) {
                             useBatchFilmStore.getState().updateItem(nextItem.id, {
                                 status: "waiting_quota",
                                 detail: "全部 Muse 账号已达今日限额，每 5 分钟自动检测恢复后继续…",
                             });
                             useBatchFilmStore.getState().setStandbyReason("全部 Muse 账号今日限额已满，自动待机中（每 5 分钟巡检恢复）");
-                            await new Promise((r) => setTimeout(r, 5 * 60_000));
+                            await new Promise<void>(resolve => {
+                                const timer = setTimeout(resolve, 5 * 60_000);
+                                wakeBatch.current = () => { clearTimeout(timer); resolve(); };
+                            });
+                            wakeBatch.current = null;
                             continue;
                         }
                     }
@@ -4866,21 +4883,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     // 忽略探测异常，继续尝试执行
                 }
 
+                if (batchPausedRef.current) break;
+                if (!useBatchFilmStore.getState().items.some(i => i.id === nextItem.id)) continue;
                 useBatchFilmStore.getState().setStandbyReason("");
                 useBatchFilmStore.getState().updateItem(nextItem.id, { status: "running", detail: "正在自动规划并生成视频成片…" });
                 try {
-                    setAutoSegments(nextItem.segments);
-                    setAutoShotSeconds(nextItem.shotSeconds);
-                    setAutoRatio(nextItem.ratio);
-                    setAutoVisualStyle(nextItem.visualStyle);
-                    if (nextItem.transition) setAutoTransition(nextItem.transition);
-                    if (nextItem.subtitleStyle) setAutoSubtitleStyle(nextItem.subtitleStyle);
-                    if (typeof nextItem.letterbox === "boolean") setAutoLetterbox(nextItem.letterbox);
-                    if (nextItem.introTitle !== undefined) setAutoIntroTitle(nextItem.introTitle);
-                    if (nextItem.narration !== undefined) setAutoDraftNarration(nextItem.narration);
-
-                    if (nextItem.mode === "product") {
-                        await autoShortFilm(undefined, undefined, {
+                    const outcome = nextItem.mode === "product"
+                        ? await autoShortFilm(undefined, undefined, {
                             productNodeId: nextItem.productNodeId,
                             productName: nextItem.productName,
                             sellingPoints: nextItem.sellingPoints,
@@ -4892,9 +4901,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             tone: nextItem.tone,
                             visualStyle: nextItem.visualStyle,
                             ratio: nextItem.ratio,
-                        });
-                    } else {
-                        await autoShortFilm({
+                        }, undefined, nextItem)
+                        : await autoShortFilm({
                             title: nextItem.title,
                             premise: nextItem.premise || nextItem.title,
                             genre: (nextItem.genre && nextItem.genre !== "auto" ? nextItem.genre : "suspense") as FilmGenre,
@@ -4903,13 +4911,14 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             subtitleStyle: nextItem.subtitleStyle || "outline",
                             letterbox: Boolean(nextItem.letterbox),
                             characters: autoCharacters.map((c) => ({ name: c.name, desc: c.desc })),
-                        });
+                        }, undefined, undefined, undefined, nextItem);
+                    if (outcome === "pick") {
+                        store.updateItem(nextItem.id, {status:"picking", detail:"等待挑片合成，完成后可继续队列"});
+                        store.setPaused(true);
+                        batchPausedRef.current = true;
+                        break;
                     }
-                    useBatchFilmStore.getState().updateItem(nextItem.id, {
-                        status: "done",
-                        finishedAt: Date.now(),
-                        detail: "已完成出片",
-                    });
+                    if (outcome !== "done") throw new Error("尚未出片，请检查画布任务与素材设置");
                 } catch (err) {
                     useBatchFilmStore.getState().updateItem(nextItem.id, {
                         status: "failed",
@@ -4921,10 +4930,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
             useBatchFilmStore.getState().setRunning(false);
             useBatchFilmStore.getState().setStandbyReason("");
             if (!batchPausedRef.current) {
-                message.success("⚡ 批量无人值守队列已全部处理完毕！");
+                const failed = useBatchFilmStore.getState().items.filter(i => i.status === "failed").length;
+                if (failed) message.warning("队列有 " + failed + " 项未出片，请查看失败原因");
+                else message.success("批量出片完成");
             }
         }
-    }, [autoShortFilm, autoCharacters, message]);
+    }, [autoShortFilm, autoCharacters, autoVideoModel, effectiveConfig, message]);
 
 
     const openDirectorBoard = useCallback(async (forceReplan = false) => {
@@ -8755,7 +8766,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     exporting={timeline.exporting}
                     onRatioChange={(value) => setTimeline((prev) => ({ ...prev, ratio: value }))}
                     onClose={() => setTimeline((prev) => ({ ...prev, open: false }))}
-                    onExport={exportTimeline}
+                    onExport={async (clips, options) => { await exportTimeline(clips, options); }}
                 />
                 <ShotConsistencyModal
                     open={consistency.open}
@@ -9559,7 +9570,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             </Button>
                             {autoFilmMode !== "music" ? (
                                 <Button size="small" onClick={() => void enqueueCurrentSmartFilm()}>
-                                    + 加入队列
+                                    加入并查看队列
                                 </Button>
                             ) : null}
                         </div>
@@ -10764,6 +10775,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     setFilmSelectOpen(false);
                     const ctx = filmSelectContextRef.current;
                     if (ctx) {
+                        if (ctx.batch) useBatchFilmStore.getState().updateItem(ctx.batch.id, {status:"failed", detail:"已取消合成，候选仍在画布上"});
                         useCanvasJobsStore.getState().finishJob(ctx.jobId, `已保留 ${filmSelectSegments.length} 段候选视频在画布上`);
                     }
                 }}
@@ -10771,7 +10783,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     setFilmSelectOpen(false);
                     const ctx = filmSelectContextRef.current;
                     if (!ctx || !pickedNodes.length) return;
-                    void finalizeSmartFilm(pickedNodes, ctx);
+                    void finalizeSmartFilm(pickedNodes, ctx).catch(error => {
+                            const detail = error instanceof Error ? error.message : "合成失败";
+                            useCanvasJobsStore.getState().failJob(ctx.jobId, detail);
+                            if (ctx.batch) useBatchFilmStore.getState().updateItem(ctx.batch.id, {status:"failed", detail});
+                            message.error(detail);
+                        });
                 }}
             />
             <FilmRemixModal
@@ -10834,8 +10851,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 onStartQueue={() => void runBatchQueueLoop()}
                 onPauseQueue={() => {
                     batchPausedRef.current = true;
+                    wakeBatch.current?.();
                     useBatchFilmStore.getState().setPaused(true);
-                    message.info("已请求暂停批量队列（当前正在生成的片段完成后停止）");
+                    message.info("已请求暂停批量队列（当前任务结束后停止）");
                 }}
                 onAddCurrentSmartFilm={() => void enqueueCurrentSmartFilm()}
             />
