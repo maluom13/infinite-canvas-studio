@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { ArrowUpRight, Clapperboard, AudioLines, Box, X } from "lucide-react";
+import { ArrowUpRight, Clapperboard, AudioLines, Box, ScanLine, X } from "lucide-react";
 import "./director-studio.css";
 
 const modes = [
@@ -46,13 +46,14 @@ export function StartStudio({choose,close}:SelectMode & {close:()=>void}) {
     </section>;
 }
 
-export function StudioRail({mode,choose,count,seconds,takes,ratio,ready,preview}:SelectMode & {
-    mode:Mode;count:number;seconds:number;takes:number;ratio:string;ready:number;preview?:string;
+export function StudioRail({mode,choose,count,seconds,takes,ratio,ready,preview,onClone}:SelectMode & {
+    mode:Mode;count:number;seconds:number;takes:number;ratio:string;ready:number;preview?:string;onClone:()=>void;
 }) {
     return <aside className="ds-rail">
         <nav>{modes.map(m=><button key={m.id} aria-pressed={mode===m.id} onClick={()=>choose(m.id)}>
             <m.icon size={18}/><span>{m.name}<small>{m.subtitle}</small></span>
-        </button>)}</nav>
+        </button>)}
+        <button type="button" onClick={onClone}><ScanLine size={18}/><span>拆镜仿拍<small>从参考视频提取分镜</small></span></button></nav>
         <div className="ds-monitor">
             {preview?<img src={preview} alt="商品原图"/>:<Poster mode={mode}/>}
             <div><small>{preview?"参考原图":"模式示意"}　/　{ratio}</small>

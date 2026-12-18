@@ -2,12 +2,14 @@ import { Button, Input, Modal, Select, Tag } from "antd";
 import { Pause, Play, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
 import { useState } from "react";
 
-import { useBatchFilmStore, type BatchFilmItemStatus } from "@/stores/use-batch-film-store";
+import { loadPersistedQueue, type createBatchFilmStore, type BatchFilmItemStatus } from "@/stores/use-batch-film-store";
 
 type Props = {
+    useQueue: ReturnType<typeof createBatchFilmStore>;
     open: boolean;
     onClose: () => void;
-    onStartQueue: () => void;
+    onStartQueue: (singleTake: boolean) => void;
+    takes: number;
     onPauseQueue: () => void;
     onAddCurrentSmartFilm: () => void;
 };
@@ -23,7 +25,9 @@ const STATUS_META: Record<BatchFilmItemStatus, { color: string; label: string }>
 
 export function BatchFilmQueueModal(props: Props) {
     const { open, onClose, onStartQueue, onPauseQueue, onAddCurrentSmartFilm } = props;
-    const { items, running, paused, standbyReason, enqueue, remove, clearFinished, clearAll, retryFailed } = useBatchFilmStore();
+    const { items, running, paused, standbyReason, enqueue, remove, clearFinished, clearAll, retryFailed } = props.useQueue();
+    const [legacy] = useState(() => loadPersistedQueue());
+    const [singleTake, setSingleTake] = useState(false);
     const [bulkText, setBulkText] = useState("");
     const [bulkRatio, setBulkRatio] = useState<"16:9" | "9:16">("16:9");
     const [bulkSegments, setBulkSegments] = useState(4);
@@ -60,7 +64,7 @@ export function BatchFilmQueueModal(props: Props) {
             title={
                 <div className="flex items-center gap-2">
                     <Zap className="size-4 text-amber-500" />
-                    <span>批量无人值守出片队列</span>
+                    <span>本画布 · 批量出片</span>
                     <Tag color={running ? "processing" : "default"}>
                         {running ? (paused ? "正在暂停" : "自动出片运行中") : `待跑 ${queuedCount} 条 · 已完 ${doneCount} 条`}
                     </Tag>
@@ -101,9 +105,9 @@ export function BatchFilmQueueModal(props: Props) {
                                 type="primary"
                                 icon={<Play className="size-3.5" />}
                                 disabled={running || queuedCount === 0 || items.some(i => i.status === "picking")}
-                                onClick={onStartQueue}
+                                onClick={() => onStartQueue(singleTake)}
                             >
-                                {paused ? "继续队列" : `开始无人值守出片（${queuedCount}）`}
+                                {paused ? "继续队列" : `开始批量出片（${queuedCount}）`}
                             </Button>
                         )}
                     </div>
@@ -116,10 +120,15 @@ export function BatchFilmQueueModal(props: Props) {
                     {standbyReason ? <div className="mt-1 font-medium">当前状态：{standbyReason}</div> : null}
                 </div>
 
+                <label className="flex flex-wrap items-center gap-2 text-sm"><input type="checkbox" checked={singleTake} disabled={running} onChange={e=>setSingleTake(e.target.checked)} />每镜只生成一条<span className="text-xs opacity-70">本轮预计 {items.filter(i=>i.status === "queued" || i.status === "waiting_quota").reduce((sum,i)=>sum+i.segments,0) * (singleTake ? 1 : props.takes)} 条候选视频，审片与异常仍需确认</span></label>
+                {legacy.length > 0 && <details className="text-xs"><summary className="cursor-pointer">旧版未归属任务（{legacy.length}）</summary>
+                    <p>确认素材属于当前画布后再复制，原记录会保留。</p>
+                    {legacy.map(item => <div key={item.id} className="flex items-center justify-between gap-2 py-1"><span>{item.title}</span><Button size="small" onClick={() => enqueue([item])}>复制到本画布</Button></div>)}
+                </details>}
                 {/* 批量粘贴多集/多主题一键入队 */}
                 <div className="space-y-2 rounded-lg border border-stone-200/70 p-3 dark:border-white/10">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400">
-                        <span>批量添加多集剧情（每行 1 个主题，点右侧一键入队；商品矩阵请直接点「商品大片 → 🔥 一图三爆款矩阵」）</span>
+                        <span>批量添加剧情 · 每行一个主题</span>
                         <div className="flex items-center gap-1.5">
                             <Select
                                 size="small"

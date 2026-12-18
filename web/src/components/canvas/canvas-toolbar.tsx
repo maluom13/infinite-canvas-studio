@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Segmented, Switch } from "antd";
-import { AudioLines, ChevronUp, CircleDot, Clapperboard, Eraser, Film, Flame, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, Layers, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Scissors, Settings2, Sparkles, Square, Sun, Trash2, Type, Undo2, Upload, Users, Video, Zap } from "lucide-react";
+import { AudioLines, ChevronUp, CircleDot, Clapperboard, Eraser, Film, Grid2x2, Group, Hand, Image as ImageIcon, Info, LayoutGrid, Layers, ListChecks, LocateFixed, Moon, MousePointer2, Music2, Palette, Puzzle, Redo2, Scissors, Settings2, Sparkles, Square, Sun, Trash2, Type, Undo2, Upload, Users, Video } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
 import { getNodePluginId, listNodeDefinitions, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
@@ -48,9 +48,6 @@ export function CanvasToolbar({
     onCaption,
     onCardset,
     onFilmRemix,
-    onViralClone,
-    onBatchQueue,
-    batchQueueCount = 0,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -101,11 +98,6 @@ export function CanvasToolbar({
     onCardset: () => void;
     /** 成片精剪与单镜重拍台 */
     onFilmRemix?: () => void;
-    /** 爆款视频一键拆镜仿拍 */
-    onViralClone?: () => void;
-    /** 批量无人值守出片队列 */
-    onBatchQueue?: () => void;
-    batchQueueCount?: number;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -166,7 +158,7 @@ export function CanvasToolbar({
                 <button
                     type="button"
                     className="ds-launch" onClick={()=>{setWorkflowMenu(null);setAppearanceOpen(false);setExtensionsOpen(false);onAutoShortFilm();}}
-                    title="导演台 · 剧情、商品、音乐"><Clapperboard size={16}/>导演台</button>
+                    title="导演台 · 剧情、商品、音乐、拆镜仿拍"><Clapperboard size={16}/>导演台</button>
                 <button type="button"
                     aria-label="配音与音乐"
                     title="配音与音乐：开口、配全本（多角色配音）、Flow Music"
@@ -192,7 +184,7 @@ export function CanvasToolbar({
                 <button
                     type="button"
                     aria-label="创作与出片"
-                    title="创作与出片：智能成片、15 秒片、字幕片、封面、图文、角色库"
+                    title="素材与剪辑 · 角色库、单镜重拍与图文工具"
                     onClick={(event) => {
                         setWorkflowPanelX(getTipX(wrapRef.current, event.currentTarget));
                         setAppearanceOpen(false);
@@ -291,7 +283,7 @@ export function CanvasToolbar({
                 <button
                     type="button"
                     aria-label="画布任务"
-                    title="查看正在跑 / 已暂停的后台任务"
+                    title="批量出片、后台拆段与生成任务"
                     onClick={onTasks}
                     className="relative flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-sm transition hover:brightness-105"
                     style={{
@@ -323,7 +315,7 @@ export function CanvasToolbar({
                     }}
                 >
                     <div className="px-2 pb-1.5 text-[11px] font-medium opacity-55">
-                        {workflowMenu === "voice" ? "配音与背景音乐" : "剪辑与批量出片"}
+                        {workflowMenu === "voice" ? "配音与背景音乐" : "素材与剪辑"}
                     </div>
                     <div className="grid grid-cols-1 gap-1">
                         {workflowMenu === "voice" ? (
@@ -392,30 +384,6 @@ export function CanvasToolbar({
                                         onClick={() => {
                                             setWorkflowMenu(null);
                                             onFilmRemix();
-                                        }}
-                                    />
-                                ) : null}
-                                {onViralClone ? (
-                                    <WorkflowMenuItem
-                                        icon={<Flame className="size-4 text-orange-500" />}
-                                        title="爆款拆镜仿拍"
-                                        desc="拆解参考视频，换成自己的主角"
-                                        theme={theme}
-                                        onClick={() => {
-                                            setWorkflowMenu(null);
-                                            onViralClone();
-                                        }}
-                                    />
-                                ) : null}
-                                {onBatchQueue ? (
-                                    <WorkflowMenuItem
-                                        icon={<Zap className="size-4 text-amber-500" />}
-                                        title={batchQueueCount > 0 ? `批量挂机队列（${batchQueueCount}）` : "批量挂机队列"}
-                                        desc="查看进度、暂停或继续出片"
-                                        theme={theme}
-                                        onClick={() => {
-                                            setWorkflowMenu(null);
-                                            onBatchQueue();
                                         }}
                                     />
                                 ) : null}

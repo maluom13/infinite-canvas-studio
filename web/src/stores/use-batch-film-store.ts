@@ -22,6 +22,7 @@ export type BatchFilmQueueItem = {
     finishedAt?: number;
     /** 剧情模式参数 */
     premise?: string;
+    characters?: Array<{id:string; name:string; desc:string; nodeId:string; localFile?:never}>;
     genre?: FilmGenreChoice;
     /** 商品模式参数 */
     productName?: string;
@@ -49,9 +50,9 @@ export type BatchFilmQueueItem = {
 
 const STORAGE_KEY = "lingjing.batch.film.queue.v1";
 
-function loadPersistedQueue(): BatchFilmQueueItem[] {
+export function loadPersistedQueue(key = STORAGE_KEY): BatchFilmQueueItem[] {
     try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(key);
         if (!raw) return [];
         const parsed = JSON.parse(raw) as BatchFilmQueueItem[];
         if (!Array.isArray(parsed)) return [];
@@ -66,9 +67,9 @@ function loadPersistedQueue(): BatchFilmQueueItem[] {
     }
 }
 
-function persistQueue(items: BatchFilmQueueItem[]) {
+function persistQueue(key: string, items: BatchFilmQueueItem[]) {
     try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, 60)));
+        localStorage.setItem(key, JSON.stringify(items.slice(0, 60)));
     } catch {
         // 忽略存储配额异常
     }
@@ -90,8 +91,10 @@ type BatchFilmStore = {
     setStandbyReason: (reason: string) => void;
 };
 
-export const useBatchFilmStore = create<BatchFilmStore>((set) => ({
-    items: loadPersistedQueue(),
+export function createBatchFilmStore(projectId: string) {
+    const key = STORAGE_KEY + "." + projectId;
+    return create<BatchFilmStore>((set) => ({
+    items: loadPersistedQueue(key),
     running: false,
     paused: false,
     standbyReason: "",
@@ -105,7 +108,7 @@ export const useBatchFilmStore = create<BatchFilmStore>((set) => ({
         }));
         set((state) => {
             const next = [...state.items, ...created];
-            persistQueue(next);
+            persistQueue(key, next);
             return { items: next };
         });
         return created;
@@ -113,17 +116,17 @@ export const useBatchFilmStore = create<BatchFilmStore>((set) => ({
     remove: (id) =>
         set((state) => {
             const next = state.items.filter((item) => item.id !== id);
-            persistQueue(next);
+            persistQueue(key, next);
             return { items: next };
         }),
     clearFinished: () =>
         set((state) => {
             const next = state.items.filter((item) => item.status !== "done");
-            persistQueue(next);
+            persistQueue(key, next);
             return { items: next };
         }),
     clearAll: () => {
-        persistQueue([]);
+        persistQueue(key, []);
         set({ items: [], running: false, paused: false, standbyReason: "" });
     },
     retryFailed: () =>
@@ -131,16 +134,17 @@ export const useBatchFilmStore = create<BatchFilmStore>((set) => ({
             const next = state.items.map((item) =>
                 item.status === "failed" ? { ...item, status: "queued" as const, detail: "已重新排队" } : item,
             );
-            persistQueue(next);
+            persistQueue(key, next);
             return { items: next };
         }),
     updateItem: (id, patch) =>
         set((state) => {
             const next = state.items.map((item) => (item.id === id ? { ...item, ...patch } : item));
-            persistQueue(next);
+            persistQueue(key, next);
             return { items: next };
         }),
     setRunning: (running) => set({ running }),
     setPaused: (paused) => set({ paused }),
     setStandbyReason: (standbyReason) => set({ standbyReason }),
 }));
+}

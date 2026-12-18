@@ -33,6 +33,8 @@ export type CanvasTaskNode = {
 };
 
 type Props = {
+    onQueue: () => void;
+    queueCount: number;
     open: boolean;
     onClose: () => void;
     jobs: CanvasTaskJob[];
@@ -69,7 +71,7 @@ function firstLine(text?: string) {
     return line.length > 120 ? `${line.slice(0, 120)}…` : line;
 }
 
-export function CanvasTasksModal({ open, onClose, jobs, nodes, onResume, onDelete, onFilm, onFrames, onLocate }: Props) {
+export function CanvasTasksModal({ onQueue, queueCount, open, onClose, jobs, nodes, onResume, onDelete, onFilm, onFrames, onLocate }: Props) {
     const activeNodes = nodes.filter(
         (node) => node.metadata?.status === "loading" || node.metadata?.status === "error" || node.metadata?.videoTaskId || node.metadata?.images?.some((image) => image.taskId),
     );
@@ -79,11 +81,12 @@ export function CanvasTasksModal({ open, onClose, jobs, nodes, onResume, onDelet
 
     return (
         <Modal title="画布任务" open={open} onCancel={onClose} footer={null} width={620}>
+            <button type="button" onClick={onQueue} className="mb-4 flex w-full items-center justify-between rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-3 text-left hover:bg-blue-500/20"><span className="font-medium">批量出片{queueCount ? " · " + queueCount + " 项待处理" : ""}</span><span className="text-xs text-blue-500">查看队列 →</span></button>
             <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
                 <span className="rounded-full bg-stone-100 px-2 py-0.5 dark:bg-stone-800">进行中 {running}</span>
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">已暂停 {paused}</span>
                 <span className="rounded-full bg-red-50 px-2 py-0.5 text-red-600 dark:bg-red-950/40 dark:text-red-300">失败 {failed}</span>
-                <span className="ml-auto opacity-50">关掉页面后后台任务会继续跑</span>
+                <span className="ml-auto opacity-50">后台拆段任务可关闭页面</span>
             </div>
 
             {jobs.length ? (
