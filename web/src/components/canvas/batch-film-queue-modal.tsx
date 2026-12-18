@@ -31,6 +31,8 @@ export function BatchFilmQueueModal(props: Props) {
     const [bulkText, setBulkText] = useState("");
     const [bulkRatio, setBulkRatio] = useState<"16:9" | "9:16">("16:9");
     const [bulkSegments, setBulkSegments] = useState(4);
+    const [bulkShotSeconds, setBulkShotSeconds] = useState<6 | 10 | 15 | 20 | 30>(6);
+    const [advancedOpen, setAdvancedOpen] = useState(false);
 
     const queuedCount = items.filter((i) => i.status === "queued" || i.status === "waiting_quota").length;
     const failedCount = items.filter((i) => i.status === "failed").length;
@@ -51,7 +53,7 @@ export function BatchFilmQueueModal(props: Props) {
                 visualStyle: "realistic",
                 ratio: bulkRatio,
                 segments: bulkSegments,
-                shotSeconds: 6,
+                shotSeconds: bulkShotSeconds,
                 introTitle: line.slice(0, 10),
             })),
         );
@@ -129,7 +131,11 @@ export function BatchFilmQueueModal(props: Props) {
                 <div className="space-y-2 rounded-lg border border-stone-200/70 p-3 dark:border-white/10">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400">
                         <span>批量添加剧情 · 每行一个主题</span>
-                        <div className="flex items-center gap-1.5">
+                        <button type="button" className="rounded-md px-2 py-1 text-xs transition hover:bg-stone-500/10" onClick={() => setAdvancedOpen((value) => !value)}>
+                            {advancedOpen ? "收起高级参数" : `高级参数 · ${bulkRatio} · ${bulkSegments}段 · ${bulkShotSeconds}s`}
+                        </button>
+                    </div>
+                    {advancedOpen ? <div className="flex flex-wrap items-center gap-1.5 rounded-md bg-stone-500/[0.06] px-2 py-1.5">
                             <Select
                                 size="small"
                                 value={bulkRatio}
@@ -144,13 +150,25 @@ export function BatchFilmQueueModal(props: Props) {
                                 value={bulkSegments}
                                 onChange={(v) => setBulkSegments(v)}
                                 options={[
+                                    { value: 1, label: "1段（一镜到底）" },
                                     { value: 3, label: "3段" },
                                     { value: 4, label: "4段" },
                                     { value: 6, label: "6段" },
                                 ]}
                             />
-                        </div>
-                    </div>
+                            <Select
+                                size="small"
+                                value={bulkShotSeconds}
+                                onChange={(v) => setBulkShotSeconds(v)}
+                                options={[
+                                    { value: 6, label: "6s" },
+                                    { value: 10, label: "10s" },
+                                    { value: 15, label: "15s" },
+                                    { value: 20, label: "20s" },
+                                    { value: 30, label: "30s（Muse）" },
+                                ]}
+                            />
+                    </div> : null}
                     <div className="flex gap-2">
                         <Input.TextArea
                             rows={2}
