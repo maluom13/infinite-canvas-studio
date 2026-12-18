@@ -40,6 +40,7 @@ export function CanvasToolbar({
     onFlowMusic,
     onFreeBgm,
     onAutoShortFilm,
+    onSmartNextStep,
     onSpeakSelection,
     onVoiceScript,
     onPromoFilm,
@@ -82,6 +83,8 @@ export function CanvasToolbar({
     onFreeBgm?: () => void;
     /** 智能成片：一键生成按导演台设置生成分镜与成片 */
     onAutoShortFilm: () => void;
+    /** 智能下一步：按当前选中素材进入最匹配的出片工具 */
+    onSmartNextStep: () => void;
     /** 开口：把选中的文本节点用本地真人音色念出来，各自生成一个音频节点 */
     onSpeakSelection: () => void;
     /** 配全本：选中的几段文字按「角色：台词」拆句，每个角色一个音色，拼成一条完整音轨 */
@@ -159,6 +162,10 @@ export function CanvasToolbar({
                     type="button"
                     className="ds-launch" onClick={()=>{setWorkflowMenu(null);setAppearanceOpen(false);setExtensionsOpen(false);onAutoShortFilm();}}
                     title="导演台 · 剧情、商品、音乐、拆镜仿拍"><Clapperboard size={16}/>导演台</button>
+                <button
+                    type="button"
+                    className="ds-launch" onClick={()=>{setWorkflowMenu(null);setAppearanceOpen(false);setExtensionsOpen(false);onSmartNextStep();}}
+                    title="按当前选中素材进入最合适的出片工具"><Sparkles size={16}/>智能下一步</button>
                 <button type="button"
                     aria-label="配音与音乐"
                     title="配音与音乐：开口、配全本（多角色配音）、Flow Music"

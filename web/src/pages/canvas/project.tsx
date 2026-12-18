@@ -9060,6 +9060,35 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onFlowMusic={() => setFlowMusicOpen(true)}
                     onFreeBgm={() => setFreeBgmOpen(true)}
                     onAutoShortFilm={() => setAutoFilmOpen(true)}
+                    onSmartNextStep={() => {
+                        const picked = nodes.filter((node) => selectedNodeIds.has(node.id));
+                        const configCount = picked.filter((node) => node.type === CanvasNodeType.Config).length;
+                        const videoCount = picked.filter((node) => node.type === CanvasNodeType.Video && Boolean(node.metadata?.content)).length;
+                        const imageCount = picked.filter((node) => node.type === CanvasNodeType.Image && Boolean(node.metadata?.content)).length;
+                        const textCount = picked.filter((node) => node.type === CanvasNodeType.Text && (node.metadata?.content || "").trim()).length;
+                        const audioCount = picked.filter((node) => node.type === CanvasNodeType.Audio && Boolean(node.metadata?.content)).length;
+                        if (configCount) {
+                            void batchFilm();
+                            return;
+                        }
+                        if (videoCount) {
+                            openFilmRemix();
+                            return;
+                        }
+                        if (imageCount >= 2) {
+                            runCardset();
+                            return;
+                        }
+                        if (textCount && audioCount) {
+                            runCaption();
+                            return;
+                        }
+                        if (textCount) {
+                            runVoiceScript();
+                            return;
+                        }
+                        setAutoFilmOpen(true);
+                    }}
                     canPromoFilm={studioReady}
                     onSpeakSelection={() => {
                         // 「开口」：选中的文本节点各自念一遍。串行跑，一是本机语音本来就单实例排队，

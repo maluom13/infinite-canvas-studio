@@ -1,5 +1,5 @@
 import { Button, Input, InputNumber, Modal, Segmented, Select, Tag } from "antd";
-import { Flame, Sparkles, Upload } from "lucide-react";
+import { Flame, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -98,10 +98,24 @@ export function ViralCloneModal(props: Props) {
         if (open && initialTargetType) setTargetType(initialTargetType);
     }, [initialTargetType, open]);
 
-    const runAnalyze = async () => {
+    const pickRecentAssets = () => {
+        const latestVideo = videoNodes[videoNodes.length - 1];
+        const latestImage = imageNodes[imageNodes.length - 1];
+        if (latestVideo) {
+            setSourceNodeId(latestVideo.id);
+            setSourceFile(null);
+            setSourcePreviewUrl(latestVideo.metadata?.content || "");
+        }
+        if (latestImage) setSubjectImageNodeId(latestImage.id);
+        setBlueprint(null);
+        setContactSheetUrl("");
+        setStatusNote(latestVideo || latestImage ? "已配对最近的视频和图片，请先确认下方预览" : "画布里还没有可配对的视频或图片");
+    };
+
+    const runAnalyze = async (): Promise<ViralCloneBlueprint | null> => {
         if (!sourcePreviewUrl) {
             setStatusNote("请先上传一条参考爆款视频，或从画布选择已有视频");
-            return;
+            return null;
         }
         setAnalyzing(true);
         setStatusNote("正在抽帧拆解爆款视频的 3 秒钩子与分镜节奏…");
@@ -137,11 +151,41 @@ export function ViralCloneModal(props: Props) {
             const parsed = parseViralCloneBlueprint(raw, fallback);
             setBlueprint(parsed);
             setStatusNote(raw ? `✨ 已完成 AI 拆镜分析（共 ${parsed.shots.length} 镜 · ${parsed.recommendedRatio}）` : `已按爆款四段黄金节奏拆出 ${parsed.shots.length} 镜分镜`);
+            return parsed;
         } catch (err) {
             setStatusNote(err instanceof Error ? `拆镜失败：${err.message}` : "拆镜失败，请重试");
+            return null;
         } finally {
             setAnalyzing(false);
         }
+    };
+
+    const applyBlueprint = (nextBlueprint: ViralCloneBlueprint) => {
+        onApplyBlueprint({
+            targetType,
+            subjectName: subjectName.trim() || nextBlueprint.title,
+            subjectDetails: subjectDetails.trim(),
+            subjectImageNodeId,
+            blueprint: nextBlueprint,
+        });
+    };
+
+    const handlePrimaryAction = async () => {
+        if (targetType === "character") {
+            if (!sourceNodeId || !subjectImageNodeId || sourceFile) return;
+            onReplaceCharacter({
+                sourceVideoNodeId: sourceNodeId,
+                subjectImageNodeId,
+                subjectName: subjectName.trim(),
+                subjectDetails: subjectDetails.trim(),
+                style: roleStyle,
+                variation: roleVariation,
+                facePolicy: roleFacePolicy,
+            });
+            return;
+        }
+        const nextBlueprint = blueprint || await runAnalyze();
+        if (nextBlueprint) applyBlueprint(nextBlueprint);
     };
 
     return (
@@ -167,37 +211,18 @@ export function ViralCloneModal(props: Props) {
                             <Button
                                 type="primary"
                                 disabled={!sourceNodeId || !subjectImageNodeId || Boolean(sourceFile)}
-                                onClick={() => {
-                                    if (!sourceNodeId || !subjectImageNodeId || sourceFile) return;
-                                    onReplaceCharacter({
-                                        sourceVideoNodeId: sourceNodeId,
-                                        subjectImageNodeId,
-                                        subjectName: subjectName.trim(),
-                                        subjectDetails: subjectDetails.trim(),
-                                        style: roleStyle,
-                                        variation: roleVariation,
-                                        facePolicy: roleFacePolicy,
-                                    });
-                                }}
+                                onClick={() => void handlePrimaryAction()}
                             >
                                 🎭 生成换角色视频
                             </Button>
                         ) : (
                             <Button
                                 type="primary"
-                                disabled={!blueprint}
-                                onClick={() => {
-                                    if (!blueprint) return;
-                                    onApplyBlueprint({
-                                        targetType,
-                                        subjectName: subjectName.trim() || blueprint.title,
-                                        subjectDetails: subjectDetails.trim(),
-                                        subjectImageNodeId,
-                                        blueprint,
-                                    });
-                                }}
+                                disabled={!sourcePreviewUrl}
+                                loading={analyzing}
+                                onClick={() => void handlePrimaryAction()}
                             >
-                                🚀 载入导演台按同款节奏开拍
+                                {blueprint ? "🚀 载入导演台按同款节奏开拍" : "✨ AI 分析并载入导演台"}
                             </Button>
                         )}
                     </div>
@@ -229,6 +254,9 @@ export function ViralCloneModal(props: Props) {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-medium text-orange-500">① 选择参考爆款视频</span>
                         <div className="flex items-center gap-2">
+                            <Button size="small" onClick={pickRecentAssets} disabled={!videoNodes.length && !imageNodes.length}>
+                                ✨ 自动配对最近素材
+                            </Button>
                             <span className="text-xs text-stone-500">拆镜数</span>
                             <InputNumber size="small" min={1} max={8} value={segmentCount} onChange={(v) => setSegmentCount(Number(v) || 4)} className="!w-16" />
                         </div>
@@ -305,7 +333,7 @@ export function ViralCloneModal(props: Props) {
                         <Select
                             size="small"
                             allowClear
-                            placeholder={targetType === "product" ? "选画布上的商品原图（推荐）" : "选画布上的角色参考图（视频换角色必选）"}
+                            placeholder={targetType === "product" ? "选画布上的商品原图（推荐）" : targetType === "story" ? "选画布上的主角参考图（可选）" : "选画布上的角色参考图（必选）"}
                             value={subjectImageNodeId || undefined}
                             onChange={(val) => setSubjectImageNodeId(val || "")}
                             options={imageNodes.map((n) => ({ value: n.id, label: n.title || "图片节点" }))}
@@ -371,9 +399,7 @@ export function ViralCloneModal(props: Props) {
                         {targetType === "character" ? (
                             <span className="text-xs text-stone-400">请选择画布中的原视频和角色图。生成时会把它们一起送入 Muse，原视频负责动作与镜头，角色图负责身份，策略控制成片变化。</span>
                         ) : (
-                            <Button type="primary" size="small" icon={<Sparkles className="size-3.5" />} loading={analyzing} onClick={() => void runAnalyze()}>
-                                🔍 AI 拆解爆款分镜并生成仿拍方案
-                            </Button>
+                            <span className="text-xs text-stone-400">点底部主按钮后，AI 会分析原视频并直接载入导演台。上传或选图不会自动识别。</span>
                         )}
                         {statusNote ? <span className="text-xs text-orange-500">{statusNote}</span> : null}
                     </div>
