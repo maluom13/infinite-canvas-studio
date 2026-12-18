@@ -1117,8 +1117,9 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     role_replacement = "视频换角色" in user_prompt and "video" in kinds and "image" in kinds
     if role_replacement:
         reference_instruction = (
-            f"严格执行视频换角色（{_reference_legend(kinds)}）：只把[视频1]作为原视频底片，逐帧保留它的动作、走位、镜头、构图、背景、光线、节奏和时长；"
-            "只把[图1]作为新角色身份与外观参考，不得用[图1]重做场景、机位或动作，不得让角色图覆盖原视频的环境"
+            f"严格执行仅替换角色的视频编辑（{_reference_legend(kinds)}）：[视频1]是唯一的原视频和唯一时间线，"
+            "只把[图1]作为新角色的身份与外观参考。逐帧保留[视频1]的动作、走位、姿态、表演时序、镜头机位、景别、构图、运镜、背景、道具、光线、色彩、剪辑、声音节奏、时长和画幅。"
+            "忽略[图1]的背景、场景、姿势、动作、视角、构图、光线、色调、地面和道具，绝对不能用[图1]重做场景、机位或动作，不能把[图1]当成首帧或新的分镜。"
         )
     elif any(k != "image" for k in kinds):
         # 不再默认「第一张图作起始画面」：实测会把模型拉回图片场景、忽略参考视频
@@ -1172,7 +1173,16 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
         parts.append(f"画质规格：{r.resolution}")
     if r.extra:
         parts.append(r.extra)
-    return "，".join(parts)
+    result = "，".join(parts)
+    if role_replacement:
+        result += (
+            "。仅允许改变目标人物的身份与外观，原视频中其他人物、背景、物品、声音和画面语义保持不变。"
+            "禁止新场景、换背景、改地点、改光线、改色调、改镜头、改景别、改运镜、改剪辑、改速度、改动作、改表演、"
+            "添加或删除人物道具、添加特写、转场、文字、字幕、水印或额外特效。"
+            "如果原人物戴头套、面罩、帽子、打码或处于背面，保持原遮挡状态，不主动展示被遮挡的人脸。"
+            "输出与[视频1]同长度、同画幅、同时间线的成片视频。"
+        )
+    return result
 
 
 def media_url(name: str) -> str:

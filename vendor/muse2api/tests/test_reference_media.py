@@ -84,8 +84,11 @@ with tempfile.TemporaryDirectory() as home:
     role_req = app.VideoRequest(prompt="视频换角色：只替换人物", images=["role"], videos=["source"])
     assert app._video_references(role_req) == ["source", "role"]
     role_prompt = app.build_video_prompt(role_req, ["video", "image"])
-    assert "只把[视频1]作为原视频底片" in role_prompt
-    assert "只把[图1]作为新角色身份与外观参考" in role_prompt
+    assert "[视频1]是唯一的原视频和唯一时间线" in role_prompt
+    assert "只把[图1]作为新角色的身份与外观参考" in role_prompt
+    assert "唯一时间线" in role_prompt
+    assert "忽略[图1]的背景、场景、姿势、动作" in role_prompt
+    assert "禁止新场景、换背景" in role_prompt
     expect_error(lambda: app._video_references(app.VideoRequest(prompt="x", videos=[{}])),
                  app.HTTPException, "videos[0]")
     expect_error(lambda: app._video_references(app.VideoRequest(

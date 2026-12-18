@@ -20,22 +20,8 @@ type Props = {
     videoNodes: CanvasNodeData[];
     imageNodes: CanvasNodeData[];
     onClose: () => void;
-    onApplyBlueprint: (payload: {
-        targetType: ViralCloneTargetType;
-        subjectName: string;
-        subjectDetails: string;
-        subjectImageNodeId: string;
-        blueprint: ViralCloneBlueprint;
-    }) => void;
-    onReplaceCharacter: (payload: {
-        sourceVideoNodeId: string;
-        subjectImageNodeId: string;
-        subjectName: string;
-        subjectDetails: string;
-        style: RoleReplacementStyle;
-        variation: RoleReplacementVariation;
-        facePolicy: RoleReplacementFacePolicy;
-    }) => void;
+    onApplyBlueprint: (payload: { targetType: ViralCloneTargetType; subjectName: string; subjectDetails: string; subjectImageNodeId: string; blueprint: ViralCloneBlueprint }) => void;
+    onReplaceCharacter: (payload: { sourceVideoNodeId: string; subjectImageNodeId: string; subjectName: string; subjectDetails: string; style: RoleReplacementStyle; variation: RoleReplacementVariation; facePolicy: RoleReplacementFacePolicy }) => void;
 };
 
 /** 在浏览器端从参考视频均匀抽帧并拼成一张横向联系表（供视觉 AI 拆镜分析，零后端依赖）。 */
@@ -84,8 +70,6 @@ export function ViralCloneModal(props: Props) {
     const [subjectName, setSubjectName] = useState("");
     const [subjectDetails, setSubjectDetails] = useState("");
     const [subjectImageNodeId, setSubjectImageNodeId] = useState("");
-    const [roleStyle, setRoleStyle] = useState<RoleReplacementStyle>("faithful");
-    const [roleVariation, setRoleVariation] = useState<RoleReplacementVariation>("locked");
     const [roleFacePolicy, setRoleFacePolicy] = useState<RoleReplacementFacePolicy>("follow-original");
     const [segmentCount, setSegmentCount] = useState(4);
     const [analyzing, setAnalyzing] = useState(false);
@@ -178,13 +162,13 @@ export function ViralCloneModal(props: Props) {
                 subjectImageNodeId,
                 subjectName: subjectName.trim(),
                 subjectDetails: subjectDetails.trim(),
-                style: roleStyle,
-                variation: roleVariation,
+                style: "faithful",
+                variation: "locked",
                 facePolicy: roleFacePolicy,
             });
             return;
         }
-        const nextBlueprint = blueprint || await runAnalyze();
+        const nextBlueprint = blueprint || (await runAnalyze());
         if (nextBlueprint) applyBlueprint(nextBlueprint);
     };
 
@@ -202,26 +186,15 @@ export function ViralCloneModal(props: Props) {
             onCancel={onClose}
             footer={
                 <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-stone-400">
-                        {targetType === "character" ? "原片动作与镜头为骨架，可选择电影质感、广告升级或表演增强" : "只复刻爆款的景别/运镜/钩子节奏，主体 100% 替换为你的商品或原创角色"}
-                    </span>
+                    <span className="text-xs text-stone-400">{targetType === "character" ? "只替换人物身份和外观，严格保留原片场景、动作、镜头和时间线" : "只复刻爆款的景别/运镜/钩子节奏，主体 100% 替换为你的商品或原创角色"}</span>
                     <div className="flex items-center gap-2">
                         <Button onClick={onClose}>取消</Button>
                         {targetType === "character" ? (
-                            <Button
-                                type="primary"
-                                disabled={!sourceNodeId || !subjectImageNodeId || Boolean(sourceFile)}
-                                onClick={() => void handlePrimaryAction()}
-                            >
+                            <Button type="primary" disabled={!sourceNodeId || !subjectImageNodeId || Boolean(sourceFile)} onClick={() => void handlePrimaryAction()}>
                                 🎭 生成换角色视频
                             </Button>
                         ) : (
-                            <Button
-                                type="primary"
-                                disabled={!sourcePreviewUrl}
-                                loading={analyzing}
-                                onClick={() => void handlePrimaryAction()}
-                            >
+                            <Button type="primary" disabled={!sourcePreviewUrl} loading={analyzing} onClick={() => void handlePrimaryAction()}>
                                 {blueprint ? "🚀 载入导演台按同款节奏开拍" : "✨ AI 分析并载入导演台"}
                             </Button>
                         )}
@@ -284,28 +257,20 @@ export function ViralCloneModal(props: Props) {
                         />
                     </div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            <div className="overflow-hidden rounded-md border border-white/10 bg-black/20">
-                                <div className="border-b border-white/10 px-2 py-1 text-[11px] text-stone-400">原视频预览</div>
-                                {sourcePreviewUrl ? (
-                                    <video className="h-28 w-full object-contain" src={sourcePreviewUrl} controls muted playsInline />
-                                ) : (
-                                    <div className="flex h-28 items-center justify-center text-xs text-stone-500">选择视频后显示</div>
-                                )}
-                            </div>
-                            <div className="overflow-hidden rounded-md border border-white/10 bg-black/20">
-                                <div className="border-b border-white/10 px-2 py-1 text-[11px] text-stone-400">
-                                    {targetType === "product" ? "商品参考图预览" : targetType === "story" ? "主角参考图预览" : "角色参考图预览"}
-                                </div>
-                                {selectedRoleImage?.metadata?.content ? (
-                                    <img className="h-28 w-full object-contain" src={selectedRoleImage.metadata.content} alt="目标参考图预览" />
-                                ) : (
-                                    <div className="flex h-28 items-center justify-center text-xs text-stone-500">选择目标图片后显示</div>
-                                )}
-                            </div>
+                        <div className="overflow-hidden rounded-md border border-white/10 bg-black/20">
+                            <div className="border-b border-white/10 px-2 py-1 text-[11px] text-stone-400">原视频预览</div>
+                            {sourcePreviewUrl ? <video className="h-28 w-full object-contain" src={sourcePreviewUrl} controls muted playsInline /> : <div className="flex h-28 items-center justify-center text-xs text-stone-500">选择视频后显示</div>}
+                        </div>
+                        <div className="overflow-hidden rounded-md border border-white/10 bg-black/20">
+                            <div className="border-b border-white/10 px-2 py-1 text-[11px] text-stone-400">{targetType === "product" ? "商品参考图预览" : targetType === "story" ? "主角参考图预览" : "角色参考图预览"}</div>
+                            {selectedRoleImage?.metadata?.content ? (
+                                <img className="h-28 w-full object-contain" src={selectedRoleImage.metadata.content} alt="目标参考图预览" />
+                            ) : (
+                                <div className="flex h-28 items-center justify-center text-xs text-stone-500">选择目标图片后显示</div>
+                            )}
+                        </div>
                     </div>
-                    {contactSheetUrl ? (
-                        <img src={contactSheetUrl} alt="爆款抽帧联系表" className="w-full rounded border border-white/10 object-cover" />
-                    ) : null}
+                    {contactSheetUrl ? <img src={contactSheetUrl} alt="爆款抽帧联系表" className="w-full rounded border border-white/10 object-cover" /> : null}
                 </div>
 
                 {/* 2. 替换主体设定 */}
@@ -348,31 +313,11 @@ export function ViralCloneModal(props: Props) {
                     {targetType === "character" ? (
                         <div className="space-y-2 rounded-md border border-blue-500/20 bg-blue-500/[0.04] p-2.5">
                             <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-medium text-blue-400">③ 生成策略</span>
-                                <Tag color="blue">同一角色 · 多种成片方向</Tag>
+                                <span className="text-xs font-medium text-blue-400">③ 替换规则</span>
+                                <Tag color="blue">严格跟拍 · 只换角色</Tag>
                             </div>
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                                <Select
-                                    size="small"
-                                    value={roleStyle}
-                                    onChange={(value) => setRoleStyle(value as RoleReplacementStyle)}
-                                    options={[
-                                        { value: "faithful", label: "原片复刻" },
-                                        { value: "cinematic", label: "电影质感" },
-                                        { value: "commercial", label: "广告升级" },
-                                        { value: "story", label: "剧情重演" },
-                                    ]}
-                                />
-                                <Select
-                                    size="small"
-                                    value={roleVariation}
-                                    onChange={(value) => setRoleVariation(value as RoleReplacementVariation)}
-                                    options={[
-                                        { value: "locked", label: "低变化 · 严格跟拍" },
-                                        { value: "balanced", label: "中变化 · 自然丰富" },
-                                        { value: "performance", label: "高表现 · 情绪递进" },
-                                    ]}
-                                />
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <div className="flex items-center rounded-md border border-blue-500/20 bg-blue-500/[0.04] px-2 text-xs text-blue-300">原视频负责场景、动作、镜头和节奏</div>
                                 <Select
                                     size="small"
                                     value={roleFacePolicy}
@@ -384,20 +329,12 @@ export function ViralCloneModal(props: Props) {
                                     ]}
                                 />
                             </div>
-                            <div className="text-[11px] leading-5 text-stone-400">
-                                {roleStyle === "cinematic"
-                                    ? "保留原片动作和镜头，增强景深、光影层次与色彩过渡。"
-                                    : roleStyle === "commercial"
-                                      ? "保留原片动作顺序，强化主体高光、材质细节和结尾记忆点。"
-                                      : roleStyle === "story"
-                                        ? "保留走位与情绪节拍，增加自然的眼神、停顿和表演递进。"
-                                        : "逐帧贴合原片，优先保证动作、构图和角色一致。"}
-                            </div>
+                            <div className="text-[11px] leading-5 text-stone-400">角色参考图只提供人物身份与外观。它的背景、姿势、动作、光线和构图不会作为生成依据。</div>
                         </div>
                     ) : null}
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                         {targetType === "character" ? (
-                            <span className="text-xs text-stone-400">请选择画布中的原视频和角色图。生成时会把它们一起送入 Muse，原视频负责动作与镜头，角色图负责身份，策略控制成片变化。</span>
+                            <span className="text-xs text-stone-400">请选择画布中的原视频和角色图。生成时原视频负责全部场景、动作与镜头，角色图只负责身份和外观。</span>
                         ) : (
                             <span className="text-xs text-stone-400">点底部主按钮后，AI 会分析原视频并直接载入导演台。上传或选图不会自动识别。</span>
                         )}

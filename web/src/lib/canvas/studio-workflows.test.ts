@@ -94,7 +94,9 @@ test("视频换角色：锁定原片动作镜头，并遵循头套打码等遮�
     assert.match(prompt, /\[视频1\]是唯一的原视频/);
     assert.match(prompt, /\[图1\]是唯一的角色参考图/);
     assert.match(prompt, /头套、面罩、帽子、打码/);
-    assert.match(prompt, /不要重写剧情/);
+    assert.match(prompt, /忽略\[图1\]的背景、场景、姿势、动作/);
+    assert.match(prompt, /只允许改变人物/);
+    assert.match(prompt, /禁止新场景、换背景/);
 });
 
 test("Muse 30 秒长镜头：商品矩阵自动收敛为 1 段×30s，拆镜仿拍支持单镜 30s", () => {
