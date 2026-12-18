@@ -34,18 +34,15 @@ const changelogUrlsFor = (version?: string) => {
 };
 
 async function fetchFirstAvailable(urls: string[]): Promise<string> {
-    for (const url of urls) {
-        try {
-            // 只做超时控制：不可达的源不该让「检查更新」一直转圈。
-            const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
-            if (!response.ok) continue;
-            const text = await response.text();
-            if (text.trim()) return text;
-        } catch {
-            // 换下一个源
-        }
-    }
-    throw new Error("all sources failed");
+    const attempts = urls.map(async (url) => {
+        const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(4000) });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const text = await response.text();
+        if (!text.trim()) throw new Error("empty response");
+        return text;
+    });
+    // 镜像之间竞速，慢地址不会挡住已经成功的地址。
+    return Promise.any(attempts);
 }
 
 function isValidVersion(text: string) {
@@ -54,49 +51,63 @@ function isValidVersion(text: string) {
 
 /**
  * 版本号必须取多个源里最新的那个，而不是「第一个成功的」。
- * 优先走本机 /update/latest（服务端 curl 自动走代理/国内镜像查 GitHub Tags，零缓存），
- * 同时并发请求浏览器侧直连与国内镜像源，取最高版本，彻底绕开 jsDelivr @main 长缓存。
+ * 优先走本机 /update/latest（服务端 curl 自动走代理/国内镜像查 GitHub Tags），
+ * 本机接口不可用时再竞速浏览器侧直连与国内镜像源。
  */
-async function fetchLatestMeta(withChangelog = false): Promise<{ version: string; changelog?: string }> {
-    const localProbe = (async (): Promise<{ version: string; changelog?: string } | null> => {
-        try {
-            const query = withChangelog ? `withChangelog=1&t=${Date.now()}` : `t=${Date.now()}`;
-            const response = await fetch(`/update/latest?${query}`, { cache: "no-store", signal: AbortSignal.timeout(12000) });
-            if (!response.ok) return null;
-            const data = (await response.json()) as { version?: string; changelog?: string };
-            if (data.version && isValidVersion(data.version)) {
-                return { version: data.version.trim(), changelog: data.changelog };
-            }
-            return null;
-        } catch {
-            return null;
-        }
-    })();
+type LatestMeta = { version: string; changelog?: string };
+type LatestMetaCache = LatestMeta & { checkedAt: number };
+const LATEST_META_CACHE_TTL = 30_000;
+let latestMetaCache: LatestMetaCache | null = null;
+let latestMetaRequest: Promise<LatestMeta> | null = null;
 
-    const remoteProbes = latestVersionUrls().map(async (url): Promise<{ version: string } | null> => {
-        try {
-            const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
-            if (!response.ok) return null;
-            const text = (await response.text()).trim();
-            if (!isValidVersion(text)) return null;
-            return { version: text };
-        } catch {
-            return null;
-        }
-    });
-
-    const settled = await Promise.all([localProbe, ...remoteProbes]);
-    const valid = settled.filter((item): item is { version: string; changelog?: string } => Boolean(item?.version));
-    if (!valid.length) throw new Error("all sources failed");
-    let best = valid[0];
-    for (const item of valid.slice(1)) {
-        if (isNewerVersion(item.version, best.version)) {
-            best = item;
-        } else if (item.version === best.version && !best.changelog && item.changelog) {
-            best = item;
-        }
+async function fetchLatestMeta(withChangelog = false, force = false): Promise<LatestMeta> {
+    const now = Date.now();
+    if (!force && latestMetaCache && now - latestMetaCache.checkedAt < LATEST_META_CACHE_TTL && (!withChangelog || latestMetaCache.changelog)) {
+        return latestMetaCache;
     }
-    return best;
+
+    // 顶栏和画布栏可能各挂一个版本组件，多个组件共享同一个网络请求。
+    if (!latestMetaRequest) {
+        latestMetaRequest = (async (): Promise<LatestMeta> => {
+            try {
+                const response = await fetch(`/update/latest?t=${Date.now()}${force ? "&force=1" : ""}`, { cache: "no-store", signal: AbortSignal.timeout(7000) });
+                if (response.ok) {
+                    const data = (await response.json()) as { version?: string; changelog?: string };
+                    if (data.version && isValidVersion(data.version)) return { version: data.version.trim(), changelog: data.changelog };
+                }
+            } catch {
+                // 静态托管或旧版本地服务没有这个接口时，继续走浏览器源。
+            }
+
+            const valid: LatestMeta[] = [];
+            const remoteProbes = latestVersionUrls().map(async (url): Promise<LatestMeta> => {
+                try {
+                    const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(4000) });
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const text = (await response.text()).trim();
+                    if (!isValidVersion(text)) throw new Error("invalid version");
+                    const result = { version: text };
+                    valid.push(result);
+                    return result;
+                } catch {
+                    throw new Error("source failed");
+                }
+            });
+            // 至少一个源成功就先返回，最多再等 500ms 收集其它源来比较版本。
+            const first = await Promise.any(remoteProbes);
+            await Promise.race([Promise.allSettled(remoteProbes), new Promise((resolve) => setTimeout(resolve, 500))]);
+            return valid.reduce((best, item) => (isNewerVersion(item.version, best.version) ? item : best), first);
+        })().finally(() => {
+            latestMetaRequest = null;
+        });
+    }
+
+    const meta = await latestMetaRequest;
+    latestMetaCache = { ...meta, checkedAt: Date.now() };
+    if (!withChangelog || meta.changelog) return latestMetaCache;
+
+    // 版本号已经拿到就立即结束检查，日志在弹窗打开后异步补齐。
+    return latestMetaCache;
 }
 
 async function fetchLatestVersion(): Promise<string> {
@@ -148,21 +159,17 @@ export function useVersionCheck() {
         async (showMessage = false) => {
             setChecking(true);
             try {
-                const meta = await fetchLatestMeta(true);
+                const meta = await fetchLatestMeta(false, showMessage);
                 const version = meta.version;
-                const changelog = meta.changelog?.trim()
-                    ? meta.changelog
-                    : await fetchFirstAvailable(changelogUrlsFor(version)).catch(() => "");
                 setLatestVersion(version || currentVersion);
-                if (changelog.trim()) {
-                    // 本地这份是跟着当前代码一起打进来的，一定比远程新（远程要等推送后才有）。
-                    // 以前远程一回来就整份覆盖，刚构建的这版改了什么反而被冲掉，弹窗里看不到。
-                    // 现在以本地为准，远程只用来补本地缺的版本块。
+                if (showMessage) message.success(t("version.updated"));
+                void (async () => {
+                    const changelog = meta.changelog?.trim() || (await fetchFirstAvailable(changelogUrlsFor(version)).catch(() => ""));
+                    if (!changelog.trim()) return;
                     const remote = parseChangelog(changelog);
                     const localVersions = new Set(localReleases.map((release) => release.version));
                     setReleases([...localReleases, ...remote.filter((release) => !localVersions.has(release.version))]);
-                }
-                if (showMessage) message.success(t("version.updated"));
+                })();
                 return true;
             } catch {
                 setLatestVersion(currentVersion);

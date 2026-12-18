@@ -171,29 +171,29 @@ function curlProbe(url: string, proxy?: string) {
 }
 
 let cachedProxy: string | null = null;
+let proxyProbe: Promise<string> | null = null;
 async function resolveDownloadProxy() {
     if (cachedProxy !== null) return cachedProxy;
-    const sysProxy = await readWindowsSystemProxy();
-    if (sysProxy && (await curlProbe("https://github.com/", sysProxy))) {
-        cachedProxy = sysProxy;
-        note(`预下载使用系统代理：${sysProxy}`);
-        return cachedProxy;
+    if (!proxyProbe) {
+        proxyProbe = (async () => {
+            const sysProxy = await readWindowsSystemProxy();
+            const envProxy = [process.env.HTTPS_PROXY, process.env.https_proxy, process.env.ALL_PROXY, process.env.all_proxy].filter(
+                (value): value is string => Boolean(value && value.trim()),
+            );
+            const candidates = [...new Set([sysProxy, ...envProxy, "", ...PROXY_CANDIDATES].filter((value) => value !== undefined))] as string[];
+            const winner = await Promise.any(
+                candidates.map(async (candidate) => {
+                    if (!(await curlProbe("https://github.com/", candidate || undefined))) throw new Error("proxy unavailable");
+                    return candidate;
+                }),
+            ).catch(() => "");
+            if (winner) note(`预下载使用代理：${winner}`);
+            return winner;
+        })().finally(() => {
+            proxyProbe = null;
+        });
     }
-    if (await curlProbe("https://github.com/")) {
-        cachedProxy = "";
-        return cachedProxy;
-    }
-    const envProxy = [process.env.HTTPS_PROXY, process.env.https_proxy, process.env.ALL_PROXY, process.env.all_proxy].filter(
-        (value): value is string => Boolean(value && value.trim()),
-    );
-    for (const candidate of [...new Set([...envProxy, ...PROXY_CANDIDATES])]) {
-        if (await curlProbe("https://github.com/", candidate)) {
-            cachedProxy = candidate;
-            note(`预下载使用代理：${candidate}`);
-            return cachedProxy;
-        }
-    }
-    cachedProxy = "";
+    cachedProxy = await proxyProbe;
     return cachedProxy;
 }
 
@@ -345,9 +345,29 @@ function compareSemver(a: string, b: string): number {
 /**
  * 实时查询最新版本号（不依赖 jsDelivr 的 @main 12~24 小时边缘缓存）。
  * 并发询问 GitHub Tags API、raw.githubusercontent（带时间戳防缓存）及国内镜像，
- * 最多等待 4.5 秒即取已返回源里的最高版本，不被慢镜像拖死。
+ * 先返回已成功的源，再给其它源很短的时间参与比较，不被慢镜像拖住。
  */
-async function fetchRealtimeLatest(withChangelog = false): Promise<{ version: string; changelog: string; source: string }> {
+type LatestVersionResult = { version: string; changelog: string; source: string };
+let latestVersionCache: (LatestVersionResult & { checkedAt: number }) | null = null;
+let latestVersionRequest: Promise<LatestVersionResult> | null = null;
+const LATEST_VERSION_CACHE_TTL = 30_000;
+
+async function fetchChangelogFor(version: string, proxy: string) {
+    const changelogUrls = [
+        `https://raw.githubusercontent.com/${REPO}/${version}/CHANGELOG.md`,
+        `https://cdn.jsdelivr.net/gh/${REPO}@${version}/CHANGELOG.md`,
+        `https://gh-proxy.com/https://raw.githubusercontent.com/${REPO}/${version}/CHANGELOG.md`,
+    ];
+    return Promise.any(
+        changelogUrls.map(async (url) => {
+            const text = await curlText(url, proxy, 4);
+            if (!text.trim()) throw new Error("empty");
+            return text;
+        }),
+    ).catch(() => "");
+}
+
+async function fetchRealtimeLatestUncached(): Promise<LatestVersionResult> {
     const proxy = await resolveDownloadProxy();
     const bust = Date.now();
     const rawVersion = `https://raw.githubusercontent.com/${REPO}/main/VERSION?t=${bust}`;
@@ -390,35 +410,53 @@ async function fetchRealtimeLatest(withChangelog = false): Promise<{ version: st
         },
     ];
 
-    const allDone = Promise.all(
-        sources.map(async (item) => {
-            const version = await item.run().catch(() => "");
-            if (version) collected.push({ name: item.name, version });
-        }),
-    );
-    await Promise.race([allDone, new Promise((resolve) => setTimeout(resolve, 4500))]);
+    const sourceTasks = sources.map(async (item) => {
+        const version = await item.run().catch(() => "");
+        if (!version) throw new Error("source failed");
+        const entry = { name: item.name, version };
+        collected.push(entry);
+        return entry;
+    });
+    const allDone = Promise.allSettled(sourceTasks);
+    const firstVersion = Promise.any(sourceTasks).then(() => true).catch(() => false);
+    // 先等第一个可用源，给其它源留一点时间比较版本，避免每次都固定等满 4.5 秒。
+    const firstReady = await Promise.race([firstVersion, new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1600))]);
+    if (firstReady) {
+        await Promise.race([allDone, new Promise((resolve) => setTimeout(resolve, 250))]);
+    } else {
+        await Promise.race([allDone, new Promise((resolve) => setTimeout(resolve, 2600))]);
+    }
 
     if (!collected.length) return { version: "", changelog: "", source: "" };
     collected.sort((a, b) => compareSemver(b.version, a.version));
-    const best = collected[0];
+    return { version: collected[0].version, changelog: "", source: collected[0].name };
+}
 
-    let changelog = "";
-    if (withChangelog) {
-        // 并发竞速拉取精确 tag 的 CHANGELOG，避免串行超时拖慢整体响应
-        const changelogUrls = [
-            `https://raw.githubusercontent.com/${REPO}/${best.version}/CHANGELOG.md`,
-            `https://cdn.jsdelivr.net/gh/${REPO}@${best.version}/CHANGELOG.md`,
-            `https://gh-proxy.com/https://raw.githubusercontent.com/${REPO}/${best.version}/CHANGELOG.md`,
-        ];
-        changelog = await Promise.any(
-            changelogUrls.map(async (url) => {
-                const text = await curlText(url, proxy, 5);
-                if (!text.trim()) throw new Error("empty");
-                return text;
-            }),
-        ).catch(() => "");
+/**
+ * 实时检查结果短暂缓存，避免顶栏、画布栏和更新弹窗同时重复探测网络。
+ * 手动点击「检查更新」时由前端传入 force，仍会立即重新查询。
+ */
+async function fetchRealtimeLatest(withChangelog = false, force = false): Promise<LatestVersionResult> {
+    const now = Date.now();
+    if (!force && latestVersionCache && now - latestVersionCache.checkedAt < LATEST_VERSION_CACHE_TTL && (!withChangelog || latestVersionCache.changelog)) {
+        return latestVersionCache;
     }
-    return { version: best.version, changelog, source: best.name };
+    if (!force && withChangelog && latestVersionCache && now - latestVersionCache.checkedAt < LATEST_VERSION_CACHE_TTL && latestVersionCache.version) {
+        latestVersionCache.changelog = await fetchChangelogFor(latestVersionCache.version, await resolveDownloadProxy());
+        return latestVersionCache;
+    }
+    if (!latestVersionRequest) {
+        latestVersionRequest = fetchRealtimeLatestUncached().finally(() => {
+            latestVersionRequest = null;
+        });
+    }
+    const base = await latestVersionRequest;
+    if (!base.version) return base;
+    if (withChangelog && !base.changelog) {
+        base.changelog = await fetchChangelogFor(base.version, await resolveDownloadProxy());
+    }
+    latestVersionCache = { ...base, checkedAt: Date.now() };
+    return latestVersionCache;
 }
 
 export function updateBridge(): Plugin {
@@ -430,7 +468,8 @@ export function updateBridge(): Plugin {
                 if (req.method !== "GET") return reply(res, 405, { error: "method not allowed" });
                 const url = new URL(req.url || "/", "http://127.0.0.1");
                 const withChangelog = url.searchParams.get("withChangelog") === "1";
-                void fetchRealtimeLatest(withChangelog)
+                const force = url.searchParams.get("force") === "1";
+                void fetchRealtimeLatest(withChangelog, force)
                     .then((result) => {
                         if (!result.version) return reply(res, 502, { error: "无法获取最新版本" });
                         reply(res, 200, result);
