@@ -46,14 +46,16 @@ export function StartStudio({choose,close}:SelectMode & {close:()=>void}) {
     </section>;
 }
 
-export function StudioRail({mode,choose,count,seconds,takes,ratio,ready,preview,onClone,onRoleReplace}:SelectMode & {
-    mode:Mode;count:number;seconds:number;takes:number;ratio:string;ready:number;preview?:string;onClone:()=>void;onRoleReplace:()=>void;
+export function StudioRail({mode,choose,count,seconds,takes,ratio,ready,preview,onClone,onProductRemake,onStoryRemake,onRoleReplace}:SelectMode & {
+    mode:Mode;count:number;seconds:number;takes:number;ratio:string;ready:number;preview?:string;onClone:()=>void;onProductRemake:()=>void;onStoryRemake:()=>void;onRoleReplace:()=>void;
 }) {
     return <aside className="ds-rail">
         <nav>{modes.map(m=><button key={m.id} aria-pressed={mode===m.id} onClick={()=>choose(m.id)}>
             <m.icon size={18}/><span>{m.name}<small>{m.subtitle}</small></span>
         </button>)}
         <button type="button" onClick={onClone}><ScanLine size={18}/><span>拆镜仿拍<small>从参考视频提取分镜</small></span></button>
+        <button type="button" onClick={onProductRemake}><Box size={18}/><span>商品仿拍<small>复刻商品广告节奏</small></span></button>
+        <button type="button" onClick={onStoryRemake}><Clapperboard size={18}/><span>剧情仿拍<small>复刻剧情表演节奏</small></span></button>
         <button type="button" onClick={onRoleReplace}><UserRound size={18}/><span>视频换角色<small>保留动作替换人物</small></span></button></nav>
         <div className="ds-monitor">
             {preview?<img src={preview} alt="商品原图"/>:<Poster mode={mode}/>}

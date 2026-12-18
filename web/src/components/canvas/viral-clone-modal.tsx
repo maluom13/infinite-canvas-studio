@@ -255,8 +255,7 @@ export function ViralCloneModal(props: Props) {
                             options={videoNodes.map((n) => ({ value: n.id, label: n.title || "视频节点" }))}
                         />
                     </div>
-                    {targetType === "character" ? (
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                             <div className="overflow-hidden rounded-md border border-white/10 bg-black/20">
                                 <div className="border-b border-white/10 px-2 py-1 text-[11px] text-stone-400">原视频预览</div>
                                 {sourcePreviewUrl ? (
@@ -266,15 +265,16 @@ export function ViralCloneModal(props: Props) {
                                 )}
                             </div>
                             <div className="overflow-hidden rounded-md border border-white/10 bg-black/20">
-                                <div className="border-b border-white/10 px-2 py-1 text-[11px] text-stone-400">角色参考图预览</div>
+                                <div className="border-b border-white/10 px-2 py-1 text-[11px] text-stone-400">
+                                    {targetType === "product" ? "商品参考图预览" : targetType === "story" ? "主角参考图预览" : "角色参考图预览"}
+                                </div>
                                 {selectedRoleImage?.metadata?.content ? (
-                                    <img className="h-28 w-full object-contain" src={selectedRoleImage.metadata.content} alt="角色参考图预览" />
+                                    <img className="h-28 w-full object-contain" src={selectedRoleImage.metadata.content} alt="目标参考图预览" />
                                 ) : (
-                                    <div className="flex h-28 items-center justify-center text-xs text-stone-500">选择角色图后显示</div>
+                                    <div className="flex h-28 items-center justify-center text-xs text-stone-500">选择目标图片后显示</div>
                                 )}
                             </div>
-                        </div>
-                    ) : null}
+                    </div>
                     {contactSheetUrl ? (
                         <img src={contactSheetUrl} alt="爆款抽帧联系表" className="w-full rounded border border-white/10 object-cover" />
                     ) : null}

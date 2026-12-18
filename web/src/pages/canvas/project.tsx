@@ -9667,6 +9667,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 <div className="ds-layout">
                     <StudioRail
                         onClone={() => { setAutoFilmOpen(false); setViralCloneInitialTargetType("product"); setViralCloneOpen(true); }}
+                        onProductRemake={() => { setAutoFilmOpen(false); setViralCloneInitialTargetType("product"); setViralCloneOpen(true); }}
+                        onStoryRemake={() => { setAutoFilmOpen(false); setViralCloneInitialTargetType("story"); setViralCloneOpen(true); }}
                         onRoleReplace={() => { setAutoFilmOpen(false); setViralCloneInitialTargetType("character"); setViralCloneOpen(true); }}
                         mode={autoFilmMode}
                         choose={chooseStudio}
