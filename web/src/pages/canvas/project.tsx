@@ -97,7 +97,7 @@ import { ProductTvcPanel } from "@/components/canvas/product-tvc-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { FilmRemixModal, type FilmRemixResult } from "@/components/canvas/film-remix-modal";
 import { ViralCloneModal } from "@/components/canvas/viral-clone-modal";
-import { buildRoleReplacementPrompt, type RoleReplacementFacePolicy, type RoleReplacementStyle, type RoleReplacementVariation } from "@/lib/canvas/viral-clone";
+import { buildRoleReplacementPrompt, type RoleReplacementFacePolicy, type RoleReplacementStyle, type RoleReplacementVariation, type ViralCloneTargetType } from "@/lib/canvas/viral-clone";
 import { BatchFilmQueueModal } from "@/components/canvas/batch-film-queue-modal";
 import { buildProductMatrixVariants, formatMatrixSocialDoc } from "@/lib/canvas/product-matrix";
 import {
@@ -507,6 +507,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [filmRemixOpen, setFilmRemixOpen] = useState(false);
     const [filmRemixRecipe, setFilmRemixRecipe] = useState<FilmRemixRecipe | null>(null);
     const [viralCloneOpen, setViralCloneOpen] = useState(false);
+    const [viralCloneInitialTargetType, setViralCloneInitialTargetType] = useState<ViralCloneTargetType>("product");
     const [batchQueueOpen, setBatchQueueOpen] = useState(false);
     const [seriesSnapshots, setSeriesSnapshots] = useState<SeriesEpisodeSnapshot[]>(() => loadSeriesSnapshots(projectId));
     const batchPausedRef = useRef(false);
@@ -9664,9 +9665,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }}
                 />
                 <div className="ds-layout">
-                    <StudioRail onClone={() => { setAutoFilmOpen(false); setViralCloneOpen(true); }} mode={autoFilmMode} choose={chooseStudio} count={autoFilmMode==="music" && mvAnalysis ? mvAnalysis.segments.length : autoSegments}
+                    <StudioRail
+                        onClone={() => { setAutoFilmOpen(false); setViralCloneInitialTargetType("product"); setViralCloneOpen(true); }}
+                        onRoleReplace={() => { setAutoFilmOpen(false); setViralCloneInitialTargetType("character"); setViralCloneOpen(true); }}
+                        mode={autoFilmMode}
+                        choose={chooseStudio}
+                        count={autoFilmMode==="music" && mvAnalysis ? mvAnalysis.segments.length : autoSegments}
                         seconds={filmShotDuration(autoVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model, autoShotSeconds)}
-                        takes={autoTakes} ratio={autoRatio} ready={museReadyCount} preview={autoFilmMode==="product"?tvcPreviewUrl:undefined}/>
+                        takes={autoTakes} ratio={autoRatio} ready={museReadyCount} preview={autoFilmMode==="product"?tvcPreviewUrl:undefined}
+                    />
                     <div key={autoFilmMode} className="ds-form space-y-2.5 text-sm">
                     {autoFilmMode === "product" ? (
                         <div className="space-y-3">
@@ -10836,6 +10843,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             />
             <ViralCloneModal
                 open={viralCloneOpen}
+                initialTargetType={viralCloneInitialTargetType}
                 videoNodes={nodes.filter((n) => n.type === CanvasNodeType.Video && Boolean(n.metadata?.content))}
                 imageNodes={autoImageNodes}
                 onClose={() => setViralCloneOpen(false)}

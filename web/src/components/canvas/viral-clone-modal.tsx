@@ -1,6 +1,6 @@
 import { Button, Input, InputNumber, Modal, Segmented, Select, Tag } from "antd";
 import { Flame, Sparkles, Upload } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
     buildViralCloneFallback,
@@ -16,6 +16,7 @@ import type { CanvasNodeData } from "@/types/canvas";
 
 type Props = {
     open: boolean;
+    initialTargetType?: ViralCloneTargetType;
     videoNodes: CanvasNodeData[];
     imageNodes: CanvasNodeData[];
     onClose: () => void;
@@ -74,7 +75,7 @@ async function sampleVideoContactSheet(videoUrl: string, count: number): Promise
 }
 
 export function ViralCloneModal(props: Props) {
-    const { open, videoNodes, imageNodes, onClose, onApplyBlueprint, onReplaceCharacter } = props;
+    const { open, initialTargetType, videoNodes, imageNodes, onClose, onApplyBlueprint, onReplaceCharacter } = props;
     const fileRef = useRef<HTMLInputElement | null>(null);
     const [sourceNodeId, setSourceNodeId] = useState("");
     const [sourceFile, setSourceFile] = useState<File | null>(null);
@@ -91,6 +92,11 @@ export function ViralCloneModal(props: Props) {
     const [contactSheetUrl, setContactSheetUrl] = useState("");
     const [blueprint, setBlueprint] = useState<ViralCloneBlueprint | null>(null);
     const [statusNote, setStatusNote] = useState("");
+    const selectedRoleImage = imageNodes.find((node) => node.id === subjectImageNodeId);
+
+    useEffect(() => {
+        if (open && initialTargetType) setTargetType(initialTargetType);
+    }, [initialTargetType, open]);
 
     const runAnalyze = async () => {
         if (!sourcePreviewUrl) {
@@ -249,6 +255,26 @@ export function ViralCloneModal(props: Props) {
                             options={videoNodes.map((n) => ({ value: n.id, label: n.title || "视频节点" }))}
                         />
                     </div>
+                    {targetType === "character" ? (
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <div className="overflow-hidden rounded-md border border-white/10 bg-black/20">
+                                <div className="border-b border-white/10 px-2 py-1 text-[11px] text-stone-400">原视频预览</div>
+                                {sourcePreviewUrl ? (
+                                    <video className="h-28 w-full object-contain" src={sourcePreviewUrl} controls muted playsInline />
+                                ) : (
+                                    <div className="flex h-28 items-center justify-center text-xs text-stone-500">选择视频后显示</div>
+                                )}
+                            </div>
+                            <div className="overflow-hidden rounded-md border border-white/10 bg-black/20">
+                                <div className="border-b border-white/10 px-2 py-1 text-[11px] text-stone-400">角色参考图预览</div>
+                                {selectedRoleImage?.metadata?.content ? (
+                                    <img className="h-28 w-full object-contain" src={selectedRoleImage.metadata.content} alt="角色参考图预览" />
+                                ) : (
+                                    <div className="flex h-28 items-center justify-center text-xs text-stone-500">选择角色图后显示</div>
+                                )}
+                            </div>
+                        </div>
+                    ) : null}
                     {contactSheetUrl ? (
                         <img src={contactSheetUrl} alt="爆款抽帧联系表" className="w-full rounded border border-white/10 object-cover" />
                     ) : null}
