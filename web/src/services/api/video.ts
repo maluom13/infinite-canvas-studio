@@ -94,7 +94,11 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     const script = resolveModelScript(config, selectedModel);
     // 镜头写进提示词：模型对「中景 / 推镜」这类摄影语言的理解，比「拍得近一点」稳得多。
     // 选「多镜头轮换」时这里每次取下一个景别，连续生成就会得到不同镜头。
-    const { prompt: shotPrompt } = applyVideoShot(prompt, config.videoShot);
+    // 视频换角色已经把原视频当作唯一的动作与摄影底片，不能再追加全局镜头，
+    // 否则「环绕 / 推镜 / 航拍」会覆盖原片机位，导致替换后变成另一条视频。
+    const shotPrompt = /视频换角色/.test(prompt)
+        ? prompt
+        : applyVideoShot(prompt, config.videoShot).prompt;
     if (script) return createPluginVideoTask(requestConfig, selectedModel, script, shotPrompt, references, options);
     assertVideoConfig(requestConfig, requestConfig.model);
     if (requestConfig.apiFormat === "gemini") return createGeminiVideoTask(requestConfig, selectedModel, shotPrompt, references, options);
