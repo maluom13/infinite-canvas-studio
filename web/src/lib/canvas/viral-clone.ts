@@ -5,7 +5,56 @@
  * 3. 支持「商品仿拍」与「剧情/角色仿拍」双模式，离线兜底也能按爆款 3 秒钩子节奏拆出完整分镜。
  */
 
-export type ViralCloneTargetType = "product" | "story";
+export type ViralCloneTargetType = "product" | "story" | "character";
+
+export type RoleReplacementStyle = "faithful" | "cinematic" | "commercial" | "story";
+export type RoleReplacementVariation = "locked" | "balanced" | "performance";
+export type RoleReplacementFacePolicy = "follow-original" | "reference-face" | "keep-covered";
+
+/**
+ * 生成“视频换角色”时使用的硬约束提示词。
+ * 参考视频负责动作和摄影，角色图只负责身份与外观，避免模型把任务误解成重新编故事。
+ */
+export function buildRoleReplacementPrompt(options?: {
+    subjectName?: string;
+    subjectDetails?: string;
+    style?: RoleReplacementStyle;
+    variation?: RoleReplacementVariation;
+    facePolicy?: RoleReplacementFacePolicy;
+}) {
+    const subject = options?.subjectName?.trim() || "参考角色";
+    const details = options?.subjectDetails?.trim() || "以角色参考图为准";
+    const style = options?.style || "faithful";
+    const variation = options?.variation || "balanced";
+    const facePolicy = options?.facePolicy || "follow-original";
+    const styleBrief: Record<RoleReplacementStyle, string> = {
+        faithful: "原片复刻：优先保持原片的表演、镜头和节奏，只做自然的身份替换",
+        cinematic: "电影质感：保持原片动作和镜头结构，在不改剧情的前提下增强层次光影、景深和色彩过渡",
+        commercial: "广告升级：保持原片核心动作和镜头顺序，强化主体高光、材质细节和结尾记忆点，画面干净高级",
+        story: "剧情重演：保持原片走位和情绪节拍，强化角色动机、眼神和动作反应，让表演有起承转合",
+    };
+    const variationBrief: Record<RoleReplacementVariation, string> = {
+        locked: "变化幅度低：逐帧贴合原片，禁止新增动作和镜头变化",
+        balanced: "变化幅度适中：动作路径和镜头必须跟随原片，只允许自然的表情、呼吸、衣物和光影微变化",
+        performance: "表演增强：保持原片动作节点、走位和镜头不变，在原有动作范围内增加自然的眼神、停顿、呼吸和情绪递进",
+    };
+    const faceBrief: Record<RoleReplacementFacePolicy, string> = {
+        "follow-original": "脸部处理跟随原片：原片露脸就使用角色参考图身份，原片遮挡、背面、打码或头套状态保持不变",
+        "reference-face": "允许使用角色参考图的脸部身份，但仍必须尊重原片的头套、面罩、背面和打码遮挡，不强行揭示被遮挡区域",
+        "keep-covered": "全片保持原片的头套、面罩、背面或打码等遮挡状态，不主动展示清晰人脸",
+    };
+    return [
+        `【视频换角色】使用参考视频作为唯一的动作、镜头和节奏底片，将原视频中的主要人物替换为「${subject}」。${details}。`,
+        `【创作方向】${styleBrief[style]}。${variationBrief[variation]}。`,
+        "【必须保持原视频】逐帧保持原视频的动作轨迹、姿态、走位方向、手势、视线、表演时序、镜头机位、景别、构图、焦段感、运镜路径与速度、背景环境、光线色调、时长和画幅不变。不要重写剧情，不要改成新的镜头，不要新增剪辑点。",
+        "【角色一致性】角色的脸型、发型、肤色、体型、服装、配饰和道具以角色参考图为唯一依据，在全片保持统一。角色参考图若是三视图，按同一人物三视图理解，不要混用成不同人物。",
+        "【原片遮挡】原视频人物如果戴头套、面罩、帽子、打码或处于背面，只保留原有遮挡状态，不主动展示被遮挡的人脸，不用新的脸替代遮挡区域。",
+        `【脸部与遮挡】${faceBrief[facePolicy]}。`,
+        "【画面质量】真实摄影质感，动作连续，边缘自然，手指和衣物结构正确，人物与背景透视一致。禁止黑边、拉伸、变形、闪烁、重影、穿帮、文字、字幕、水印和额外特效。",
+        "【变化控制】同一条视频内保持角色身份、服装、发型和光线逻辑统一。可以有细微的呼吸、眨眼、衣物摆动和情绪递进，但不能让每一段变成同一个静态动作，也不能把每一段生成成相同画面。",
+        "【输出】只输出与参考视频同长度的成片视频。角色替换完成后，画面仍然像同一台摄影机连续拍摄的原片。",
+    ].join("\n");
+}
 
 export type ViralCloneShot = {
     index: number;
@@ -37,7 +86,7 @@ export function buildViralClonePrompt(options: {
     ratio: "16:9" | "9:16";
 }): string {
     const { targetType, subjectName, subjectDetails, durationSec, segmentCount, ratio } = options;
-    const perShot = Math.max(4, Math.min(10, Math.round(durationSec / Math.max(1, segmentCount))));
+    const perShot = Math.max(4, Math.min(30, Math.round(durationSec / Math.max(1, segmentCount))));
     const roleDesc =
         targetType === "product"
             ? `你要把参考爆款视频的镜头语言、剪辑节奏、景别反差与情绪起伏，1:1 复刻迁移到新商品「${subjectName || "精选商品"}」（卖点/外观：${subjectDetails || "高级质感"}）上，且每镜必须强锁参考商品外观不变形。`

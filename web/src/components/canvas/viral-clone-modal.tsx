@@ -6,6 +6,9 @@ import {
     buildViralCloneFallback,
     buildViralClonePrompt,
     parseViralCloneBlueprint,
+    type RoleReplacementFacePolicy,
+    type RoleReplacementStyle,
+    type RoleReplacementVariation,
     type ViralCloneBlueprint,
     type ViralCloneTargetType,
 } from "@/lib/canvas/viral-clone";
@@ -22,6 +25,15 @@ type Props = {
         subjectDetails: string;
         subjectImageNodeId: string;
         blueprint: ViralCloneBlueprint;
+    }) => void;
+    onReplaceCharacter: (payload: {
+        sourceVideoNodeId: string;
+        subjectImageNodeId: string;
+        subjectName: string;
+        subjectDetails: string;
+        style: RoleReplacementStyle;
+        variation: RoleReplacementVariation;
+        facePolicy: RoleReplacementFacePolicy;
     }) => void;
 };
 
@@ -62,7 +74,7 @@ async function sampleVideoContactSheet(videoUrl: string, count: number): Promise
 }
 
 export function ViralCloneModal(props: Props) {
-    const { open, videoNodes, imageNodes, onClose, onApplyBlueprint } = props;
+    const { open, videoNodes, imageNodes, onClose, onApplyBlueprint, onReplaceCharacter } = props;
     const fileRef = useRef<HTMLInputElement | null>(null);
     const [sourceNodeId, setSourceNodeId] = useState("");
     const [sourceFile, setSourceFile] = useState<File | null>(null);
@@ -71,6 +83,9 @@ export function ViralCloneModal(props: Props) {
     const [subjectName, setSubjectName] = useState("");
     const [subjectDetails, setSubjectDetails] = useState("");
     const [subjectImageNodeId, setSubjectImageNodeId] = useState("");
+    const [roleStyle, setRoleStyle] = useState<RoleReplacementStyle>("cinematic");
+    const [roleVariation, setRoleVariation] = useState<RoleReplacementVariation>("balanced");
+    const [roleFacePolicy, setRoleFacePolicy] = useState<RoleReplacementFacePolicy>("follow-original");
     const [segmentCount, setSegmentCount] = useState(4);
     const [analyzing, setAnalyzing] = useState(false);
     const [contactSheetUrl, setContactSheetUrl] = useState("");
@@ -137,25 +152,48 @@ export function ViralCloneModal(props: Props) {
             onCancel={onClose}
             footer={
                 <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-stone-400">只复刻爆款的景别/运镜/钩子节奏，主体 100% 替换为你的商品或原创角色</span>
+                    <span className="text-xs text-stone-400">
+                        {targetType === "character" ? "原片动作与镜头为骨架，可选择电影质感、广告升级或表演增强" : "只复刻爆款的景别/运镜/钩子节奏，主体 100% 替换为你的商品或原创角色"}
+                    </span>
                     <div className="flex items-center gap-2">
                         <Button onClick={onClose}>取消</Button>
-                        <Button
-                            type="primary"
-                            disabled={!blueprint}
-                            onClick={() => {
-                                if (!blueprint) return;
-                                onApplyBlueprint({
-                                    targetType,
-                                    subjectName: subjectName.trim() || blueprint.title,
-                                    subjectDetails: subjectDetails.trim(),
-                                    subjectImageNodeId,
-                                    blueprint,
-                                });
-                            }}
-                        >
-                            🚀 载入导演台按同款节奏开拍
-                        </Button>
+                        {targetType === "character" ? (
+                            <Button
+                                type="primary"
+                                disabled={!sourceNodeId || !subjectImageNodeId || Boolean(sourceFile)}
+                                onClick={() => {
+                                    if (!sourceNodeId || !subjectImageNodeId || sourceFile) return;
+                                    onReplaceCharacter({
+                                        sourceVideoNodeId: sourceNodeId,
+                                        subjectImageNodeId,
+                                        subjectName: subjectName.trim(),
+                                        subjectDetails: subjectDetails.trim(),
+                                        style: roleStyle,
+                                        variation: roleVariation,
+                                        facePolicy: roleFacePolicy,
+                                    });
+                                }}
+                            >
+                                🎭 生成换角色视频
+                            </Button>
+                        ) : (
+                            <Button
+                                type="primary"
+                                disabled={!blueprint}
+                                onClick={() => {
+                                    if (!blueprint) return;
+                                    onApplyBlueprint({
+                                        targetType,
+                                        subjectName: subjectName.trim() || blueprint.title,
+                                        subjectDetails: subjectDetails.trim(),
+                                        subjectImageNodeId,
+                                        blueprint,
+                                    });
+                                }}
+                            >
+                                🚀 载入导演台按同款节奏开拍
+                            </Button>
+                        )}
                     </div>
                 </div>
             }
@@ -186,7 +224,7 @@ export function ViralCloneModal(props: Props) {
                         <span className="text-xs font-medium text-orange-500">① 选择参考爆款视频</span>
                         <div className="flex items-center gap-2">
                             <span className="text-xs text-stone-500">拆镜数</span>
-                            <InputNumber size="small" min={2} max={8} value={segmentCount} onChange={(v) => setSegmentCount(Number(v) || 4)} className="!w-16" />
+                            <InputNumber size="small" min={1} max={8} value={segmentCount} onChange={(v) => setSegmentCount(Number(v) || 4)} className="!w-16" />
                         </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -206,6 +244,7 @@ export function ViralCloneModal(props: Props) {
                                 setSourcePreviewUrl(hit?.metadata?.content || "");
                                 setBlueprint(null);
                                 setContactSheetUrl("");
+                                setStatusNote("");
                             }}
                             options={videoNodes.map((n) => ({ value: n.id, label: n.title || "视频节点" }))}
                         />
@@ -226,6 +265,7 @@ export function ViralCloneModal(props: Props) {
                             options={[
                                 { label: "🛍️ 仿拍商品大片", value: "product" },
                                 { label: "🎬 仿拍剧情短剧", value: "story" },
+                                { label: "🎭 视频换角色", value: "character" },
                             ]}
                         />
                     </div>
@@ -234,12 +274,12 @@ export function ViralCloneModal(props: Props) {
                             size="small"
                             value={subjectName}
                             onChange={(e) => setSubjectName(e.target.value)}
-                            placeholder={targetType === "product" ? "你的商品名（如：青釉胡桃木马克杯）" : "你的主角/短剧主题（如：雨夜女侦探）"}
+                            placeholder={targetType === "product" ? "你的商品名（如：青釉胡桃木马克杯）" : targetType === "character" ? "替换后的角色名（可选）" : "你的主角/短剧主题（如：雨夜女侦探）"}
                         />
                         <Select
                             size="small"
                             allowClear
-                            placeholder={targetType === "product" ? "选画布上的商品原图（推荐）" : "选画布上的主角参考图（可选）"}
+                            placeholder={targetType === "product" ? "选画布上的商品原图（推荐）" : "选画布上的角色参考图（视频换角色必选）"}
                             value={subjectImageNodeId || undefined}
                             onChange={(val) => setSubjectImageNodeId(val || "")}
                             options={imageNodes.map((n) => ({ value: n.id, label: n.title || "图片节点" }))}
@@ -249,12 +289,66 @@ export function ViralCloneModal(props: Props) {
                         size="small"
                         value={subjectDetails}
                         onChange={(e) => setSubjectDetails(e.target.value)}
-                        placeholder={targetType === "product" ? "核心卖点与材质特征（选填）" : "核心剧情反转与氛围设定（选填）"}
+                        placeholder={targetType === "product" ? "核心卖点与材质特征（选填）" : targetType === "character" ? "角色外观补充（如服装、发型、头套状态）" : "核心剧情反转与氛围设定（选填）"}
                     />
+                    {targetType === "character" ? (
+                        <div className="space-y-2 rounded-md border border-blue-500/20 bg-blue-500/[0.04] p-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-medium text-blue-400">③ 生成策略</span>
+                                <Tag color="blue">同一角色 · 多种成片方向</Tag>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                <Select
+                                    size="small"
+                                    value={roleStyle}
+                                    onChange={(value) => setRoleStyle(value as RoleReplacementStyle)}
+                                    options={[
+                                        { value: "faithful", label: "原片复刻" },
+                                        { value: "cinematic", label: "电影质感" },
+                                        { value: "commercial", label: "广告升级" },
+                                        { value: "story", label: "剧情重演" },
+                                    ]}
+                                />
+                                <Select
+                                    size="small"
+                                    value={roleVariation}
+                                    onChange={(value) => setRoleVariation(value as RoleReplacementVariation)}
+                                    options={[
+                                        { value: "locked", label: "低变化 · 严格跟拍" },
+                                        { value: "balanced", label: "中变化 · 自然丰富" },
+                                        { value: "performance", label: "高表现 · 情绪递进" },
+                                    ]}
+                                />
+                                <Select
+                                    size="small"
+                                    value={roleFacePolicy}
+                                    onChange={(value) => setRoleFacePolicy(value as RoleReplacementFacePolicy)}
+                                    options={[
+                                        { value: "follow-original", label: "脸部跟随原片" },
+                                        { value: "reference-face", label: "优先参考脸" },
+                                        { value: "keep-covered", label: "全程保持遮挡" },
+                                    ]}
+                                />
+                            </div>
+                            <div className="text-[11px] leading-5 text-stone-400">
+                                {roleStyle === "cinematic"
+                                    ? "保留原片动作和镜头，增强景深、光影层次与色彩过渡。"
+                                    : roleStyle === "commercial"
+                                      ? "保留原片动作顺序，强化主体高光、材质细节和结尾记忆点。"
+                                      : roleStyle === "story"
+                                        ? "保留走位与情绪节拍，增加自然的眼神、停顿和表演递进。"
+                                        : "逐帧贴合原片，优先保证动作、构图和角色一致。"}
+                            </div>
+                        </div>
+                    ) : null}
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <Button type="primary" size="small" icon={<Sparkles className="size-3.5" />} loading={analyzing} onClick={() => void runAnalyze()}>
-                            🔍 AI 拆解爆款分镜并生成仿拍方案
-                        </Button>
+                        {targetType === "character" ? (
+                            <span className="text-xs text-stone-400">请选择画布中的原视频和角色图。生成时会把它们一起送入 Muse，原视频负责动作与镜头，角色图负责身份，策略控制成片变化。</span>
+                        ) : (
+                            <Button type="primary" size="small" icon={<Sparkles className="size-3.5" />} loading={analyzing} onClick={() => void runAnalyze()}>
+                                🔍 AI 拆解爆款分镜并生成仿拍方案
+                            </Button>
+                        )}
                         {statusNote ? <span className="text-xs text-orange-500">{statusNote}</span> : null}
                     </div>
                 </div>

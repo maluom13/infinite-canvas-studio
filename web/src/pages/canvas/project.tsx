@@ -97,6 +97,7 @@ import { ProductTvcPanel } from "@/components/canvas/product-tvc-panel";
 import { FilmSelectDialog, type FilmSegmentCandidates } from "@/components/canvas/film-select-dialog";
 import { FilmRemixModal, type FilmRemixResult } from "@/components/canvas/film-remix-modal";
 import { ViralCloneModal } from "@/components/canvas/viral-clone-modal";
+import { buildRoleReplacementPrompt, type RoleReplacementFacePolicy, type RoleReplacementStyle, type RoleReplacementVariation } from "@/lib/canvas/viral-clone";
 import { BatchFilmQueueModal } from "@/components/canvas/batch-film-queue-modal";
 import { buildProductMatrixVariants, formatMatrixSocialDoc } from "@/lib/canvas/product-matrix";
 import {
@@ -4556,6 +4557,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             slogan: tvcSlogan,
             appearance: tvcAppearance,
             category: tvcCategory,
+            shotSeconds: autoShotSeconds,
         });
         const socialDoc = formatMatrixSocialDoc(tvcProductName.trim() || "精选单品", variants);
         const textPos = { x: nodesRef.current.reduce((acc, n) => Math.max(acc, n.position.x + (n.width || 240)), 80) + 80, y: 460 };
@@ -4590,7 +4592,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoFilmOpen(false);
         setBatchQueueOpen(true);
         message.success("🔥 已生成「16:9 高奢 + 9:16 种草 + 9:16 转化」3 套矩阵任务与五平台文案卡，点「开始批量出片」即可依次自动生成！");
-    }, [tvcImageFile, tvcImageNodeId, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, message]);
+    }, [tvcImageFile, tvcImageNodeId, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, autoShotSeconds, message]);
 
     // 2. 漫剧/短剧「多集连载 · 续拍下一集」
     const handleContinueNextEpisode = useCallback(
@@ -10055,7 +10057,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500">
                         <div className="flex items-center gap-1.5">
                             <span>快捷段数：</span>
-                            {[3, 6, 10, 15].map((n) => (
+                            {[1, 3, 6, 10, 15].map((n) => (
                                 <button
                                     key={n}
                                     type="button"
@@ -10837,6 +10839,65 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 videoNodes={nodes.filter((n) => n.type === CanvasNodeType.Video && Boolean(n.metadata?.content))}
                 imageNodes={autoImageNodes}
                 onClose={() => setViralCloneOpen(false)}
+                onReplaceCharacter={(payload) => {
+                    const sourceVideo = nodesRef.current.find((node) => node.id === payload.sourceVideoNodeId && node.type === CanvasNodeType.Video && Boolean(node.metadata?.content));
+                    const roleImage = nodesRef.current.find((node) => node.id === payload.subjectImageNodeId && node.type === CanvasNodeType.Image && Boolean(node.metadata?.content));
+                    if (!sourceVideo || !roleImage) {
+                        message.error("请先选择画布中已有的视频节点和角色参考图。上传本地视频请先放入画布后再使用视频换角色。");
+                        return;
+                    }
+                    const configId = nanoid();
+                    const prompt = buildRoleReplacementPrompt({
+                        subjectName: payload.subjectName,
+                        subjectDetails: payload.subjectDetails,
+                        style: payload.style as RoleReplacementStyle,
+                        variation: payload.variation as RoleReplacementVariation,
+                        facePolicy: payload.facePolicy as RoleReplacementFacePolicy,
+                    });
+                    const textId = nanoid();
+                    const x = Math.max(...nodesRef.current.map((item) => item.position.x + item.width), sourceVideo.position.x + sourceVideo.width, roleImage.position.x + roleImage.width) + 96;
+                    const y = Math.min(sourceVideo.position.y, roleImage.position.y);
+                    const textNode: CanvasNodeData = {
+                        id: textId,
+                        type: CanvasNodeType.Text,
+                        title: `视频换角色 · ${payload.style === "cinematic" ? "电影质感" : payload.style === "commercial" ? "广告升级" : payload.style === "story" ? "剧情重演" : "原片复刻"}`,
+                        position: { x, y },
+                        width: 360,
+                        height: 260,
+                        metadata: { content: prompt, prompt, status: NODE_STATUS_SUCCESS },
+                    };
+                    const configNode: CanvasNodeData = {
+                        id: configId,
+                        type: CanvasNodeType.Config,
+                        title: `视频换角色 · ${sourceVideo.title || "原视频"}`,
+                        position: { x: x + 420, y },
+                        width: 340,
+                        height: 240,
+                        metadata: {
+                            status: "idle",
+                            generationMode: "video",
+                            videoMode: "reference",
+                            roleReplacementStyle: payload.style,
+                            roleReplacementVariation: payload.variation,
+                            roleReplacementFacePolicy: payload.facePolicy,
+                            seconds: buildGenerationConfig(effectiveConfig, undefined, "video").videoSeconds,
+                            composerContent: `@[node:${roleImage.id}]\n@[node:${sourceVideo.id}]\n@[node:${textId}]`,
+                            prompt: `@[node:${roleImage.id}]\n@[node:${sourceVideo.id}]\n@[node:${textId}]`,
+                        },
+                    };
+                    setNodes((prev) => [...prev, textNode, configNode]);
+                    setConnections((prev) => [
+                        ...prev,
+                        { id: nanoid(), fromNodeId: roleImage.id, toNodeId: configId },
+                        { id: nanoid(), fromNodeId: sourceVideo.id, toNodeId: configId },
+                        { id: nanoid(), fromNodeId: textId, toNodeId: configId },
+                    ]);
+                    setViralCloneOpen(false);
+                    setSelectedNodeIds(new Set([configId]));
+                    message.success("已创建视频换角色配置，正在提交 Muse。原视频动作和镜头会作为参考保留。");
+                    // 等新节点进入 nodesRef 后再启动，避免生成上下文读不到刚插入的三条连线。
+                    window.setTimeout(() => void generateNodeRef.current?.(configId, "video", configNode.metadata?.prompt || prompt), 80);
+                }}
                 onApplyBlueprint={(payload) => {
                     setViralCloneOpen(false);
                     const isProd = payload.targetType === "product";
@@ -10854,6 +10915,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         setAutoPremise(`${payload.subjectName}：${payload.subjectDetails || payload.blueprint.pacingSummary}`);
                     }
                     setAutoSegments(payload.blueprint.shots.length);
+                    const avgShot = payload.blueprint.shots[0]?.durationSec || 6;
+                    const snappedShot: 6 | 10 | 15 | 20 | 30 = avgShot >= 25 ? 30 : avgShot >= 18 ? 20 : avgShot >= 13 ? 15 : avgShot >= 8 ? 10 : 6;
+                    setAutoShotSeconds(snappedShot);
                     setAutoRatio(payload.blueprint.recommendedRatio);
                     setAutoTransition(payload.blueprint.recommendedTransition);
                     setAutoIntroTitle(payload.blueprint.title.slice(0, 12));

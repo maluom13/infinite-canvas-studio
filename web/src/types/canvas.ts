@@ -70,6 +70,9 @@ export type CanvasNodeMetadata = {
     generateAudio?: string;
     watermark?: string;
     videoMode?: string;
+    roleReplacementStyle?: "faithful" | "cinematic" | "commercial" | "story";
+    roleReplacementVariation?: "locked" | "balanced" | "performance";
+    roleReplacementFacePolicy?: "follow-original" | "reference-face" | "keep-covered";
     requiresProductFrame?: boolean;
     productBatch?: { id: string; index: number; total: number };
     videoShot?: string;
