@@ -785,6 +785,14 @@ def _video_references(req: VideoRequest) -> list[str]:
     frames = [value for value in (req.first_frame, req.last_frame) if _image_value(value)]
     if frames:
         return _reference_list(frames, [], "frames", _extra_media(req))
+    # 换角色时原视频必须先进入 Muse 的附件列表，角色图只作为身份参考。
+    # Muse 会把首个视频附件当成主要动作与镜头依据，角色图放在前面会让它重写场景。
+    if "视频换角色" in (req.prompt or "") and req.videos:
+        return _reference_list(req.videos, [], "videos", {
+            "images": req.images,
+            "audios": req.audios,
+            "files": req.files,
+        })
     return _reference_list(
         req.images, [req.reference_image, req.image_url, req.image], "images",
         _extra_media(req))
@@ -1106,7 +1114,13 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     refs = _video_references(r)
     has_ref = bool(refs)
     kinds = kinds or ["image"] * len(refs)
-    if any(k != "image" for k in kinds):
+    role_replacement = "视频换角色" in user_prompt and "video" in kinds and "image" in kinds
+    if role_replacement:
+        reference_instruction = (
+            f"严格执行视频换角色（{_reference_legend(kinds)}）：只把[视频1]作为原视频底片，逐帧保留它的动作、走位、镜头、构图、背景、光线、节奏和时长；"
+            "只把[图1]作为新角色身份与外观参考，不得用[图1]重做场景、机位或动作，不得让角色图覆盖原视频的环境"
+        )
+    elif any(k != "image" for k in kinds):
         # 不再默认「第一张图作起始画面」：实测会把模型拉回图片场景、忽略参考视频
         reference_instruction = (
             f"基于我本次上传的参考素材（{_describe_kinds(kinds)}）生成视频"

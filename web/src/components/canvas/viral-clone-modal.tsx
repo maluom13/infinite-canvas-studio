@@ -84,8 +84,8 @@ export function ViralCloneModal(props: Props) {
     const [subjectName, setSubjectName] = useState("");
     const [subjectDetails, setSubjectDetails] = useState("");
     const [subjectImageNodeId, setSubjectImageNodeId] = useState("");
-    const [roleStyle, setRoleStyle] = useState<RoleReplacementStyle>("cinematic");
-    const [roleVariation, setRoleVariation] = useState<RoleReplacementVariation>("balanced");
+    const [roleStyle, setRoleStyle] = useState<RoleReplacementStyle>("faithful");
+    const [roleVariation, setRoleVariation] = useState<RoleReplacementVariation>("locked");
     const [roleFacePolicy, setRoleFacePolicy] = useState<RoleReplacementFacePolicy>("follow-original");
     const [segmentCount, setSegmentCount] = useState(4);
     const [analyzing, setAnalyzing] = useState(false);

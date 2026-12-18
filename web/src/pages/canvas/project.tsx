@@ -10920,8 +10920,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             roleReplacementVariation: payload.variation,
                             roleReplacementFacePolicy: payload.facePolicy,
                             seconds: buildGenerationConfig(effectiveConfig, undefined, "video").videoSeconds,
-                            composerContent: `@[node:${roleImage.id}]\n@[node:${sourceVideo.id}]\n@[node:${textId}]`,
-                            prompt: `@[node:${roleImage.id}]\n@[node:${sourceVideo.id}]\n@[node:${textId}]`,
+                            composerContent: `@[node:${sourceVideo.id}]\n@[node:${roleImage.id}]\n@[node:${textId}]`,
+                            prompt: `@[node:${sourceVideo.id}]\n@[node:${roleImage.id}]\n@[node:${textId}]`,
                         },
                     };
                     setNodes((prev) => [...prev, textNode, configNode]);

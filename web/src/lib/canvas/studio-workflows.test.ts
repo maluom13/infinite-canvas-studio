@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { buildProductMatrixVariants, formatMatrixSocialDoc } from "./product-matrix";
 import { buildNextEpisodePremise, type SeriesEpisodeSnapshot } from "./series-continuation";
-import { buildViralCloneFallback, buildViralClonePrompt, parseViralCloneBlueprint } from "./viral-clone";
+import { buildRoleReplacementPrompt, buildViralCloneFallback, buildViralClonePrompt, parseViralCloneBlueprint } from "./viral-clone";
 
 test("一图三爆款矩阵：生成 16:9 高奢 + 9:16 种草 + 9:16 转化三套差异化方案与五平台文案", () => {
     const variants = buildProductMatrixVariants({
@@ -84,4 +84,35 @@ test("爆款视频拆镜仿拍：提示词构造、JSON 解析与离线兜底完
     assert.equal(parsed.title, "云朵被爆款仿拍");
     assert.equal(parsed.shots[0].title, "镜1·云朵落床");
     assert.equal(parsed.recommendedTransition, "dissolve");
+});
+
+test("视频换角色：锁定原片动作镜头，并遵循头套打码等遮挡状态", () => {
+    const prompt = buildRoleReplacementPrompt({ subjectName: "林默", subjectDetails: "黑色风衣、短发" });
+    assert.match(prompt, /林默/);
+    assert.match(prompt, /动作轨迹/);
+    assert.match(prompt, /镜头机位/);
+    assert.match(prompt, /\[视频1\]是唯一的原视频/);
+    assert.match(prompt, /\[图1\]是唯一的角色参考图/);
+    assert.match(prompt, /头套、面罩、帽子、打码/);
+    assert.match(prompt, /不要重写剧情/);
+});
+
+test("Muse 30 秒长镜头：商品矩阵自动收敛为 1 段×30s，拆镜仿拍支持单镜 30s", () => {
+    const variants30 = buildProductMatrixVariants({
+        productName: "青釉胡桃木马克杯",
+        sellingPoints: "哑光釉面、胡桃木手柄",
+        shotSeconds: 30,
+    });
+    assert.equal(variants30.length, 3);
+    assert.ok(variants30.every((v) => v.shotSeconds === 30 && v.segments === 1));
+
+    const prompt30 = buildViralClonePrompt({
+        targetType: "story",
+        subjectName: "雨夜女侦探",
+        subjectDetails: "霓虹街巷一镜到底",
+        durationSec: 30,
+        segmentCount: 1,
+        ratio: "16:9",
+    });
+    assert.match(prompt30, /"durationSec":30/);
 });

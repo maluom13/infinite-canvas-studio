@@ -81,6 +81,11 @@ with tempfile.TemporaryDirectory() as home:
     req = app.VideoRequest(prompt="x", images=["img"], videos=[{"video_url": "vid"}],
                            audios=[{"url": "aud"}])
     assert app._video_references(req) == ["img", "vid", "aud"]
+    role_req = app.VideoRequest(prompt="视频换角色：只替换人物", images=["role"], videos=["source"])
+    assert app._video_references(role_req) == ["source", "role"]
+    role_prompt = app.build_video_prompt(role_req, ["video", "image"])
+    assert "只把[视频1]作为原视频底片" in role_prompt
+    assert "只把[图1]作为新角色身份与外观参考" in role_prompt
     expect_error(lambda: app._video_references(app.VideoRequest(prompt="x", videos=[{}])),
                  app.HTTPException, "videos[0]")
     expect_error(lambda: app._video_references(app.VideoRequest(
