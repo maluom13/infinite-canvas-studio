@@ -1021,13 +1021,18 @@ class MuseEngine:
         reset = re.search(r'Weekly limit resets? on ([^\n]+)', text, re.I)
         if not reset:
             reset = re.search(
+                r'(?:周限额重置时间|週限額重設時間|每(?:週|周|星期)|週|周)(?:上限|限額|限额|額度|额度)?'
+                r'(?:會|会|將|将)?(?:於|于|在)?\s*[:：]?\s*([^\n]*?)'
+                r'(?:\s*(?:重設|重置))?(?:\n|$)', text)
+        if not reset:
+            reset = re.search(
                 r'(?:每(?:週|周|星期)|週|周)(?:上限|限額|限额|額度|额度)'
                 r'(?:會|会|將|将)?(?:於|于|在)\s*([^\n]+?)\s*(?:重設|重置)', text)
         if reset:
             out['weekly_reset'] = reset.group(1).strip()
 
         extra_at = next((i for i, ln in enumerate(lines) if re.match(
-            r'^(?:(?:Additional|Extra)\s+tokens|(?:額外|额外)(?:的)?(?:符元|符記|代幣|代币|令牌|憑證|凭证|tokens))',
+            r'^(?:(?:Additional|Extra)\s+tokens|(?:額外|额外)(?:的)?(?:使用額度|使用额度|符元|符記|代幣|代币|令牌|憑證|凭证|tokens))',
             ln, re.I)), len(lines))
 
         def percentage(line):
@@ -1054,7 +1059,7 @@ class MuseEngine:
                 if left:
                     out['extra_left'] = left.group(1).strip()
                 break
-        if re.search(r'Never expires|永不過期|永不过期', text, re.I):
+        if re.search(r'Never expires|永不過期|永不过期|從不過期|从不过期', text, re.I):
             out['extra_expires'] = 'never'
         # A plan label alone is not a successful quota read. Preserve old cache.
         out['found'] = 'weekly_used_pct' in out

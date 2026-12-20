@@ -51,6 +51,13 @@ class QuotaLocalizationTests(unittest.TestCase):
                     weekly_used_pct=12.5, extra_used_pct=0, extra_expires="never",
                     extra_left="剩余 20 亿令牌")
 
+    def test_simplified_extra_usage_label(self):
+        self.fields("设置\n使用情况\n免费版\n周限额重置时间:12月22日\n已使用 100%\n"
+                    "额外的使用额度\n从不过期\n已使用 33%（剩余 6.7 亿个词元）\n升级",
+                    found=True, weekly_used_pct=100, weekly_reset="12月22日",
+                    extra_used_pct=33, extra_expires="never",
+                    extra_left="剩余 6.7 亿个词元")
+
     def test_zero_is_success_and_integer(self):
         for text in ["0% used", "已用 0%", "已使用 0%", "已用 ０％"]:
             with self.subTest(text=text):
