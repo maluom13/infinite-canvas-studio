@@ -49,6 +49,7 @@ export function CanvasToolbar({
     onCaption,
     onCardset,
     onFilmRemix,
+    onEditTimeline,
 }: {
     selectedCount: number;
     canvasTool: "select" | "pan";
@@ -101,6 +102,8 @@ export function CanvasToolbar({
     onCardset: () => void;
     /** 成片精剪与单镜重拍台 */
     onFilmRemix?: () => void;
+    /** 独立剪辑台：裁切、分割、排序、配乐、字幕与转场 */
+    onEditTimeline?: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
@@ -167,6 +170,16 @@ export function CanvasToolbar({
                         type="button"
                         className="ds-launch" onClick={()=>{setWorkflowMenu(null);setAppearanceOpen(false);setExtensionsOpen(false);onSmartNextStep();}}
                         title="按当前选中素材进入最合适的出片工具"><Sparkles size={16}/>智能下一步</button>
+                ) : null}
+                {onEditTimeline ? (
+                    <button
+                        type="button"
+                        className="ds-launch"
+                        onClick={() => { setWorkflowMenu(null); setAppearanceOpen(false); setExtensionsOpen(false); onEditTimeline(); }}
+                        title="剪辑台 · 裁切、分割、排序、配乐、字幕和转场"
+                    >
+                        <Scissors size={16} />剪辑台
+                    </button>
                 ) : null}
                 <button type="button"
                     aria-label="配音与音乐"

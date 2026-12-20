@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.23.98 - 2026-12-20
+- [新增] 画布底部增加独立剪辑台，单段或多段视频都能直接进入时间线。
+- [新增] 支持播放预览、裁切、从播放头分割、拖动排序、配乐、字幕、转场、片头标题、片尾渐隐和电影黑边。
+- [优化] 没有选中视频时自动取画布中的最近视频，减少进入剪辑前的准备步骤。
+- [参考] 参考 [OpenCut](https://github.com/opencut-app/opencut)、[Clypra](https://github.com/AIs1m0n3/Clypra-video) 与 [react-video-editor](https://github.com/etcyl/react-video-editor) 的时间线交互思路，导出继续使用本地 FFmpeg。
+
 ## v0.23.97 - 2026-12-20
 - [修复] 快手上传完成后不再被封面前的重复状态闸拦截，交由快手页面继续执行封面和发布步骤。
 

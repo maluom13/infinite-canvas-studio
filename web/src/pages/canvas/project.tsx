@@ -1950,11 +1950,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     /** 打开时间线：把选中的视频按从左到右铺成片段，带上封面与时长 */
     const openTimeline = useCallback(async (playlist?:CanvasNodeData[]) => {
-        const videos = playlist ?? nodesRef.current
-            .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content)
+        const allVideos = nodesRef.current.filter((node) => node.type === CanvasNodeType.Video && node.metadata?.content);
+        const selectedVideos = allVideos
+            .filter((node) => selectedNodeIds.has(node.id))
             .sort((a, b) => a.position.x - b.position.x);
-        if (videos.length < 2) {
-            message.warning("至少选中两段视频再进时间线");
+        // 剪辑台允许单段视频直接进入。没有选中视频时，取画布中最后一批视频，减少用户先选节点的步骤。
+        const videos = playlist?.length
+            ? playlist
+            : selectedVideos.length
+              ? selectedVideos
+              : allVideos.slice(-8);
+        if (!videos.length) {
+            message.warning("当前画布还没有可剪辑的视频，请先生成或上传一段视频");
             return;
         }
         const clips = await Promise.all(
@@ -9057,6 +9064,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     }
                     onCharacters={() => setCharactersOpen(true)}
                     onFilmRemix={() => openFilmRemix()}
+                    onEditTimeline={() => void openTimeline()}
                     onFlowMusic={() => setFlowMusicOpen(true)}
                     onFreeBgm={() => setFreeBgmOpen(true)}
                     onAutoShortFilm={() => setAutoFilmOpen(true)}

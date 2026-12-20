@@ -1,4 +1,4 @@
-import { Modal, Select, Slider, Switch } from "antd";
+import { Input, Modal, Select, Slider, Switch } from "antd";
 import { Pause, Play, RotateCcw, Scissors, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -106,6 +106,10 @@ export function VideoTimelineEditor({
     const [originalVolume, setOriginalVolume] = useState(100);
     const [duck, setDuck] = useState(true);
     const [duckDepth, setDuckDepth] = useState(12);
+    const [introTitle, setIntroTitle] = useState("");
+    const [outroFade, setOutroFade] = useState(true);
+    const [letterbox, setLetterbox] = useState(false);
+    const [dragIndex, setDragIndex] = useState<number | null>(null);
     const videoRef = useRef<HTMLVideoElement | null>(null);
 
     useEffect(() => {
@@ -132,6 +136,29 @@ export function VideoTimelineEditor({
     const remove = (index: number) => {
         setItems((prev) => prev.filter((_, itemIndex) => itemIndex !== index));
         setActive((prev) => Math.max(0, Math.min(prev, items.length - 2)));
+    };
+    const splitCurrent = () => {
+        if (!current) return;
+        const playhead = videoRef.current?.currentTime ?? (current.start + current.end) / 2;
+        if (playhead <= current.start + 0.2 || playhead >= current.end - 0.2) return;
+        const stamp = Date.now();
+        const left: TimelineClip = { ...current, id: `${current.id}-a-${stamp}`, title: `${current.title} · 前`, end: playhead };
+        const right: TimelineClip = { ...current, id: `${current.id}-b-${stamp}`, title: `${current.title} · 后`, start: playhead };
+        setItems((prev) => {
+            const index = prev.findIndex((clip) => clip.id === current.id);
+            if (index < 0) return prev;
+            return [...prev.slice(0, index), left, right, ...prev.slice(index + 1)];
+        });
+        setActive((index) => index + 1);
+        setPendingFrom(playhead);
+    };
+    const moveTo = (from: number, to: number) => {
+        if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) return;
+        const next = [...items];
+        const [picked] = next.splice(from, 1);
+        next.splice(to, 0, picked);
+        setItems(next);
+        setActive(to);
     };
 
     /** 跳到第 index 段并从它的入点开始；playing 为真就接着播 */
@@ -280,6 +307,14 @@ export function VideoTimelineEditor({
                         <button
                             key={clip.id}
                             type="button"
+                            draggable
+                            onDragStart={() => setDragIndex(index)}
+                            onDragOver={(event) => event.preventDefault()}
+                            onDrop={(event) => {
+                                event.preventDefault();
+                                if (dragIndex !== null) moveTo(dragIndex, index);
+                                setDragIndex(null);
+                            }}
                             onClick={() => {
                                 setPlaying(false);
                                 videoRef.current?.pause();
@@ -308,6 +343,21 @@ export function VideoTimelineEditor({
                 })}
             </div>
 
+            <div className="mb-3 flex h-12 gap-1 overflow-hidden rounded-lg border border-black/10 bg-black/[.03] p-1 dark:border-white/10 dark:bg-white/[.03]" aria-label="视频时间线">
+                {items.map((clip, index) => (
+                    <button
+                        key={`track-${clip.id}`}
+                        type="button"
+                        onClick={() => goTo(index)}
+                        className={`min-w-12 truncate rounded px-2 text-left text-[10px] transition ${index === active ? "bg-sky-500 text-white" : "bg-stone-300/60 text-stone-700 hover:bg-stone-300 dark:bg-white/10 dark:text-stone-300 dark:hover:bg-white/15"}`}
+                        style={{ flex: `${Math.max(0.2, clip.end - clip.start)} 1 0%` }}
+                        title={`${index + 1}. ${clip.title}`}
+                    >
+                        {index + 1}. {clip.title}
+                    </button>
+                ))}
+            </div>
+
             {current ? (
                 <div className="mb-3 rounded-xl border border-black/10 p-3 dark:border-white/10">
                     <div className="mb-2 flex items-center justify-between text-xs text-stone-500">
@@ -328,6 +378,17 @@ export function VideoTimelineEditor({
                         }}
                         tooltip={{ formatter: (value) => `${value?.toFixed(2)}s` }}
                     />
+                    <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-stone-500">
+                        <span>拖动两端裁切，拖动上方片段可重新排序</span>
+                        <button
+                            type="button"
+                            onClick={splitCurrent}
+                            disabled={!videoRef.current || videoRef.current.currentTime <= current.start + 0.2 || videoRef.current.currentTime >= current.end - 0.2}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 px-2 py-1 text-sky-600 transition hover:bg-sky-500/10 disabled:cursor-not-allowed disabled:opacity-40 dark:text-sky-300"
+                        >
+                            <Scissors className="size-3" />从播放头分割
+                        </button>
+                    </div>
                 </div>
             ) : null}
 
@@ -395,6 +456,27 @@ export function VideoTimelineEditor({
                         )}
                     </div>
                 ) : null}
+            </div>
+
+            <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-black/10 p-3 text-xs text-stone-500 dark:border-white/10">
+                <label className="flex min-w-[220px] flex-1 items-center gap-2">
+                    片头标题
+                    <Input
+                        size="small"
+                        value={introTitle}
+                        onChange={(event) => setIntroTitle(event.target.value)}
+                        placeholder="可选，片头黑幕渐显标题"
+                        maxLength={40}
+                    />
+                </label>
+                <span className="flex items-center gap-2">
+                    片尾渐隐
+                    <Switch size="small" checked={outroFade} onChange={setOutroFade} />
+                </span>
+                <span className="flex items-center gap-2">
+                    电影黑边
+                    <Switch size="small" checked={letterbox} onChange={setLetterbox} />
+                </span>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/10 pt-3 dark:border-white/10">
@@ -485,7 +567,7 @@ export function VideoTimelineEditor({
                                   : picked
                                     ? { url: picked.url, storageKey: picked.storageKey, name: picked.title, loop: musicLoop, musicVolume: musicVolume / 100, originalVolume: originalVolume / 100, duck, duckDepth }
                                     : null;
-                            onExport(items.filter((clip) => clip.end - clip.start > 0.15), { ratio, transition, transitionStyle, music, burnSubtitles, subtitleStyle });
+                            onExport(items.filter((clip) => clip.end - clip.start > 0.15), { ratio, transition, transitionStyle, music, burnSubtitles, subtitleStyle, introTitle, outroFade, letterbox });
                         }}
                         className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-white transition disabled:opacity-50"
                     >
