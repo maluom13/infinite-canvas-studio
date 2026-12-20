@@ -94,6 +94,19 @@ def video_quota_blocked(account: dict, now: int | None = None) -> bool:
     return extra_left is not None and extra_left <= 0
 
 
+def quota_cache_stale(account: dict, now: int | None = None) -> bool:
+    """判断额度是否需要后台重新读取。缺失、读取失败和超过 12 小时都算过期。"""
+    quota = account.get("quota")
+    if not isinstance(quota, dict) or quota.get("found") is False:
+        return True
+    try:
+        checked_at = int(quota.get("checked_at") or 0)
+    except (TypeError, ValueError):
+        return True
+    now = int(time.time()) if now is None else int(now)
+    return checked_at <= 0 or now - checked_at > VIDEO_QUOTA_CACHE_TTL
+
+
 def min_expiry(cookies_exp: dict | None) -> int | None:
     """核心 cookie 里最早过期的那个（通用兜底，不区分哪条决定寿命）。"""
     if not cookies_exp:

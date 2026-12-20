@@ -57,7 +57,7 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
 from engine import MuseProxyError, MuseServiceBusyError, MuseSessionUnavailable, MuseRetrievalError
 import video_daily
-from store import Store, account_expiry, min_expiry, video_quota_blocked
+from store import Store, account_expiry, min_expiry, quota_cache_stale, video_quota_blocked
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
 from proxy import normalize_server, request_proxy_context, split_proxy_url
 from thumbnails import (VIDEO_FORMATS, ThumbnailUnavailable, clear_thumbnail,
@@ -3175,6 +3175,7 @@ def admin_page():
 
 # ------------------------- 账号自动保活与静默续期 -------------------------
 KEEPALIVE_LOCK = asyncio.Lock()
+KEEPALIVE_INTERVAL = max(60, int(os.environ.get("MUSE2API_KEEPALIVE_INTERVAL", "300")))
 KEEPALIVE_STATE = {
     "running": False,
     "last_run": None,
@@ -3256,20 +3257,24 @@ async def run_keepalive_all(force: bool = False) -> dict:
                 label = a.get("label", aid)
                 exp_at = a.get("expires_at")
                 last_ka = a.get("last_keepalive") or 0
+                refresh_quota = force or quota_cache_stale(a, now)
 
                 needs_run = (
                     force
+                    or refresh_quota
                     or not last_ka
                     or ((now - last_ka) > 6 * 3600 and
                         (not exp_at or exp_at - now < 36 * 3600 or
                          a.get("ok") is not True))
                 )
                 if not needs_run:
-                    skipped.append({"id": aid, "label": label, "reason": "会话充足且近期已保活"})
+                    skipped.append({"id": aid, "label": label, "reason": "会话和额度缓存都新鲜"})
                     continue
 
-                log.info("【自动保活】正在为账号 %s (%s) 执行静默续期与 VM 唤醒...", label, aid)
-                res = await asyncio.to_thread(_probe_account_sync, aid, False)
+                reason = "额度缓存过期" if refresh_quota else "会话保活"
+                log.info("【自动保活】正在为账号 %s (%s) 执行%s...", label, aid, reason)
+                res = await asyncio.to_thread(_probe_account_sync, aid, refresh_quota)
+                res["quota_refreshed"] = bool(refresh_quota and res.get("quota"))
                 results.append(res)
                 log.info("【自动保活】账号 %s 执行结果: ok=%s expires_at=%s", label, res.get("ok"), res.get("expires_at"))
                 await asyncio.sleep(0.5)
@@ -3282,7 +3287,7 @@ async def run_keepalive_all(force: bool = False) -> dict:
                 "skipped": skipped,
             }
             KEEPALIVE_STATE["last_result"] = summary
-            KEEPALIVE_STATE["next_run"] = now + 900
+            KEEPALIVE_STATE["next_run"] = now + KEEPALIVE_INTERVAL
             return summary
         finally:
             KEEPALIVE_STATE["running"] = False
@@ -3315,8 +3320,8 @@ def _warmup_browser_sync():
 
 
 async def _keepalive_loop():
-    """后台常驻守护任务：每 15 分钟轮询一次账号健康状态并保持 VM 热备，同时静默同步仓库更新。"""
-    log.info("【自动保活守护进程】已启动，检测周期: 15 分钟")
+    """后台常驻守护任务：每 5 分钟检查账号状态，额度缓存过期时自动刷新。"""
+    log.info("【自动保活守护进程】已启动，检测周期: %.0f 秒", KEEPALIVE_INTERVAL)
     await asyncio.sleep(1)
     try:
         await asyncio.to_thread(_check_update_sync, True)
@@ -3335,7 +3340,7 @@ async def _keepalive_loop():
             await run_keepalive_all(force=False)
         except Exception as e:  # noqa: BLE001
             log.error("【自动保活守护进程】轮询异常: %s", e)
-        await asyncio.sleep(900)
+        await asyncio.sleep(KEEPALIVE_INTERVAL)
 
 
 @app.post("/admin/accounts/keepalive")

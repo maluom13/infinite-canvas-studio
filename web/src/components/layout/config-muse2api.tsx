@@ -813,6 +813,7 @@ export function ConfigMuse2api() {
                                 )}
                                 {account.enabled === false ? <Tag>已停用</Tag> : null}
                                 {freshness.resetPassed ? <Tag color="processing">已过重置日</Tag> : null}
+                                {freshness.stale && !freshness.missing ? <Tag color="warning">额度待刷新</Tag> : null}
                                 {account.quota?.plan ? <Tag>{account.quota.plan}</Tag> : null}
                                 {account.useCount ? <span className="text-xs opacity-55">累计调用 {account.useCount} 次</span> : null}
                                 <span className="ml-auto text-xs opacity-45">ID {account.id?.slice(0, 8)}</span>

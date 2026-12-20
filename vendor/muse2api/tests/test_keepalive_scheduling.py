@@ -39,9 +39,11 @@ def test_keepalive_only_runs_when_due():
         def list_accounts(self):
             return [
                 {"id": "fresh", "label": "fresh", "enabled": True,
-                 "expires_at": now + 72 * 3600, "last_keepalive": now - 900, "ok": True},
+                 "expires_at": now + 72 * 3600, "last_keepalive": now - 900, "ok": True,
+                 "quota": {"found": True, "checked_at": now - 900, "weekly_used_pct": 0}},
                 {"id": "due", "label": "due", "enabled": True,
-                 "expires_at": now + 24 * 3600, "last_keepalive": now - 7 * 3600, "ok": True},
+                 "expires_at": now + 24 * 3600, "last_keepalive": now - 7 * 3600, "ok": True,
+                 "quota": {"found": True, "checked_at": now - 900, "weekly_used_pct": 0}},
             ]
     app.store = FakeStore()
     app.CFG = SimpleNamespace(keepalive_disabled_accounts=False)
@@ -61,7 +63,33 @@ def test_keepalive_only_runs_when_due():
         app.store, app.CFG = original_store, original_cfg
 
 
+def test_keepalive_refreshes_missing_quota_without_waiting_for_session_expiry():
+    now = 1_900_000_000
+    original_store, original_cfg = app.store, app.CFG
+    class FakeStore:
+        def list_accounts(self):
+            return [{"id": "needs-quota", "label": "needs-quota", "enabled": True,
+                     "expires_at": now + 72 * 3600, "last_keepalive": now - 60,
+                     "ok": True}]
+    app.store = FakeStore()
+    app.CFG = SimpleNamespace(keepalive_disabled_accounts=False)
+    called = []
+    def fake_probe(aid, check_quota=False):
+        called.append((aid, check_quota))
+        return {"id": aid, "ok": True, "quota": {"found": True}}
+    try:
+        with patch.object(app, "_probe_account_sync", side_effect=fake_probe), \
+             patch.object(app.asyncio, "sleep", return_value=None), \
+             patch.object(app.time, "time", return_value=now):
+            result = asyncio.run(app.run_keepalive_all())
+        assert called == [("needs-quota", True)]
+        assert result["refreshed"][0]["quota_refreshed"] is True
+    finally:
+        app.store, app.CFG = original_store, original_cfg
+
+
 if __name__ == "__main__":
     test_maintenance_selection_does_not_count_as_use()
     test_keepalive_only_runs_when_due()
+    test_keepalive_refreshes_missing_quota_without_waiting_for_session_expiry()
     print("PASS: maintenance use tracking and keepalive cadence")
