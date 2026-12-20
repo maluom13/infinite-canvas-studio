@@ -356,6 +356,8 @@ test("183 节点商品画布：同源多批、六镜分两块、候选和失败�
         if(a.position.x<b.position.x+b.width && b.position.x<a.position.x+a.width &&
            a.position.y<b.position.y+b.height && b.position.y<a.position.y+a.height) throw Error(a.id+" overlaps "+b.id);
     }
+    const blockStartIds = ["f0-1", "f0-4", "f1-1", "f1-4", "f2-1", "f2-4", "f3-1", "f3-4", "f4-1", "f4-4", "f5-1", "f5-4"];
+    expect(new Set(blockStartIds.map((id) => Math.round(at(id).position.x))).size).toBe(3);
     expect(organizeLayout(result,edges,new Set())).toEqual(result);
 });
 

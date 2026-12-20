@@ -360,8 +360,9 @@ function productLayout(
     for (const block of blocks) for (const row of block) row.forEach((n,i)=>widths[i]=Math.max(widths[i]||0,n.width));
     const blockWidth = widths.reduce((sum,w)=>sum+w+COLUMN_GAP,0);
     const target = Math.ceil(Math.sqrt(blocks.length));
-    const paired = [...groups.values()].every(rows=>rows.length>MAX_ROWS && rows.length<=2*MAX_ROWS);
-    const cols = paired ? target + target%2 : target;
+    // 商品批次块不要按平方根盲目铺满横向。保持每层最多约 4 个块，
+    // 让 6 批 × 2 块的画布落在 3 列，而不是旧逻辑的 4 列超宽布局。
+    const cols = blocks.length > 2 ? Math.max(2, Math.ceil(blocks.length / 4)) : target;
     let y=0;
     for(let i=0;i<blocks.length;i+=cols) {
         let bottom=y;
