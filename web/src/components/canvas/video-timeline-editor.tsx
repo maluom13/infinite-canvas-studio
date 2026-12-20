@@ -1,5 +1,5 @@
 import { Input, Modal, Select, Slider, Switch } from "antd";
-import { Pause, Play, RotateCcw, Scissors, Trash2 } from "lucide-react";
+import { Copy, Pause, Play, RotateCcw, Scissors, Trash2, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /** 时间线里的一段：只存"从哪到哪"，真正裁切交给本地 ffmpeg */
@@ -16,6 +16,12 @@ export type TimelineClip = {
     end: number;
     /** 未能探测到真实时长时保持原片完整长度，不按兜底时长截断 */
     keepFull?: boolean;
+    /** 片段播放速度，导出时同步处理画面与声音 */
+    speed?: number;
+    /** 片段音量，0 为静音，1 为原音量 */
+    volume?: number;
+    /** 片段画面风格预设 */
+    filter?: "none" | "cinematic" | "warm" | "cool" | "mono";
 };
 
 export type TimelineRatio = "keep" | "9:16" | "1:1" | "16:9";
@@ -89,7 +95,7 @@ export function VideoTimelineEditor({
     onClose: () => void;
     onExport: (clips: TimelineClip[], options: TimelineExportOptions) => void;
 }) {
-    const [items, setItems] = useState<TimelineClip[]>(clips);
+    const [items, setItems] = useState<TimelineClip[]>(() => clips.map((clip) => ({ ...clip, speed: clip.speed ?? 1, volume: clip.volume ?? 1, filter: clip.filter ?? "none" })));
     const [active, setActive] = useState(0);
     const [playing, setPlaying] = useState(false);
     /** 连续预览：播到某段末尾就跳下一段，所以要知道"该从哪开始" */
@@ -113,13 +119,13 @@ export function VideoTimelineEditor({
     const videoRef = useRef<HTMLVideoElement | null>(null);
 
     useEffect(() => {
-        setItems(clips);
+        setItems(clips.map((clip) => ({ ...clip, speed: clip.speed ?? 1, volume: clip.volume ?? 1, filter: clip.filter ?? "none" })));
         setActive(0);
         setPlaying(false);
         setGlobalTime(0);
     }, [clips]);
 
-    const lengths = useMemo(() => items.map((clip) => Math.max(0.2, clip.end - clip.start)), [items]);
+    const lengths = useMemo(() => items.map((clip) => Math.max(0.2, (clip.end - clip.start) / Math.max(0.5, clip.speed ?? 1))), [items]);
     const total = useMemo(() => lengths.reduce((sum, value) => sum + value, 0), [lengths]);
     const offsets = useMemo(() => lengths.map((_, index) => lengths.slice(0, index).reduce((sum, value) => sum + value, 0)), [lengths]);
     const current = items[Math.min(active, Math.max(0, items.length - 1))];
@@ -136,6 +142,14 @@ export function VideoTimelineEditor({
     const remove = (index: number) => {
         setItems((prev) => prev.filter((_, itemIndex) => itemIndex !== index));
         setActive((prev) => Math.max(0, Math.min(prev, items.length - 2)));
+    };
+    const duplicate = (index: number) => {
+        const source = items[index];
+        if (!source) return;
+        const clone: TimelineClip = { ...source, id: `${source.id}-copy-${Date.now()}`, title: `${source.title} · 副本` };
+        setItems((prev) => [...prev.slice(0, index + 1), clone, ...prev.slice(index + 1)]);
+        setActive(index + 1);
+        setPendingFrom(clone.start);
     };
     const splitCurrent = () => {
         if (!current) return;
@@ -163,13 +177,13 @@ export function VideoTimelineEditor({
     const seekGlobal = (fraction: number) => {
         if (!items.length || !total) return;
         const target = Math.max(0, Math.min(total, fraction * total));
-        let index = lengths.findIndex((length, itemIndex) => target <= (offsets[itemIndex] || 0) + length);
+        let index = lengths.findIndex((length, itemIndex) => target < (offsets[itemIndex] || 0) + length || itemIndex === lengths.length - 1);
         if (index < 0) index = items.length - 1;
         const local = Math.max(0, Math.min(lengths[index], target - (offsets[index] || 0)));
         setPlaying(false);
         videoRef.current?.pause();
         setActive(index);
-        setPendingFrom(items[index].start + local);
+        setPendingFrom(items[index].start + local * Math.max(0.5, items[index].speed ?? 1));
         setGlobalTime(target);
     };
 
@@ -202,7 +216,7 @@ export function VideoTimelineEditor({
     const handleTime = () => {
         const video = videoRef.current;
         if (!video || !current) return;
-        const local = Math.max(0, video.currentTime - current.start);
+        const local = Math.max(0, (video.currentTime - current.start) / Math.max(0.5, current.speed ?? 1));
         setGlobalTime((offsets[active] || 0) + Math.min(local, lengths[active]));
         if (video.currentTime >= current.end - 0.05) {
             if (active + 1 < items.length) goTo(active + 1);
@@ -271,6 +285,8 @@ export function VideoTimelineEditor({
                         onClick={togglePlay}
                         onTimeUpdate={handleTime}
                         onLoadedMetadata={(event) => {
+                            event.currentTarget.playbackRate = Math.max(0.5, Math.min(2, current.speed ?? 1));
+                            event.currentTarget.volume = Math.max(0, Math.min(1, current.volume ?? 1));
                             event.currentTarget.currentTime = current.start;
                         }}
                         onEnded={() => {
@@ -358,7 +374,7 @@ export function VideoTimelineEditor({
                             <div className="relative mb-1 h-16 overflow-hidden rounded bg-black">
                                 {clip.thumb ? <img src={clip.thumb} alt="" className="size-full object-cover" /> : <span className="grid size-full place-items-center text-[10px] text-stone-400">无封面</span>}
                                 <span className="absolute left-1 top-1 rounded bg-black/60 px-1 text-[10px] text-white">{index + 1}</span>
-                                <span className="absolute right-1 bottom-1 rounded bg-black/60 px-1 text-[10px] text-white">{fmt(clip.end - clip.start)}</span>
+                                <span className="absolute right-1 bottom-1 rounded bg-black/60 px-1 text-[10px] text-white">{fmt(lengths[index])}</span>
                                 {isActive && playing ? <span className="absolute inset-0 bg-sky-500/10" /> : null}
                             </div>
                             <div className="truncate text-[11px]" title={clip.title}>
@@ -366,6 +382,9 @@ export function VideoTimelineEditor({
                             </div>
                             <div className="mt-1 flex items-center justify-between text-[10px] text-stone-500">
                                 <span onClick={(event) => { event.stopPropagation(); move(index, -1); }} className="cursor-pointer rounded px-1 hover:bg-black/5">◀</span>
+                                <span onClick={(event) => { event.stopPropagation(); duplicate(index); }} className="cursor-pointer rounded px-1 hover:bg-black/5" title="复制片段">
+                                    <Copy className="size-3" />
+                                </span>
                                 <span onClick={(event) => { event.stopPropagation(); remove(index); }} className="cursor-pointer rounded px-1 text-red-500 hover:bg-red-50">
                                     <Trash2 className="size-3" />
                                 </span>
@@ -391,7 +410,7 @@ export function VideoTimelineEditor({
                         title={`${index + 1}. ${clip.title}`}
                     >
                         <span className="block truncate font-medium">片段 {index + 1}</span>
-                        <span className="block truncate opacity-75">{fmt(clip.end - clip.start)}</span>
+                        <span className="block truncate opacity-75">{fmt(lengths[index])}{clip.speed && clip.speed !== 1 ? ` · ${clip.speed}x` : ""}</span>
                     </button>
                 ))}
             </div>
@@ -401,7 +420,7 @@ export function VideoTimelineEditor({
                     <div className="mb-2 flex items-center justify-between text-xs text-stone-500">
                         <span className="min-w-0 truncate pr-3">第 {Math.min(active, items.length - 1) + 1} 段 · {current.title}</span>
                         <span>
-                            入 {current.start.toFixed(2)}s · 出 {current.end.toFixed(2)}s · 用 {Math.max(0.2, current.end - current.start).toFixed(2)}s
+                            入 {current.start.toFixed(2)}s · 出 {current.end.toFixed(2)}s · 成片 {lengths[active]?.toFixed(2)}s
                         </span>
                     </div>
                     <Slider
@@ -426,6 +445,54 @@ export function VideoTimelineEditor({
                         >
                             <Scissors className="size-3" />从播放头分割
                         </button>
+                    </div>
+                    <div className="mt-3 grid grid-cols-1 gap-3 border-t border-black/10 pt-3 text-[11px] text-stone-500 sm:grid-cols-3 dark:border-white/10">
+                        <label className="flex items-center gap-2">
+                            速度
+                            <Select
+                                size="small"
+                                className="flex-1"
+                                value={current.speed ?? 1}
+                                onChange={(value) => {
+                                    const speed = Number(value);
+                                    patch(current.id, { speed });
+                                    if (videoRef.current) videoRef.current.playbackRate = speed;
+                                }}
+                                options={[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => ({ value, label: `${value}x` }))}
+                            />
+                        </label>
+                        <label className="flex items-center gap-2">
+                            音量
+                            <Slider
+                                className="flex-1"
+                                min={0}
+                                max={100}
+                                value={Math.round((current.volume ?? 1) * 100)}
+                                onChange={(value) => {
+                                    const volume = Number(value) / 100;
+                                    patch(current.id, { volume });
+                                    if (videoRef.current) videoRef.current.volume = volume;
+                                }}
+                                tooltip={{ formatter: (value) => `${value}%` }}
+                            />
+                            {(current.volume ?? 1) === 0 ? <VolumeX className="size-3.5 shrink-0" /> : <Volume2 className="size-3.5 shrink-0" />}
+                        </label>
+                        <label className="flex items-center gap-2">
+                            画面风格
+                            <Select
+                                size="small"
+                                className="flex-1"
+                                value={current.filter ?? "none"}
+                                onChange={(value) => patch(current.id, { filter: value as TimelineClip["filter"] })}
+                                options={[
+                                    { value: "none", label: "原片" },
+                                    { value: "cinematic", label: "电影质感" },
+                                    { value: "warm", label: "暖色" },
+                                    { value: "cool", label: "冷色" },
+                                    { value: "mono", label: "黑白" },
+                                ]}
+                            />
+                        </label>
                     </div>
                 </div>
             ) : null}

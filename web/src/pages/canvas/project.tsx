@@ -1994,7 +1994,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const form = new FormData();
                 form.append("ratio", ratio === "keep" ? "" : ratio);
                 form.append("loudness", "1");
-                form.append("trims", JSON.stringify(clips.map((clip) => (clip.keepFull ? { start: +clip.start.toFixed(2) } : { start: +clip.start.toFixed(2), end: +clip.end.toFixed(2) }))));
+                form.append("trims", JSON.stringify(clips.map((clip) => ({
+                    ...(clip.keepFull ? { start: +clip.start.toFixed(2) } : { start: +clip.start.toFixed(2), end: +clip.end.toFixed(2) }),
+                    speed: clip.speed ?? 1,
+                    volume: clip.volume ?? 1,
+                    filter: clip.filter ?? "none",
+                }))));
                 if (transition > 0) {
                     form.append("transition", transition.toFixed(2));
                     form.append("transitionStyle", style);
@@ -9365,8 +9370,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     const id = remakeUploadId.current || nanoid();
                     remakeUploadId.current = id;
                     try {
+                        const agent = useAgentStore.getState();
+                        const analysisModel = agent.models.some((item) => item.model === agent.model)
+                            ? agent.model
+                            : agent.models.find((item) => item.isDefault)?.model || agent.models[0]?.model || undefined;
                         const request = await fetch("/local-remake/jobs", { method: "POST", headers: { "Content-Type": "application/json", "X-Canvas-Local": "1" }, body: JSON.stringify({
-                            id, projectId, analysisModel: useAgentStore.getState().model, sourceId: node.id, prompt: remakeVideoPrompt.trim(), model: config.model, modelOption: model, ratio: remakeVideoRatio,
+                            id, projectId, ...(analysisModel ? { analysisModel } : {}), sourceId: node.id, prompt: remakeVideoPrompt.trim(), model: config.model, modelOption: model, ratio: remakeVideoRatio,
                             resolution: config.vquality === "low" ? "480p" : ["auto", "high", "medium"].includes(config.vquality) ? "720p" : (config.vquality.replace(/p$/i, "") || "720") + "p",
                             size: computeVideoSize(config.vquality || "720", remakeVideoRatio) || "1280x720",
                             generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false),

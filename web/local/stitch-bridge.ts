@@ -99,7 +99,7 @@ async function tryTranscribeMusicLyrics(input: string, dir: string): Promise<Cue
 }
 
 /** 把一段归一成 720x1280@24（或保留原比例），统一 aac，方便 concat 直接 copy。 */
-type Trim = { start?: number; end?: number };
+type Trim = { start?: number; end?: number; speed?: number; volume?: number; filter?: string };
 
 async function probeSize(file: string) {
     try {
@@ -133,16 +133,30 @@ async function normalize(input: string, output: string, target: { width: number;
     const duration = typeof trim.end === "number" && typeof trim.start === "number" ? Math.max(0.2, trim.end - trim.start) : typeof trim.end === "number" ? trim.end : null;
     if (duration) cut.push("-t", String(duration));
     const withAudio = await hasAudio(input);
-    const vf = target
+    const speed = Math.max(0.5, Math.min(2, Number(trim.speed) || 1));
+    const volume = Math.max(0, Math.min(2, Number.isFinite(Number(trim.volume)) ? Number(trim.volume) : 1));
+    const filterPresets: Record<string, string> = {
+        cinematic: "eq=contrast=1.1:saturation=1.18:brightness=0.02",
+        warm: "colorbalance=rs=.08:gs=.02:bs=-.05",
+        cool: "colorbalance=rs=-.05:gs=.02:bs=.1",
+        mono: "hue=s=0",
+    };
+    const vfParts = [target
         ? `scale=${target.width}:${target.height}:flags=lanczos:force_original_aspect_ratio=increase,crop=${target.width}:${target.height},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS`
-        : "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS";
+        : "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS"];
+    const preset = filterPresets[String(trim.filter || "")];
+    if (preset) vfParts.push(preset);
+    if (speed !== 1) vfParts.push(`setpts=PTS/${speed}`);
+    const afParts = ["aresample=async=1:first_pts=0", "asetpts=PTS-STARTPTS"];
+    if (speed !== 1) afParts.push(`atempo=${speed}`);
+    if (volume !== 1) afParts.push(`volume=${volume}`);
     const args = ["-y", "-loglevel", "error", ...cut, "-i", input];
     if (!withAudio) args.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000");
     args.push(
         "-map", "0:v:0",
         "-map", withAudio ? "0:a:0" : "1:a:0",
-        "-vf", vf,
-        "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS",
+        "-vf", vfParts.join(","),
+        "-af", afParts.join(","),
         "-video_track_timescale", "30000",
         // 中间归一化片段用近无损 crf 12 + ultrafast：速度极快且零细节损失，杜绝多代二次压缩变糊
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p",
