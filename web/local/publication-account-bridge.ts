@@ -150,11 +150,19 @@ export function accountStatus(platform: Platform, login: { state?: string; messa
 type Attempt = { code: number; output: string; timedOut: boolean; durationMs: number };
 type Failure = { kind: "expired" | "timeout" | "transient" | "unknown"; hint: string };
 
+/**
+ * 平台投稿默认打开可见浏览器，方便看到真实上传状态，也避开部分平台对无界面
+ * 浏览器的上传限制。需要无人值守时设置 CANVAS_PUBLISH_HEADLESS=1。
+ */
+export function publishBrowserArgs(args: string[]) {
+    return process.env.CANVAS_PUBLISH_HEADLESS === "1" ? [...args, "--headless"] : [...args, "--headed"];
+}
+
 /** 跑一次 sau 命令，收集输出；超时会杀掉进程。 */
 function runSau(args: string[], timeoutMs: number, ai: string) {
     return new Promise<{ code: number; output: string; timedOut: boolean }>((resolve) => {
         const exe = path.join(root,"venv","Scripts","python.exe");
-        const command = ["-u", projectPath("web","local","publication-declaration.py"), ai, ...args];
+        const command = ["-u", projectPath("web","local","publication-declaration.py"), ai, ...publishBrowserArgs(args)];
         const active = progress.get(args[0] as Platform);
         const child = spawn(exe, command, { cwd: sauRoot, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
         let output = "";

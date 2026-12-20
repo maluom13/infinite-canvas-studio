@@ -48,6 +48,16 @@ test("快手保留最后进度并区分投稿阶段", async () => {
     expect(classifyFailure(1,ks+"\n快手上传检查停止：转码失败",false).hint).toContain("转码失败");
     expect(classifyFailure(1,ks+"\n视频已经传完啦",true).hint).not.toContain("未点击发布");
 });
+test("发布默认使用可见浏览器，后台模式需显式开启", async () => {
+    const { publishBrowserArgs } = await import("./publication-account-bridge");
+    const previous = process.env.CANVAS_PUBLISH_HEADLESS;
+    delete process.env.CANVAS_PUBLISH_HEADLESS;
+    expect(publishBrowserArgs(["douyin", "upload-video"])).toContain("--headed");
+    process.env.CANVAS_PUBLISH_HEADLESS = "1";
+    expect(publishBrowserArgs(["kuaishou", "upload-video"])).toContain("--headless");
+    if (previous === undefined) delete process.env.CANVAS_PUBLISH_HEADLESS;
+    else process.env.CANVAS_PUBLISH_HEADLESS = previous;
+});
 test("跨分块接收 JPEG 封面，原视频字节保持不变", async () => {
     const { saveUpload } = await import("./publication-account-bridge");
     const { mkdtemp, readFile, rm } = await import("node:fs/promises");
