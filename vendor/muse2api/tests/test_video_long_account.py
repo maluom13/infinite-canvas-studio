@@ -109,8 +109,63 @@ def test_pool_waits_for_preferred_account():
     print("PASS: test_pool_waits_for_preferred_account")
 
 
+def test_quota_blocked_ids_only_uses_fresh_exhausted_cache():
+    cfg = Config()
+    cfg.base_dir = tempfile.mkdtemp()
+    st = Store(cfg)
+    now = 1_800_000_000
+    st.accounts = [
+        dict(_accounts()[0], quota={"found": True, "checked_at": now - 60,
+                                    "weekly_used_pct": 100, "extra_used_pct": 100}),
+        dict(_accounts()[1], quota={"found": True, "checked_at": now - 60,
+                                    "weekly_used_pct": 100, "extra_left": "7.9 亿个词元"}),
+        dict(_accounts()[2], quota={"found": True, "checked_at": now - 13 * 3600,
+                                    "weekly_used_pct": 100, "extra_used_pct": 100}),
+    ]
+    assert st.video_quota_blocked_ids(now) == {"long-a"}
+    print("PASS: fresh exhausted quota is blocked, extra and stale quota are not")
+
+
+def test_measured_capability_overrides_static_account_list():
+    fake = SimpleNamespace(
+        accounts=[
+            dict(_accounts()[0], video_capabilities={"30": {"success": 2, "failure": 0}}),
+            dict(_accounts()[1], video_capabilities={"30": {"success": 0, "failure": 2}}),
+        ],
+        get_account=lambda aid: next((a for a in fake.accounts if a["id"] == aid), None),
+    )
+    orig_store, orig_dur, orig_acc = app.store, app.CFG.video_long_duration, app.CFG.video_long_accounts
+    try:
+        app.store = fake
+        app.CFG.video_long_duration = 15
+        app.CFG.video_long_accounts = "long-b"
+        assert app._video_prefer_account_ids(30) == {"long-a"}
+    finally:
+        app.store = orig_store
+        app.CFG.video_long_duration = orig_dur
+        app.CFG.video_long_accounts = orig_acc
+    print("PASS: measured capability wins over static preference")
+
+
+def test_record_video_capability_keeps_recent_samples():
+    cfg = Config()
+    cfg.base_dir = tempfile.mkdtemp()
+    st = Store(cfg)
+    st.accounts = [_accounts()[0]]
+    for index in range(10):
+        st.record_video_capability("long-a", 30, index % 3 != 0, elapsed=index + 0.5)
+    row = st.get_account("long-a")["video_capabilities"]["30"]
+    assert len(row["samples"]) == 8
+    assert row["success"] == sum(1 for sample in row["samples"] if sample["ok"])
+    assert row["failure"] == sum(1 for sample in row["samples"] if not sample["ok"])
+    print("PASS: capability samples are bounded and summarized")
+
+
 if __name__ == "__main__":
     test_video_prefer_account_ids()
     test_pick_account_prefers_long_accounts()
     test_pool_waits_for_preferred_account()
+    test_quota_blocked_ids_only_uses_fresh_exhausted_cache()
+    test_measured_capability_overrides_static_account_list()
+    test_record_video_capability_keeps_recent_samples()
     print("ALL VIDEO LONG ACCOUNT TESTS PASSED!")

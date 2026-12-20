@@ -30,6 +30,69 @@ def _is_pos(v) -> bool:
 # 而不是退回到 hatch_native_auth_device 的 30 天（那个不决定生死，会误导用户）。
 VML_TTL = 2 * 86400
 
+# 额度是从 Muse 网页读取的缓存。超过这个时间后只作为排序提示，不能拿旧缓存
+# 把账号硬判成不可用，否则用户刷新前台额度后，后台仍可能继续错误地跳过账号。
+VIDEO_QUOTA_CACHE_TTL = 12 * 3600
+
+
+def _number_from_quota_text(value) -> float | None:
+    """把「7.9 亿个词元」「1B tokens left」「0」转换成可比较的数值。"""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if not isinstance(value, str):
+        return None
+    import re
+    match = re.search(r"([\d,.]+)\s*(亿|万|千|billion|million|thousand|bn|mn|b|m|k)?", value, re.I)
+    if not match:
+        return None
+    try:
+        base = float(match.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    unit = (match.group(2) or "").lower()
+    scale = {
+        "亿": 1e8, "万": 1e4, "千": 1e3,
+        "billion": 1e9, "bn": 1e9, "b": 1e9,
+        "million": 1e6, "mn": 1e6, "m": 1e6,
+        "thousand": 1e3, "k": 1e3,
+    }
+    return base * scale.get(unit, 1)
+
+
+def video_quota_blocked(account: dict, now: int | None = None) -> bool:
+    """返回账号是否可以在视频调度中提前跳过。
+
+    只拦截新鲜且明确耗尽的额度。缺少额度缓存、额度读取失败或缓存过期时
+    仍允许尝试，避免一次旧数据让整个账号池无法出片。
+    """
+    quota = account.get("quota")
+    if not isinstance(quota, dict) or quota.get("found") is False:
+        return False
+    try:
+        checked_at = int(quota.get("checked_at") or 0)
+    except (TypeError, ValueError):
+        return False
+    now = int(time.time()) if now is None else int(now)
+    if checked_at <= 0 or now - checked_at > VIDEO_QUOTA_CACHE_TTL:
+        return False
+    try:
+        weekly = float(quota.get("weekly_used_pct"))
+    except (TypeError, ValueError):
+        return False
+    if weekly < 100:
+        return False
+
+    # 周额度满后，Muse 仍允许使用额外赠送词元。只有额外额度也明确为 0 或
+    # 100% 已用时才跳过这个账号。
+    try:
+        extra_used = float(quota.get("extra_used_pct"))
+    except (TypeError, ValueError):
+        extra_used = None
+    if extra_used is not None and extra_used >= 100:
+        return True
+    extra_left = _number_from_quota_text(quota.get("extra_left"))
+    return extra_left is not None and extra_left <= 0
+
 
 def min_expiry(cookies_exp: dict | None) -> int | None:
     """核心 cookie 里最早过期的那个（通用兜底，不区分哪条决定寿命）。"""
@@ -253,6 +316,51 @@ class Store:
                 row["success"] += 1
             history[day] = row
             account["video_history"] = {d: history[d] for d in sorted(history)[-7:]}
+            _write(self.cfg.accounts_file, self.accounts)
+
+    def video_quota_blocked_ids(self, now: int | None = None) -> set[str]:
+        """列出有新鲜缓存且周额度、赠送额度都已耗尽的账号。"""
+        return {a["id"] for a in self.accounts
+                if a.get("enabled", True) and a.get("cookies")
+                and video_quota_blocked(a, now)}
+
+    def record_video_capability(self, aid: str, duration: int | None,
+                                success: bool, elapsed: float | None = None,
+                                actual_seconds: float | None = None):
+        """记录账号对指定视频时长的实测结果，供后续调度选择账号。
+
+        只保留每个时长最近 8 次结果，避免账号文件无限增长。旧版本账号没有
+        这个字段时会自动补齐，不影响现有登录和额度数据。
+        """
+        if not duration or duration <= 0:
+            return
+        with _LOCK:
+            account = self.get_account(aid)
+            if not account:
+                return
+            capabilities = dict(account.get("video_capabilities") or {})
+            key = str(int(duration))
+            row = dict(capabilities.get(key) or {"success": 0, "failure": 0, "samples": []})
+            samples = list(row.get("samples") or [])
+            sample = {"ok": bool(success), "at": int(time.time())}
+            if elapsed is not None:
+                try:
+                    sample["elapsed"] = round(max(0.0, float(elapsed)), 3)
+                except (TypeError, ValueError):
+                    pass
+            if actual_seconds is not None:
+                try:
+                    sample["actual"] = round(max(0.0, float(actual_seconds)), 3)
+                except (TypeError, ValueError):
+                    pass
+            samples.append(sample)
+            samples = samples[-8:]
+            row["samples"] = samples
+            row["success"] = sum(1 for item in samples if item.get("ok"))
+            row["failure"] = sum(1 for item in samples if not item.get("ok"))
+            row["last_at"] = sample["at"]
+            capabilities[key] = row
+            account["video_capabilities"] = capabilities
             _write(self.cfg.accounts_file, self.accounts)
 
     def mark(self, aid: str, ok: bool, note: str = ""):

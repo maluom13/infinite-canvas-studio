@@ -196,6 +196,7 @@ type RawAccount = {
     essential_ok?: boolean;
     proxy?: { server?: string; enabled?: boolean } | null;
     quota?: Record<string, unknown> | null;
+    video_capabilities?: Record<string, { success?: number; failure?: number }> | null;
 };
 
 /**
@@ -277,6 +278,9 @@ function normalizeAccount(account: RawAccount) {
         essentialOk: typeof account.essential_ok === "boolean" ? account.essential_ok : null,
         proxyServer: typeof account.proxy?.server === "string" ? account.proxy.server : "",
         quota: normalizeQuota(account.quota),
+        videoCapabilities: account.video_capabilities && typeof account.video_capabilities === "object"
+            ? account.video_capabilities
+            : undefined,
     };
 }
 

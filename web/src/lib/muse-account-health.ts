@@ -26,6 +26,7 @@ export type MuseAccountInfo = {
     essentialOk?: boolean | null;
     proxyServer?: string;
     quota?: MuseQuotaInfo | null;
+    videoCapabilities?: Record<string, { success?: number; failure?: number }>;
 };
 
 export type NoteSeverity = "none" | "ok" | "info" | "error";

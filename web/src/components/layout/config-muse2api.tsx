@@ -23,6 +23,7 @@ import { syncMuse2apiChannel } from "@/services/muse2api-sync";
  */
 
 type Quota = { plan?: string; weeklyUsedPct?: number | null; weeklyReset?: string; extraLeft?: string; extraUsedPct?: number | null; extraExpires?: string; checkedAt?: number | null };
+type VideoCapability = { success?: number; failure?: number };
 type Account = {
     id?: string;
     label?: string;
@@ -43,6 +44,7 @@ type Account = {
     essentialOk?: boolean | null;
     proxyServer?: string;
     quota?: Quota | null;
+    videoCapabilities?: Record<string, VideoCapability>;
 };
 type Stats = { total?: number; ready?: number; expired?: number; error?: number; disabled?: number; healthy?: number; expiring?: number };
 type EnvInfo = {
@@ -795,6 +797,11 @@ export function ConfigMuse2api() {
                         const noteKind = classifyAccountNote(account.note, account.status);
                         const result = account.id ? testResults[account.id] : undefined;
                         const rowBusy = busy === `quota:${account.id}` || busy === `toggle:${account.id}` || busy === `delete:${account.id}`;
+                        const capabilitySummary = Object.entries(account.videoCapabilities || {})
+                            .filter(([, value]) => Number(value?.success || 0) > Number(value?.failure || 0))
+                            .sort(([a], [b]) => Number(a) - Number(b))
+                            .map(([seconds, value]) => `${seconds}秒×${Number(value?.success || 0)}`)
+                            .join(" · ");
                         return (
                         <div key={account.id} className="space-y-2 rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
                             <div className="flex flex-wrap items-center gap-2">
@@ -854,6 +861,7 @@ export function ConfigMuse2api() {
                                     {account.essentialOk === false ? "（关键项缺失）" : account.essentialOk ? "（关键项齐全）" : ""}
                                 </span>
                                 <span>最近同步 {relativeTime(account.syncedAt ?? account.quota?.checkedAt)}</span>
+                                <span>{capabilitySummary ? `视频能力 ${capabilitySummary}` : "视频能力 等待实测"}</span>
                                 <span className="truncate" title={account.proxyServer || ""}>
                                     {account.proxyServer ? `代理 ${account.proxyServer}` : "直连（未设代理）"}
                                 </span>

@@ -57,7 +57,7 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
 from engine import MuseProxyError, MuseServiceBusyError, MuseSessionUnavailable, MuseRetrievalError
 import video_daily
-from store import Store, account_expiry, min_expiry
+from store import Store, account_expiry, min_expiry, video_quota_blocked
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
 from proxy import normalize_server, request_proxy_context, split_proxy_url
 from thumbnails import (VIDEO_FORMATS, ThumbnailUnavailable, clear_thumbnail,
@@ -204,9 +204,15 @@ class AccountPoolManager:
                     raise MuseGenerationError("等待空闲账号超时，当前所有账号均处于繁忙中")
 
                 blocked = video_daily.blocked_ids(self.store.accounts) if video else set()
+                quota_blocked = ({a["id"] for a in self.store.accounts
+                                  if a.get("enabled", True) and a.get("cookies")
+                                  and video_quota_blocked(a)} if video else set())
+                blocked |= quota_blocked
                 if blocked:
                     live_ids = {a["id"] for a in self.store.accounts if a.get("enabled", True) and a.get("cookies")}
                     if account_id in blocked or (not account_id and live_ids and live_ids <= blocked):
+                        if account_id in quota_blocked or (not account_id and live_ids <= quota_blocked):
+                            raise MuseGenerationError("Muse 账号的周额度与赠送额度都已用完，请刷新额度或等待额度恢复")
                         raise MuseGenerationError("Muse 今日视频次数已用完")
                 if account_id:
                     acc = self.store.get_account(account_id)
@@ -1471,6 +1477,48 @@ def _record_video_outcome(aid, error=None):
         print("[Muse] video statistics write failed")
 
 
+def _prompt_video_duration(prompt: str) -> int | None:
+    """从已发送给 Muse 的最终提示词读取目标时长。"""
+    match = re.search(r"时长严格为\s*(\d+)\s*秒", prompt or "")
+    if not match:
+        match = re.search(r"(?:exactly|full(?:\s+length)?)\s*(\d+)\s*seconds?", prompt or "", re.I)
+    try:
+        return int(match.group(1)) if match else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _actual_video_seconds(result: dict) -> float | None:
+    """轻量读取成片时长，失败时不影响已经成功的生成。"""
+    try:
+        import mmap
+        from engine import _mp4_duration
+        path = result.get("path") or os.path.join(CFG.media_dir, result["filename"])
+        with open(path, "rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return _mp4_duration(data)
+    except (KeyError, OSError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def _record_video_capability(aid: str | None, prompt: str, success: bool,
+                            started_at: float, result: dict | None = None):
+    """把本次视频结果写入账号能力档案，记录失败但忽略额度型失败。"""
+    if not aid:
+        return
+    duration = _prompt_video_duration(prompt)
+    if not duration:
+        return
+    actual = _actual_video_seconds(result) if success and result else None
+    try:
+        store.record_video_capability(
+            aid, duration, success,
+            elapsed=max(0.0, time.monotonic() - started_at),
+            actual_seconds=actual,
+        )
+    except Exception:
+        log.warning("视频能力档案写入失败: %s", aid, exc_info=True)
+
+
 def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     account_id: str | None = None, on_progress=None,
                     reference_image: str | None = None,
@@ -1571,6 +1619,7 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     break
             _generation_callback(on_account, cur_acc["id"], attempt + 1)
             try:
+                attempt_started = time.monotonic()
                 _bind_account_proxy(cur_acc)
                 refreshed = _renew_and_persist(cur_acc["id"], wake_vm=True, force=(attempt > 0), require_workspace=(kind == "video"))
                 if refreshed:
@@ -1593,6 +1642,7 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                                       reference_image=reference_image, **engine_kwargs)
                 if kind == "video" and res.get("kind") == "video" and res.get("filename"):
                     _record_video_outcome(cur_acc["id"])
+                    _record_video_capability(cur_acc["id"], prompt, True, attempt_started, res)
                 store.mark(cur_acc["id"], True, "")
                 _sync_cookies(cur_acc["id"])
                 return res, cur_acc["id"]
@@ -1602,6 +1652,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     raise MuseCancelledError("另一路并行生成已先出片，本路已取消") from exc
                 if kind == "video":
                     _record_video_outcome(cur_acc["id"], exc)
+                    if not video_daily.daily_limit(exc):
+                        _record_video_capability(cur_acc["id"], prompt, False, attempt_started)
                     if video_daily.daily_limit(exc) and not account_id and attempt < len(store.accounts):
                         last_exc = exc
                         attempt_limit += 1
@@ -2072,11 +2124,29 @@ def _video_timeout(duration):
 
 
 def _video_prefer_account_ids(duration: int | None) -> set[str] | None:
-    """duration >= 15 的视频优先派给实测能出 15 秒的账号（2026-12-15）。
+    """按账号的实测能力优先调度指定时长，静态配置作为旧版本兜底。
 
-    同提示词下，157c/fbf0 账号能出 15 秒，1e03/d808 只出 10 秒，所以 15 秒请求要优先落到能出的账号；
-    配置为空、或账号池里没有这些账号时返回 None（不做偏好，走普通轮换）。
+    Muse 账号之间可能对 15 秒或 30 秒视频有不同能力。成功记录来自真实成片，
+    比固定账号名单可靠。没有实测记录时才使用旧的环境变量配置。
     """
+    if not duration:
+        return None
+    key = str(int(duration))
+    measured = set()
+    listed_accounts = store.list_accounts() if hasattr(store, "list_accounts") else list(store.accounts)
+    for account in listed_accounts:
+        capability = (account.get("video_capabilities") or {}).get(key)
+        if not isinstance(capability, dict):
+            continue
+        try:
+            success = int(capability.get("success") or 0)
+            failure = int(capability.get("failure") or 0)
+        except (TypeError, ValueError):
+            continue
+        if account.get("enabled", True) and account.get("ok") is not False and success > failure:
+            measured.add(account["id"])
+    if measured:
+        return measured
     if (duration or 0) < CFG.video_long_duration:
         return None
     wanted = {aid.strip() for aid in (CFG.video_long_accounts or "").split(",") if aid.strip()}
