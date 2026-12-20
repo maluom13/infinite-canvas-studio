@@ -89,6 +89,11 @@ with tempfile.TemporaryDirectory() as home:
     assert "唯一时间线" in role_prompt
     assert "忽略[图1]的背景、场景、姿势、动作" in role_prompt
     assert "禁止新场景、换背景" in role_prompt
+    role_aliases = app.VideoRequest(prompt="视频换角色：只替换人物", images=["role", "role"], videos=["source", "source"])
+    assert app._video_references(role_aliases) == ["source", "role"]
+    expect_error(lambda: app._video_references(app.VideoRequest(
+        prompt="视频换角色：只替换人物", images=["role-a", "role-b"], videos=["source"])),
+                 app.HTTPException, "只允许 1 段原视频和 1 张角色参考图")
     expect_error(lambda: app._video_references(app.VideoRequest(prompt="x", videos=[{}])),
                  app.HTTPException, "videos[0]")
     expect_error(lambda: app._video_references(app.VideoRequest(
@@ -155,6 +160,14 @@ with tempfile.TemporaryDirectory() as home:
 
         async def form(self, **kwargs):
             return self.value
+
+    duplicate_form = FakeForm({
+        "image": [FakeUpload(b"same-image", "image/png")],
+        "image[]": [FakeUpload(b"same-image", "image/png")],
+        "images": [FakeUpload(b"same-image", "image/png")],
+    })
+    assert len(asyncio.run(app._form_media_values(
+        duplicate_form, ("image", "image[]", "images"), 10, "参考素材"))) == 1
 
     captured = {}
     original_queue = app._queue_image

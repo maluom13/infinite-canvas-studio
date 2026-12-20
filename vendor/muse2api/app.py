@@ -757,16 +757,21 @@ def _reference_list(images: list | None, legacy: list[Any], field: str,
             if not isinstance(values, list):
                 raise HTTPException(400, f"{name} 必须是数组")
             groups.append((name, values))
-    total = sum(len(values) for _, values in groups)
-    if total > MAX_REFERENCE_IMAGES:
-        raise HTTPException(400, f"参考素材最多 {MAX_REFERENCE_IMAGES} 个（当前 {total} 个）")
     refs = []
+    seen: dict[str, str] = {}
     for name, values in groups:
         for index, value in enumerate(values):
             ref = _image_value(value)
             if not ref:
                 raise HTTPException(400, f"{name}[{index}] 不是有效素材引用")
+            previous_group = seen.get(ref)
+            if previous_group is not None and previous_group != name:
+                continue
+            seen[ref] = name
             refs.append(ref)
+    total = len(refs)
+    if total > MAX_REFERENCE_IMAGES:
+        raise HTTPException(400, f"参考素材最多 {MAX_REFERENCE_IMAGES} 个（当前 {total} 个）")
     return refs
 
 
@@ -788,8 +793,25 @@ def _video_references(req: VideoRequest) -> list[str]:
     # 换角色时原视频必须先进入 Muse 的附件列表，角色图只作为身份参考。
     # Muse 会把首个视频附件当成主要动作与镜头依据，角色图放在前面会让它重写场景。
     if "视频换角色" in (req.prompt or "") and req.videos:
-        return _reference_list(req.videos, [], "videos", {
-            "images": req.images,
+        role_images = []
+        seen_images = set()
+        for value in [*(req.images or []), req.reference_image, req.image_url, req.image]:
+            ref = _image_value(value)
+            if ref and ref not in seen_images:
+                seen_images.add(ref)
+                role_images.append(ref)
+        role_videos = []
+        seen_videos = set()
+        for value in req.videos:
+            ref = _image_value(value)
+            if ref and ref not in seen_videos:
+                seen_videos.add(ref)
+                role_videos.append(ref)
+        # 角色替换只允许一段底片和一张角色图。多余附件会让 Muse 把任务理解成多素材重创作。
+        if len(role_videos) != 1 or len(role_images) != 1:
+            raise HTTPException(422, "视频换角色只允许 1 段原视频和 1 张角色参考图")
+        return _reference_list(role_videos, [], "videos", {
+            "images": role_images,
             "audios": req.audios,
             "files": req.files,
         })
@@ -1966,6 +1988,7 @@ async def images_edits(request: Request, _=Depends(auth)):
 async def _form_media_values(form, names: tuple[str, ...], limit: int, field: str) -> list[str]:
     """multipart 里的上传文件转 data URL，字符串原样保留；按 names 顺序依次取。"""
     values: list[str] = []
+    seen: dict[str, str] = {}
     for name in names:
         for index, value in enumerate(form.getlist(name)):
             if value and hasattr(value, "read"):
@@ -1976,11 +1999,16 @@ async def _form_media_values(form, names: tuple[str, ...], limit: int, field: st
                 if len(content) > MAX_REFERENCE_IMAGE_BYTES:
                     raise HTTPException(400, f"{name}[{index}] 超过 {MAX_REFERENCE_IMAGE_BYTES // (1024 * 1024)} MiB 限制")
                 mime = mime or "application/octet-stream"
-                values.append(f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}")
+                candidate = f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"
             elif isinstance(value, str) and value.strip():
-                values.append(value.strip())
+                candidate = value.strip()
             else:
                 raise HTTPException(400, f"{name}[{index}] 不是有效素材引用")
+            previous_name = seen.get(candidate)
+            if previous_name is not None and previous_name != name:
+                continue
+            seen[candidate] = name
+            values.append(candidate)
     if len(values) > limit:
         raise HTTPException(400, f"{field}最多 {limit} 个（当前 {len(values)} 个）")
     return values
