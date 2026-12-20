@@ -3354,7 +3354,12 @@ async def trigger_keepalive_all(force: bool = True, _=Depends(auth)):
 @app.post("/admin/accounts/{aid}/keepalive")
 async def trigger_keepalive_single(aid: str, _=Depends(auth)):
     """手动针对单个账号执行保活续期。"""
-    return await asyncio.to_thread(_probe_account_sync, aid, False)
+    account = store.get_account(aid)
+    if not account:
+        raise HTTPException(404, "账号不存在")
+    # 画布的 1–5 分钟静默检查会走这个接口。额度缓存过期时顺便刷新，
+    # 额度新鲜时只做轻量会话保活，避免频繁打开 Muse 设置页。
+    return await asyncio.to_thread(_probe_account_sync, aid, quota_cache_stale(account))
 
 
 @app.get("/admin/keepalive/status")

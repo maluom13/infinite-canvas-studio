@@ -88,8 +88,27 @@ def test_keepalive_refreshes_missing_quota_without_waiting_for_session_expiry():
         app.store, app.CFG = original_store, original_cfg
 
 
+def test_single_keepalive_refreshes_stale_quota():
+    original_store = app.store
+    original_probe = app._probe_account_sync
+    class FakeStore:
+        def get_account(self, aid):
+            return {"id": aid, "enabled": True}
+    calls = []
+    app.store = FakeStore()
+    app._probe_account_sync = lambda aid, check_quota=False: calls.append((aid, check_quota)) or {"id": aid, "ok": True}
+    try:
+        result = asyncio.run(app.trigger_keepalive_single("stale", None))
+        assert result["ok"] is True
+        assert calls == [("stale", True)]
+    finally:
+        app.store = original_store
+        app._probe_account_sync = original_probe
+
+
 if __name__ == "__main__":
     test_maintenance_selection_does_not_count_as_use()
     test_keepalive_only_runs_when_due()
     test_keepalive_refreshes_missing_quota_without_waiting_for_session_expiry()
+    test_single_keepalive_refreshes_stale_quota()
     print("PASS: maintenance use tracking and keepalive cadence")
