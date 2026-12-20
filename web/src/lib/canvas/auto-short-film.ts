@@ -588,7 +588,11 @@ function adaptShotToDuration(prompt: string, shotSeconds: number): string {
         let beats: string[] = [];
         const flush = () => {
             if (!beats.length) return;
-            out.push(`【一镜到底·${shotSeconds}秒连续长镜头（不切镜）】：${beats.join("；")}。`);
+            const pacingTail =
+                shotSeconds >= 20
+                    ? "全程单镜连贯推进，前段建立动作起点，中段通过位移或焦点转移揭示新细节，尾段动作自然完成并稳帧收束，禁止黑屏、切镜或循环补时"
+                    : "";
+            out.push(`【一镜到底·${shotSeconds}秒连续长镜头（不切镜）】：${beats.join("；")}${pacingTail ? `；${pacingTail}` : ""}。`);
             beats = [];
         };
         for (const line of lines) {

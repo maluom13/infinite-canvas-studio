@@ -29,7 +29,7 @@ export type ProductMatrixVariant = {
     visualStyle: FilmVisualStyle;
     ratio: "16:9" | "9:16";
     segments: number;
-    shotSeconds: 6 | 10;
+    shotSeconds: 6 | 10 | 15 | 20 | 30;
     transition: "none" | "fade" | "dissolve";
     subtitleStyle: "outline" | "bar" | "punch" | "yellow" | "minimal";
     letterbox: boolean;
@@ -57,7 +57,11 @@ const CATEGORY_TAGS: Record<Exclude<ProductCategory, "auto">, string[]> = {
 };
 
 export function buildProductMatrixVariants(
-    input: Omit<Partial<ProductBrief>, "category"> & { productName?: string; category?: ProductCategory },
+    input: Omit<Partial<ProductBrief>, "category" | "shotSeconds"> & {
+        productName?: string;
+        category?: ProductCategory;
+        shotSeconds?: 5 | 6 | 8 | 10 | 15 | 20 | 30;
+    },
 ): ProductMatrixVariant[] {
     const productName = (input.productName || "精选单品").trim();
     const baseSelling = (input.sellingPoints || "细腻材质质感、实用与颜值兼备").trim();
@@ -67,6 +71,11 @@ export function buildProductMatrixVariants(
     const appearance = (input.appearance || "").trim();
     const category = detectProductCategory(`${productName} ${baseSelling}`, input.category || "auto");
     const tags = CATEGORY_TAGS[category];
+    const resolvedShotSeconds: 6 | 10 | 15 | 20 | 30 =
+        input.shotSeconds === 30 || input.shotSeconds === 20 || input.shotSeconds === 15 || input.shotSeconds === 10
+            ? input.shotSeconds
+            : 6;
+    const resolvedSegments = resolvedShotSeconds >= 30 ? 1 : resolvedShotSeconds >= 15 ? 2 : 4;
 
     const luxuryParams = buildProductProductionParams({
         productName,
@@ -107,8 +116,8 @@ export function buildProductMatrixVariants(
             tone: "luxury",
             visualStyle: luxuryParams.visualStyle,
             ratio: "16:9",
-            segments: 4,
-            shotSeconds: 6,
+            segments: resolvedSegments,
+            shotSeconds: resolvedShotSeconds,
             transition: "dissolve",
             subtitleStyle: "minimal",
             letterbox: true,
@@ -133,8 +142,8 @@ export function buildProductMatrixVariants(
             tone: "fresh",
             visualStyle: "realistic",
             ratio: "9:16",
-            segments: 4,
-            shotSeconds: 6,
+            segments: resolvedSegments,
+            shotSeconds: resolvedShotSeconds,
             transition: "fade",
             subtitleStyle: "outline",
             letterbox: false,
@@ -159,8 +168,8 @@ export function buildProductMatrixVariants(
             tone: "kinetic",
             visualStyle: "realistic",
             ratio: "9:16",
-            segments: 4,
-            shotSeconds: 6,
+            segments: resolvedSegments,
+            shotSeconds: resolvedShotSeconds,
             transition: "none",
             subtitleStyle: "punch",
             letterbox: false,

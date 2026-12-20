@@ -123,6 +123,21 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <SecondsInput value={seconds} theme={theme} onCommit={(value) => { onConfigChange("videoSeconds", String(value)); syncModel(String(value), selectedRatio); }} />
                         <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
                     </div>
+                    <div className="mt-2 grid grid-cols-5 gap-1.5" onMouseDown={(event) => event.stopPropagation()}>
+                        {[6, 10, 15, 20, 30].map((preset) => (
+                            <OptionPill
+                                key={preset}
+                                selected={seconds === preset}
+                                theme={theme}
+                                onClick={() => {
+                                    onConfigChange("videoSeconds", String(preset));
+                                    syncModel(String(preset), selectedRatio);
+                                }}
+                            >
+                                {preset}s
+                            </OptionPill>
+                        ))}
+                    </div>
                 </SettingGroup>
                 <SettingGroup title={t("settingsPanels.video.shot")} color={theme.node.muted}>
                     {/* 同样用原生 select：antd 的弹层会被画布面板压住/盖到下面的「模式」上 */}
