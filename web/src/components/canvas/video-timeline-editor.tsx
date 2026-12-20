@@ -160,6 +160,18 @@ export function VideoTimelineEditor({
         setItems(next);
         setActive(to);
     };
+    const seekGlobal = (fraction: number) => {
+        if (!items.length || !total) return;
+        const target = Math.max(0, Math.min(total, fraction * total));
+        let index = lengths.findIndex((length, itemIndex) => target <= (offsets[itemIndex] || 0) + length);
+        if (index < 0) index = items.length - 1;
+        const local = Math.max(0, Math.min(lengths[index], target - (offsets[index] || 0)));
+        setPlaying(false);
+        videoRef.current?.pause();
+        setActive(index);
+        setPendingFrom(items[index].start + local);
+        setGlobalTime(target);
+    };
 
     /** 跳到第 index 段并从它的入点开始；playing 为真就接着播 */
     const goTo = useCallback(
@@ -234,7 +246,7 @@ export function VideoTimelineEditor({
             }}
             footer={null}
             centered
-            width={980}
+            width={1100}
             destroyOnHidden
             title={
                 <div className="flex items-center gap-2">
@@ -246,7 +258,7 @@ export function VideoTimelineEditor({
                 </div>
             }
         >
-            <div className="mb-2 overflow-hidden rounded-xl bg-black">
+            <div className="relative mb-2 overflow-hidden rounded-xl bg-black">
                 {current ? (
                     <video
                         key={current.id}
@@ -269,6 +281,7 @@ export function VideoTimelineEditor({
                 ) : (
                     <div className="grid h-40 place-items-center text-xs text-stone-400">没有片段了</div>
                 )}
+                {current ? <span className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white">片段 {Math.min(active, items.length - 1) + 1} · {fmt(current.end - current.start)}</span> : null}
             </div>
 
             {/* 连续播放控制 + 整条进度 */}
@@ -289,8 +302,24 @@ export function VideoTimelineEditor({
                 >
                     <RotateCcw className="size-4" />
                 </button>
-                <div className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
+                <div
+                    role="slider"
+                    tabIndex={0}
+                    aria-label="成片播放进度"
+                    aria-valuemin={0}
+                    aria-valuemax={total}
+                    aria-valuenow={globalTime}
+                    onClick={(event) => seekGlobal(event.nativeEvent.offsetX / Math.max(1, event.currentTarget.clientWidth))}
+                    onKeyDown={(event) => {
+                        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                        event.preventDefault();
+                        const step = Math.max(0.5, total / 100);
+                        seekGlobal((globalTime + (event.key === "ArrowRight" ? step : -step)) / Math.max(1, total));
+                    }}
+                    className="relative h-2 flex-1 cursor-pointer overflow-hidden rounded-full bg-black/10 outline-none ring-sky-500/30 focus-visible:ring-2 dark:bg-white/10"
+                >
                     <div className="absolute inset-y-0 left-0 bg-sky-500" style={{ width: `${progress * 100}%` }} />
+                    <span className="absolute top-1/2 size-3 -translate-y-1/2 rounded-full bg-white shadow" style={{ left: `calc(${progress * 100}% - 6px)` }} />
                     {offsets.slice(1).map((offset) => (
                         <span key={offset} className="absolute inset-y-0 w-px bg-white/60" style={{ left: `${(offset / (total || 1)) * 100}%` }} />
                     ))}
@@ -300,6 +329,10 @@ export function VideoTimelineEditor({
                 </span>
             </div>
 
+            <div className="mb-1 flex items-center justify-between text-[11px] text-stone-500">
+                <span>片段</span>
+                <span>拖动卡片可排序 · 点击片段切换预览</span>
+            </div>
             <div className="mb-3 flex items-center gap-2 overflow-x-auto pb-2">
                 {items.map((clip, index) => {
                     const isActive = index === Math.min(active, items.length - 1);
@@ -343,17 +376,22 @@ export function VideoTimelineEditor({
                 })}
             </div>
 
-            <div className="mb-3 flex h-12 gap-1 overflow-hidden rounded-lg border border-black/10 bg-black/[.03] p-1 dark:border-white/10 dark:bg-white/[.03]" aria-label="视频时间线">
+            <div className="mb-1 flex items-center justify-between text-[11px] text-stone-500">
+                <span>视频轨道</span>
+                <span>轨道宽度按片段时长显示</span>
+            </div>
+            <div className="mb-3 flex h-14 min-w-0 gap-1 overflow-hidden rounded-lg border border-black/10 bg-black/[.03] p-1 dark:border-white/10 dark:bg-white/[.03]" aria-label="视频时间线">
                 {items.map((clip, index) => (
                     <button
                         key={`track-${clip.id}`}
                         type="button"
                         onClick={() => goTo(index)}
-                        className={`min-w-12 truncate rounded px-2 text-left text-[10px] transition ${index === active ? "bg-sky-500 text-white" : "bg-stone-300/60 text-stone-700 hover:bg-stone-300 dark:bg-white/10 dark:text-stone-300 dark:hover:bg-white/15"}`}
+                        className={`min-w-0 overflow-hidden rounded px-2 text-left text-[10px] transition ${index === active ? "bg-sky-500 text-white" : "bg-stone-300/60 text-stone-700 hover:bg-stone-300 dark:bg-white/10 dark:text-stone-300 dark:hover:bg-white/15"}`}
                         style={{ flex: `${Math.max(0.2, clip.end - clip.start)} 1 0%` }}
                         title={`${index + 1}. ${clip.title}`}
                     >
-                        {index + 1}. {clip.title}
+                        <span className="block truncate font-medium">片段 {index + 1}</span>
+                        <span className="block truncate opacity-75">{fmt(clip.end - clip.start)}</span>
                     </button>
                 ))}
             </div>
@@ -361,7 +399,7 @@ export function VideoTimelineEditor({
             {current ? (
                 <div className="mb-3 rounded-xl border border-black/10 p-3 dark:border-white/10">
                     <div className="mb-2 flex items-center justify-between text-xs text-stone-500">
-                        <span>第 {Math.min(active, items.length - 1) + 1} 段：{current.title}</span>
+                        <span className="min-w-0 truncate pr-3">第 {Math.min(active, items.length - 1) + 1} 段 · {current.title}</span>
                         <span>
                             入 {current.start.toFixed(2)}s · 出 {current.end.toFixed(2)}s · 用 {Math.max(0.2, current.end - current.start).toFixed(2)}s
                         </span>
