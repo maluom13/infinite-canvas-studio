@@ -10,6 +10,8 @@ const COLUMN_GAP = 56;
 const ROW_GAP = 48;
 const MAX_ROWS = 5;
 const GRID_COLUMNS = 6;
+/** 单个共享分支最多横向展开的节点数，超过后在该分支内部换行。 */
+const MAX_BRANCH_NODES_PER_ROW = 5;
 
 export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
     let result = nodes;
@@ -81,6 +83,12 @@ function sharedFanoutLayout(
 
     const placed = new Set<string>(sharedIds);
     const cfgSet = new Set(configs.map((c) => c.id));
+    const branchRootOwner = new Map<string, string>();
+    for (const cfg of configs) {
+        for (const child of inside(children.get(cfg.id))) {
+            if (!branchRootOwner.has(child)) branchRootOwner.set(child, cfg.id);
+        }
+    }
     const refColWidth = Math.max(...sharedRoots.map((n) => n.width));
 
     // 找出挂在某个具体配置上的专属前置素材（如尾帧图）
@@ -100,39 +108,105 @@ function sharedFanoutLayout(
     }
 
     const cfgX = refColWidth + COLUMN_GAP + (maxExtraRefWidth > 0 ? maxExtraRefWidth + COLUMN_GAP : 0);
-    const maxCfgWidth = Math.max(...configs.map((c) => c.width));
-    const outX = cfgX + maxCfgWidth + COLUMN_GAP;
+
+    /**
+     * 收集某个配置之后的完整分支，而不是只取配置的第一层输出。
+     * 拆段复刻会继续连接「片段 → 首帧 → 配置 → 结果」，旧布局把这些后续节点
+     * 留到 leftovers，因而在画布底部形成一条很长的横线。
+     */
+    const branchNodesByCfg = new Map<string, CanvasNodeData[]>();
+    const branchExtrasByCfg = new Map<string, CanvasNodeData[]>();
+    const branchOwner = new Map<string, string>();
+    const collectBranch = (cfgId: string) => {
+        const found: CanvasNodeData[] = [];
+        const queue = inside(children.get(cfgId)).map((id) => ({ id, depth: 0 }));
+        while (queue.length) {
+            const current = queue.shift()!;
+            const owner = branchOwner.get(current.id);
+            const rootOwner = branchRootOwner.get(current.id);
+            if (owner && owner !== cfgId) continue;
+            if (rootOwner && rootOwner !== cfgId && owner !== cfgId) continue;
+            if (sharedIds.has(current.id) || cfgSet.has(current.id) || placed.has(current.id)) continue;
+            if (!byId.has(current.id) || branchOwner.has(current.id)) continue;
+            branchOwner.set(current.id, cfgId);
+            found.push(byId.get(current.id)!);
+            for (const child of inside(children.get(current.id))) queue.push({ id: child, depth: current.depth + 1 });
+        }
+        branchNodesByCfg.set(cfgId, found);
+
+        // 分支中的文字提示词通常是没有入边的根节点，把它放在对应分支前面，
+        // 避免提示词被扫到画布底部成为孤立长条。
+        const extras: CanvasNodeData[] = [];
+        for (const node of found) {
+            for (const parentId of inside(parents.get(node.id))) {
+                if (sharedIds.has(parentId) || cfgSet.has(parentId) || branchOwner.has(parentId) || placed.has(parentId)) continue;
+                const parent = byId.get(parentId);
+                if (!parent) continue;
+                if (parent.type === CanvasNodeType.Text || inside(parents.get(parentId)).length === 0) {
+                    branchOwner.set(parentId, cfgId);
+                    extras.push(parent);
+                }
+            }
+        }
+        branchExtrasByCfg.set(cfgId, extras);
+        for (const node of found) placed.add(node.id);
+        for (const node of extras) placed.add(node.id);
+    };
+    for (const cfg of configs) collectBranch(cfg.id);
+
+    // 把每条分支的原始行切成短行，并用统一列宽对齐不同分支。
+    const branchRowsByCfg = new Map<string, CanvasNodeData[][]>();
+    const branchWidths: number[] = [];
+    for (const cfg of configs) {
+        const branch = [cfg, ...(branchNodesByCfg.get(cfg.id) || [])];
+        if (branch.length === 1) {
+            branchRowsByCfg.set(cfg.id, [[cfg]]);
+            branchWidths[0] = Math.max(branchWidths[0] || 0, cfg.width);
+            continue;
+        }
+        const branchMap = chainLayout(branch, byId, parents, children, rank);
+        const byRow = new Map<number, CanvasNodeData[]>();
+        for (const node of branch) {
+            const point = branchMap.get(node.id);
+            const row = point?.y ?? 0;
+            if (!byRow.has(row)) byRow.set(row, []);
+            byRow.get(row)!.push(node);
+        }
+        const rows: CanvasNodeData[][] = [];
+        for (const row of [...byRow.keys()].sort((a, b) => a - b)) {
+            const line = byRow.get(row)!.sort((a, b) => (branchMap.get(a.id)?.x || 0) - (branchMap.get(b.id)?.x || 0));
+            for (let start = 0; start < line.length; start += MAX_BRANCH_NODES_PER_ROW) rows.push(line.slice(start, start + MAX_BRANCH_NODES_PER_ROW));
+        }
+        branchRowsByCfg.set(cfg.id, rows);
+        for (const row of rows) row.forEach((node, index) => { branchWidths[index] = Math.max(branchWidths[index] || 0, node.width); });
+    }
+    const branchColumnGap = COLUMN_GAP;
 
     const positions = new Map<string, { x: number; y: number }>();
     let y = 0;
     for (const cfg of configs) {
         placed.add(cfg.id);
-        const extras = extraRefsByCfg.get(cfg.id) || [];
-        const outputs = inside(children.get(cfg.id))
-            .filter((cid) => !placed.has(cid) && !cfgSet.has(cid))
-            .map((cid) => byId.get(cid)!)
-            .filter(Boolean)
-            .sort((a, b) => a.position.x - b.position.x || (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
-        for (const out of outputs) placed.add(out.id);
-
-        const rowHeight = Math.max(
-            cfg.height,
-            ...extras.map((n) => n.height),
-            ...outputs.map((n) => n.height),
-        );
-
+        const directExtras = extraRefsByCfg.get(cfg.id) || [];
+        const branchExtras = branchExtrasByCfg.get(cfg.id) || [];
+        const extras = [...directExtras, ...branchExtras.filter((node) => !directExtras.some((extra) => extra.id === node.id))];
+        const rows = branchRowsByCfg.get(cfg.id) || [[cfg]];
+        const rowHeights = rows.map((row) => Math.max(...row.map((node) => node.height)));
+        const firstRowHeight = Math.max(rowHeights[0] || cfg.height, ...extras.map((node) => node.height));
         let ex = refColWidth + COLUMN_GAP;
         for (const extra of extras) {
-            positions.set(extra.id, { x: ex, y: y + (rowHeight - extra.height) / 2 });
+            positions.set(extra.id, { x: ex, y: y + (firstRowHeight - extra.height) / 2 });
             ex += extra.width + COLUMN_GAP;
         }
-        positions.set(cfg.id, { x: cfgX, y: y + (rowHeight - cfg.height) / 2 });
-        let ox = outX;
-        for (const out of outputs) {
-            positions.set(out.id, { x: ox, y: y + (rowHeight - out.height) / 2 });
-            ox += out.width + COLUMN_GAP;
+        for (const [rowIndex, row] of rows.entries()) {
+            const rowHeight = rowIndex === 0 ? firstRowHeight : rowHeights[rowIndex];
+            let x = cfgX;
+            for (const [column, node] of row.entries()) {
+                const width = branchWidths[column] || node.width;
+                positions.set(node.id, { x, y: y + (rowHeight - node.height) / 2 });
+                x += width + branchColumnGap;
+            }
+            y += rowHeight + ROW_GAP;
         }
-        y += rowHeight + ROW_GAP;
     }
 
     // 其余未归类的连通成员（如最终成片/独立配乐）追加在底部一行，确保零重叠

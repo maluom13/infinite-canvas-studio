@@ -298,6 +298,51 @@ test("智能成片多角色共享参考图 + 尾帧 + 多条候选视频自动�
     }
 });
 
+test("共享原片的复刻分支会带上后续镜头链，不再把剩余节点横向堆到底部", () => {
+    const T = CanvasNodeType;
+    const nodes = [
+        node("source-video", T.Video, 0, 0, 420, 240),
+        node("source-image", T.Image, 0, 300, 260, 200),
+        node("cfg-a", T.Config, 500, 0, 340, 180),
+        node("cfg-b", T.Config, 500, 300, 340, 180),
+        node("a-output", T.Video, 900, 0, 420, 240),
+        node("a-frame", T.Image, 1300, 0, 340, 240),
+        node("a-next-config", T.Config, 1700, 0, 340, 180),
+        node("a-result", T.Video, 2100, 0, 420, 240),
+        node("a-tail-1", T.Video, 2500, 0, 420, 240),
+        node("a-tail-2", T.Video, 2900, 0, 420, 240),
+        node("b-output", T.Video, 900, 300, 420, 240),
+        node("b-frame", T.Image, 1300, 300, 340, 240),
+        node("b-next-config", T.Config, 1700, 300, 340, 180),
+        node("b-result", T.Video, 2100, 300, 420, 240),
+        node("a-prompt", T.Text, 500, -300, 340, 180),
+        node("b-prompt", T.Text, 500, 600, 340, 180),
+    ];
+    const links = [
+        link("source-video", "cfg-a"), link("source-image", "cfg-a"), link("source-video", "cfg-b"), link("source-image", "cfg-b"),
+        link("a-prompt", "cfg-a"), link("b-prompt", "cfg-b"),
+        link("cfg-a", "a-output"), link("a-output", "a-frame"), link("a-frame", "a-next-config"), link("a-next-config", "a-result"), link("a-result", "a-tail-1"), link("a-tail-1", "a-tail-2"),
+        link("cfg-b", "b-output"), link("b-output", "b-frame"), link("b-frame", "b-next-config"), link("b-next-config", "b-result"),
+    ];
+    const result = organizeLayout(nodes, links, new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!;
+    expect(at("cfg-a").position.x).toBe(at("cfg-b").position.x);
+    expect(at("a-output").position.x).toBe(at("b-output").position.x);
+    expect(at("a-result").position.x).toBe(at("b-result").position.x);
+    expect(at("a-prompt").position.x).toBeLessThan(at("cfg-a").position.x);
+    expect(at("b-prompt").position.x).toBeLessThan(at("cfg-b").position.x);
+    expect(at("a-result").position.y).toBe(at("a-output").position.y);
+    expect(at("b-result").position.y).toBe(at("b-output").position.y);
+    expect(at("a-tail-1").position.y).toBeGreaterThan(at("a-output").position.y);
+    expect(at("a-tail-2").position.y).toBe(at("a-tail-1").position.y);
+    for (let i = 0; i < result.length; i += 1) for (let j = i + 1; j < result.length; j += 1) {
+        const a = result[i], b = result[j];
+        const overlap = a.position.x < b.position.x + b.width && a.position.x + a.width > b.position.x && a.position.y < b.position.y + b.height && a.position.y + a.height > b.position.y;
+        expect(overlap).toBe(false);
+    }
+    expect(organizeLayout(result, links, new Set())).toEqual(result);
+});
+
 test("商品原图居中，同镜两个候选横排，另十张首帧独立排成两列", () => {
     const nodes = [node("source", CanvasNodeType.Image, 0, 0, 640, 628), node("product", CanvasNodeType.Image, 0, 0)];
     const edges = [link("source", "product")];
