@@ -2179,10 +2179,13 @@ def _start_video_worker(task, prompt, ref_images, timeout, duration):
                                       "filename": res["filename"],
                                       "bytes": res["size"], "kind": res["kind"]})
         except Exception as exc:  # noqa: BLE001
-            if video_daily.daily_limit(exc) and store.get_task(task["id"]):
+            if video_daily.recoverable_limit(exc) and store.get_task(task["id"]):
                 try:
+                    reason = ("今日视频次数已用完，等待次日恢复"
+                              if video_daily.daily_limit(exc)
+                              else "周额度与赠送额度都已用完，等待额度恢复后自动继续")
                     with _video_wait_lock:
-                        video_daily.defer(store, CFG.data_dir, task["id"], ref_images, timeout, duration)
+                        video_daily.defer(store, CFG.data_dir, task["id"], ref_images, timeout, duration, reason)
                     return
                 except Exception:
                     log.exception("无法保存待恢复视频任务")

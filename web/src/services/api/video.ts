@@ -230,8 +230,8 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         }
         if (video.status === "failed" || video.status === "cancelled") {
             const error = formatApiError(undefined, video.error, apiText("videoGenerationFailed"));
-            if (/muse/i.test(task.model) && /每日视频生成数量上限|daily video generation limit/i.test(error)) {
-                return { status: "failed", error: "Muse 账号今日视频次数已用完。首帧无需重做，请等次数恢复后重试视频。" };
+            if (/muse/i.test(task.model) && /每日视频生成数量上限|daily video generation limit|周额度与赠送额度都已用完|weekly quota/i.test(error)) {
+                return { status: "failed", error: "Muse 视频额度暂不可用。首帧无需重做，请等待额度恢复后继续。" };
             }
             return { status: "failed", error };
         }

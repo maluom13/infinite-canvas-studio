@@ -12,6 +12,17 @@ def daily_limit(error):
         "今日视频次数已用完", "每日视频生成数量上限", "daily video generation limit"))
 
 
+def quota_limit(error):
+    """周额度和赠送额度都耗尽时也进入可恢复等待队列。"""
+    text = str(error).lower()
+    return any(term in text for term in (
+        "周额度与赠送额度都已用完", "weekly quota", "weekly limit", "extra quota"))
+
+
+def recoverable_limit(error):
+    return daily_limit(error) or quota_limit(error)
+
+
 def blocked_ids(accounts):
     today = time.strftime("%Y-%m-%d")
     return {a["id"] for a in accounts if a.get("video_history", {}).get(today, {}).get("firstLimit")}
@@ -45,12 +56,12 @@ def pending_path(directory, tid):
     return os.path.join(directory, "pending-video", tid + ".json")
 
 
-def defer(store, directory, tid, refs, timeout, duration):
+def defer(store, directory, tid, refs, timeout, duration, reason=None):
     path = pending_path(directory, tid)
     _write(path, {"refs": refs, "timeout": timeout, "duration": duration})
     tomorrow = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
     store.update_task(tid, status="waiting_quota", resume_day=tomorrow, progress=0,
-                      error=None, last_error="今日视频次数已用完，等待次日恢复")
+                      error=None, last_error=reason or "视频额度暂不可用，等待次日自动恢复")
 
 
 def claim(store, directory, tid):

@@ -19,6 +19,20 @@ class VideoPauseTests(unittest.TestCase):
         for seconds in (20, 30):
             self.assertGreaterEqual(app._video_timeout(seconds), 1800)
 
+    def test_weekly_and_extra_quota_limit_is_recoverable(self):
+        error = "Muse 账号的周额度与赠送额度都已用完，请刷新额度或等待额度恢复"
+        self.assertTrue(video_daily.quota_limit(error))
+        self.assertTrue(video_daily.recoverable_limit(error))
+        self.assertFalse(video_daily.quota_limit("Muse 今日视频次数已用完"))
+
+    def test_defer_keeps_reason_for_quota_wait(self):
+        task = app.store.create_task("video", "test")
+        video_daily.defer(app.store, app.CFG.data_dir, task["id"], ["frame"], 300, 6,
+                          "周额度与赠送额度都已用完，等待额度恢复后自动继续")
+        saved = app.store.get_task(task["id"])
+        self.assertEqual(saved["status"], "waiting_quota")
+        self.assertIn("周额度", saved["last_error"])
+
     def setUp(self):
         app.store.accounts = []
         app.store.tasks = {}

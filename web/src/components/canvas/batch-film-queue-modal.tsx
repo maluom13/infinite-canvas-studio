@@ -18,7 +18,7 @@ const STATUS_META: Record<BatchFilmItemStatus, { color: string; label: string }>
     picking: { color: "gold", label: "等待挑片" },
     queued: { color: "default", label: "排队中" },
     running: { color: "processing", label: "出片中" },
-    waiting_quota: { color: "warning", label: "等待日限额恢复" },
+    waiting_quota: { color: "warning", label: "等待额度恢复" },
     done: { color: "success", label: "已完成" },
     failed: { color: "error", label: "失败" },
 };
