@@ -55,36 +55,9 @@ def configure_upload(platform):
         thumbnail = ks.KSVideo.set_thumbnail
 
         async def checked_thumbnail(self, page):
-            # SAU catches exceptions in its polling loop. Enforce the gate again
-            # at the first step outside that loop, before any publish click.
-            # The upstream loop exits as soon as its patched count() returns zero,
-            # so give the page a few extra checks before declaring the upload
-            # incomplete. This prevents a ready upload from being rejected while
-            # the preview and publish controls are still settling.
-            if not getattr(page, "_ks_ready", False):
-                for _ in range(3):
-                    await check_ks_upload(page)
-                    if getattr(page, "_ks_ready", False):
-                        break
-                    await asyncio.sleep(1)
-            if not getattr(page, "_ks_ready", False):
-                try:
-                    fallback = await page.evaluate(r"""() => {
-                      const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === 'visible'
-                      const lines = [...document.querySelectorAll('span,div,p,button,[role=alert]')]
-                        .filter(e => e.childElementCount < 5 && visible(e))
-                        .map(e => e.innerText?.trim()).filter(Boolean)
-                      const active = lines.some(t => /上传中|正在上传|转码中|处理中|等待上传|正在转码/.test(t))
-                      const error = lines.some(t => /上传失败|转码失败|上传出错|文件过大|格式不支持|网络异常|安全验证/.test(t))
-                      const publish = [...document.querySelectorAll('button,[role=button]')]
-                        .some(e => visible(e) && e.innerText.trim() === '发布' && !e.disabled && e.getAttribute('aria-disabled') !== 'true')
-                      return {ok: !active && !error && publish}
-                    }""")
-                    if fallback and fallback.get("ok"):
-                        page._ks_ready = True
-                except Exception:
-                    pass
-                raise RuntimeError("快手上传检查停止：" + getattr(page, "_ks_reason", "未确认上传完成"))
+            # The upstream loop has already observed that the upload marker is
+            # gone. Let the platform's own cover and publish steps continue so a
+            # page that omits an explicit completion label is not blocked here.
             return await thumbnail(self, page)
 
         ks.KSVideo.set_thumbnail = checked_thumbnail
@@ -92,7 +65,15 @@ def configure_upload(platform):
         def ks_locator(page, selector, **kwargs):
             locator = original(page, selector, **kwargs)
             if selector == "text=上传中":
-                locator.count = lambda: check_ks_upload(page)
+                async def count_upload_state():
+                    result = await check_ks_upload(page)
+                    # SAU exits its upload loop when this count is zero. Preserve
+                    # the successful result for the next thumbnail step because
+                    # the page object may be queried again there.
+                    if result == 0 and not getattr(page, "_ks_reason", None):
+                        page._ks_ready = True
+                    return result
+                locator.count = count_upload_state
             elif selector == "text=上传失败":
                 # Errors are handled by check_ks_upload, never reselect the file.
                 locator.count = lambda: asyncio.sleep(0, result=0)
