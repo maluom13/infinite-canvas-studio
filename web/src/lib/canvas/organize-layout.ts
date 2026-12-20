@@ -192,13 +192,22 @@ function chainLayout(members: CanvasNodeData[], byId: Map<string, CanvasNodeData
         place(id, row, x);
         let cursor = x + widthOf(id) + COLUMN_GAP;
         const available = inside(children.get(id)).filter((child) => !xOf.has(child));
-        // 同镜候选共用一行，不能在第 5 行换块时把候选甩到下一块。
-        if (byId.get(id)?.type === CanvasNodeType.Config && available.length > 1 &&
-            available.length <= MAX_REFS_PER_ROW && available.every(child =>
-                !children.has(child) && parents.get(child)?.length === 1 &&
-                (byId.get(child)?.type === CanvasNodeType.Image || byId.get(child)?.type === CanvasNodeType.Video))) {
-            for (const child of available) cursor = walk(child, row, cursor);
-            return cursor;
+        // 同镜候选优先横排，超过 5 条时换到下一行。旧逻辑只在候选 <= 5
+        // 时走这里，6 条以上会一条一行，自动整理很快变成一条很长的竖列。
+        // 候选都是叶子节点，所以换行只需重新使用配置右侧的起点，不会拆散流程。
+        if (byId.get(id)?.type === CanvasNodeType.Config && available.length > 1 && available.every(child =>
+            !children.has(child) && parents.get(child)?.length === 1 &&
+            (byId.get(child)?.type === CanvasNodeType.Image || byId.get(child)?.type === CanvasNodeType.Video))) {
+            const startX = cursor;
+            let rowCursor = startX;
+            for (const [index, child] of available.entries()) {
+                if (index > 0 && index % MAX_REFS_PER_ROW === 0) {
+                    nextRow();
+                    rowCursor = startX;
+                }
+                rowCursor = walk(child, index < MAX_REFS_PER_ROW ? row : rowCount - 1, rowCursor);
+            }
+            return Math.max(cursor, rowCursor);
         }
         // 片段同时连到首帧和配置。优先走能带出配置的首帧，忽略布局里的捷径，
         // 否则旧项目先记录的「片段 → 配置」会让首帧自己占一行。

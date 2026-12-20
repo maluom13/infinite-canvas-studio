@@ -123,6 +123,27 @@ test("一个配置挂 7 张参考图时，每行最多 5 张，多的折到下�
     expect(Math.round(at("cfg").y)).toBe(firstRow[0]);
 });
 
+test("一个配置挂 7 条候选视频时，每行最多 5 条，不再堆成超长竖列", () => {
+    const nodes = [node("src", CanvasNodeType.Image, 0, 0), node("cfg", CanvasNodeType.Config, 400, 0, 240, 150)];
+    const links = [link("src", "cfg")];
+    for (let index = 0; index < 7; index++) {
+        nodes.push(node(`out${index}`, CanvasNodeType.Video, 800, index * 300, 240, 420));
+        links.push(link("cfg", `out${index}`));
+    }
+    const result = organizeLayout(nodes, links, new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!;
+    const firstRow = ["out0", "out1", "out2", "out3", "out4"].map((id) => Math.round(at(id).position.y));
+    expect(new Set(firstRow).size).toBe(1);
+    expect(Math.round(at("out5").position.y)).toBe(Math.round(at("out6").position.y));
+    expect(at("out5").position.y).toBeGreaterThan(at("out0").position.y + at("out0").height);
+    expect(Math.round(at("out5").position.x)).toBe(Math.round(at("out0").position.x));
+    for (let i = 0; i < result.length; i += 1) for (let j = i + 1; j < result.length; j += 1) {
+        const a = result[i], b = result[j];
+        expect(a.position.x < b.position.x + b.width && a.position.x + a.width > b.position.x && a.position.y < b.position.y + b.height && a.position.y + a.height > b.position.y).toBe(false);
+    }
+    expect(organizeLayout(result, links, new Set())).toEqual(result);
+});
+
 test("拆段复刻的首帧不会被甩出去：片段 → 首帧 → 配置 同一行", () => {
     const nodes = [
         node("src", CanvasNodeType.Video, 0, 0), node("clip", CanvasNodeType.Video, 250, 0),
