@@ -96,7 +96,14 @@ function sharedFanoutLayout(
     let maxExtraRefWidth = 0;
     for (const cfg of configs) {
         const extras = inside(parents.get(cfg.id))
-            .filter((pid) => !sharedIds.has(pid) && !cfgSet.has(pid) && !placed.has(pid))
+            .filter((pid) => {
+                if (sharedIds.has(pid) || cfgSet.has(pid) || placed.has(pid)) return false;
+                // 另一个配置生成的视频也可能反向连到当前配置。它是上一条分支的
+                // 结果，不是当前配置的专属参考图，不能被提前占位。
+                const candidate = byId.get(pid);
+                const generatedByConfig = inside(parents.get(pid)).some((parentId) => byId.get(parentId)?.type === CanvasNodeType.Config);
+                return Boolean(candidate && !generatedByConfig);
+            })
             .map((pid) => byId.get(pid)!)
             .filter(Boolean);
         if (extras.length) {

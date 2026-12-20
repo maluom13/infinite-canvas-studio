@@ -303,8 +303,8 @@ test("共享原片的复刻分支会带上后续镜头链，不再把剩余节�
     const nodes = [
         node("source-video", T.Video, 0, 0, 420, 240),
         node("source-image", T.Image, 0, 300, 260, 200),
-        node("cfg-a", T.Config, 500, 0, 340, 180),
-        node("cfg-b", T.Config, 500, 300, 340, 180),
+        node("cfg-a", T.Config, 500, 300, 340, 180),
+        node("cfg-b", T.Config, 500, 0, 340, 180),
         node("a-output", T.Video, 900, 0, 420, 240),
         node("a-frame", T.Image, 1300, 0, 340, 240),
         node("a-next-config", T.Config, 1700, 0, 340, 180),
@@ -321,7 +321,7 @@ test("共享原片的复刻分支会带上后续镜头链，不再把剩余节�
     const links = [
         link("source-video", "cfg-a"), link("source-image", "cfg-a"), link("source-video", "cfg-b"), link("source-image", "cfg-b"),
         link("a-prompt", "cfg-a"), link("b-prompt", "cfg-b"),
-        link("cfg-a", "a-output"), link("a-output", "a-frame"), link("a-frame", "a-next-config"), link("a-next-config", "a-result"), link("a-result", "a-tail-1"), link("a-tail-1", "a-tail-2"),
+        link("cfg-a", "a-output"), link("a-output", "cfg-b"), link("a-output", "a-frame"), link("a-frame", "a-next-config"), link("a-next-config", "a-result"), link("a-result", "a-tail-1"), link("a-tail-1", "a-tail-2"),
         link("cfg-b", "b-output"), link("b-output", "b-frame"), link("b-frame", "b-next-config"), link("b-next-config", "b-result"),
     ];
     const result = organizeLayout(nodes, links, new Set())!;
