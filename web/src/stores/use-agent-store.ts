@@ -75,7 +75,7 @@ type AgentStore = {
     workspacePath: string;
     loadingThreads: boolean;
     activeTab: AgentPanelTab;
-    externalEngine: "antigravity" | "relay";
+    externalEngine: "antigravity" | "relay" | "magpie";
     confirmTools: boolean;
     permissionMode: AgentPermissionMode;
     models: AgentModel[];

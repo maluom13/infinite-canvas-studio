@@ -1,3 +1,4 @@
+import { magpieBridge } from "./local/magpie-bridge";
 import { creatorAccounts } from "./local/creator-accounts";
 import { publicationAccountBridge } from "./local/publication-account-bridge";
 import { publicationCopyBridge } from "./local/publication-copy-bridge";
@@ -63,7 +64,7 @@ function localPluginsManifest(): Plugin {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), localPluginsManifest(), museBridge(), muse2apiBridge(), localAgentConnection(), codexLogin(), depthBridge(), flowBridge(), grokBridge(), asrBridge(), ttsBridge(), guanmoBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), stitchBridge(), subtitleBridge(), publicationCopyBridge(), creatorAccounts(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge(), flowMusicBridge(), bgmBridge()],
+    plugins: [react(), localPluginsManifest(), museBridge(), muse2apiBridge(), localAgentConnection(), magpieBridge(), codexLogin(), depthBridge(), flowBridge(), grokBridge(), asrBridge(), ttsBridge(), guanmoBridge(), videoStoryBridge(), canvasClassifyBridge(), remakeBridge(), stitchBridge(), subtitleBridge(), publicationCopyBridge(), creatorAccounts(), publicationAccountBridge(), doubaoBridge(), usageBridge(), updateBridge(), flowMusicBridge(), bgmBridge()],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),

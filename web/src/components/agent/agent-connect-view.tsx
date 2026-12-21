@@ -99,6 +99,7 @@ export function AgentConnectView({
                 <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: theme.node.muted }}>
                     外接助手
                     <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "antigravity" })}>Google 反重力</Button>
+                    <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "magpie" })}>Magpie</Button>
                     <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "relay" })}>反代</Button>
                 </div>
                 {engine === "codex" ? <CodexAccount theme={theme} /> : <WorkbuddyAccount url={url} token={token} theme={theme} />}

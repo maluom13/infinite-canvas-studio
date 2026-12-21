@@ -1,4 +1,4 @@
-export type ChatEndpoint = { url: string; key: string; model: string };
+export type ChatEndpoint = { url: string; key: string; model: string; magpie?: boolean };
 export type ChatLine = { role: "user" | "assistant"; content: string };
 export type AntigravityStatus = { installed: boolean; loggedIn: boolean; error?: string };
 
@@ -16,7 +16,9 @@ export function relayUrl(address: string, models = false) {
 
 async function request(url: string, key: string, signal: AbortSignal, body?: unknown, local = false) {
     const headers: Record<string, string> = {};
-    if (local) {
+    const magpie = url.startsWith("/local-magpie/");
+    if (magpie) headers["X-Canvas-Local"] = "1";
+    else if (local) {
         if (!key || !/^https?:\/\//.test(url)) throw new Error("请先连接本地 Agent。");
         headers["x-canvas-agent-token"] = key;
     } else if (key.trim()) headers.Authorization = "Bearer " + key.trim();
@@ -30,6 +32,7 @@ async function request(url: string, key: string, signal: AbortSignal, body?: unk
     });
     const data = await response.json().catch(() => null);
     if (!response.ok || data?.error && !data?.ok) {
+        if (magpie && response.status === 502) throw new Error("Magpie 网关不可用，请检查本机 3425 端口和上游服务。");
         if (response.status === 404 && local) throw new Error("本地 Agent 缺少反重力接口，请更新并重启画布。");
         if (response.status === 401 || response.status === 403) throw new Error(local ? "画布连接失效，请重新连接本地 Agent。" : "反代认证失败，请检查 Key 和模型权限。");
         if (local && typeof data?.error === "string") throw new Error(data.error);
@@ -52,7 +55,7 @@ export async function antigravityAccount(address: ChatEndpoint, login: boolean, 
 }
 
 export async function chatModels(address: ChatEndpoint, local: boolean, signal: AbortSignal): Promise<string[]> {
-    const url = local ? agyUrl(address.url) + "/v1/models" : relayUrl(address.url, true);
+    const url = address.magpie ? "/local-magpie/v1/models" : local ? agyUrl(address.url) + "/v1/models" : relayUrl(address.url, true);
     const result = await request(url, address.key, signal, undefined, local);
     const names = new Set<string>();
     if (Array.isArray(result.data)) for (const model of result.data) {
@@ -65,7 +68,7 @@ export async function chatModels(address: ChatEndpoint, local: boolean, signal: 
 export async function sendExternalChat(address: ChatEndpoint, local: boolean, messages: ChatLine[], signal: AbortSignal): Promise<string> {
     const model = address.model.trim();
     if (!local && !model) throw new Error("请先选择或填写反代模型。");
-    const url = local ? agyUrl(address.url) + "/v1/chat/completions" : relayUrl(address.url);
+    const url = address.magpie ? "/local-magpie/v1/chat/completions" : local ? agyUrl(address.url) + "/v1/chat/completions" : relayUrl(address.url);
     const input = url.endsWith("/responses") ? { input: messages } : { messages };
     const data = await request(url, address.key, signal, { ...input, model, stream: false }, local);
     const content = data.choices?.[0]?.message?.content ?? data.output_text;
