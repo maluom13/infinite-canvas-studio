@@ -6,6 +6,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { interruptCodebuddyTurn, listCodebuddyModels, openCodebuddyLogin, readCodebuddyStatus, runCodebuddyText, runCodebuddyTurn } from "../agent/codebuddy.js";
 import { appendWorkbuddyMessages, createWorkbuddyThreadId, deleteWorkbuddyThreads, ensureWorkbuddyThread, getWorkbuddyThread, listWorkbuddyThreads, setWorkbuddySessionId } from "../agent/workbuddy-history.js";
 import { runClaudeTurn } from "../agent/claude.js";
+import { runAntigravity } from "../agent/antigravity.js";
 import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
 import { messageMetadataStore } from "../agent/message-metadata.js";
@@ -436,6 +437,26 @@ export function startHttpServer() {
         runClaudeTurn(String(req.body?.prompt || ""), emit);
         res.json({ ok: true });
     });
+    // 复用本机 Agent 的鉴权与监听地址，取消请求时停止对应的 CLI 子进程。
+    const antigravity = (action: "status" | "login" | "chat" | "models") => route(async (req, res) => {
+        const controller = new AbortController();
+        res.on("close", () => { if (!res.writableEnded) controller.abort(); });
+        res.set("Cache-Control", "no-store");
+        try {
+            const result = await runAntigravity(action, req.body, controller.signal);
+            if (action === "chat") {
+                res.json({ object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: result.text }, finish_reason: "stop" }] });
+            } else if (action === "models") {
+                res.json({ object: "list", data: result.models?.map((id) => ({ id, object: "model" })) });
+            } else res.json({ ok: true, ...result });
+        } catch (error) {
+            if (!controller.signal.aborted) throw error;
+        }
+    });
+    app.get("/agent/antigravity/status", antigravity("status"));
+    app.get("/agent/antigravity/v1/models", antigravity("models"));
+    app.post("/agent/antigravity/login", antigravity("login"));
+    app.post("/agent/antigravity/v1/chat/completions", antigravity("chat"));
     app.get("/agent/workbuddy/status", route(async (req, res) => {
         const probe = req.query.probe === "1";
         const status = await readCodebuddyStatus(probe);

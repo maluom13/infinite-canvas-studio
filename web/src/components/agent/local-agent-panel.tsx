@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button, Tooltip } from "antd";
 import dayjs from "dayjs";
-import { Bot, History, MessageSquare, PanelRightClose, PlugZap, Plus, Sparkles, Terminal } from "lucide-react";
+import { Bot, History, MessageSquare, Orbit, PanelRightClose, PlugZap, Plus, Sparkles, Terminal } from "lucide-react";
+import { ExternalChat } from "./external-chat";
 import { AgentAvatar, useAgentAvatarPicker } from "@/components/agent/agent-avatar";
 import { useTranslation } from "react-i18next";
 
@@ -1635,6 +1636,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 items={[
                     { value: "chat", label: t("agent.panel.chat"), icon: <MessageSquare className="size-3.5" /> },
                     { value: "workbuddy", label: "WorkBuddy", icon: <Bot className="size-3.5" /> },
+                    { value: "external", label: "外接", icon: <Orbit className="size-3.5" /> },
                     { value: "history", label: t("agent.panel.history"), icon: <History className="size-3.5" />, count: threads.length + workbuddyThreads.length },
                     { value: "skills", label: t("agent.panel.skills"), icon: <Sparkles className="size-3.5" />, count: skillCount },
                     { value: "log", label: t("agent.panel.logs"), icon: <Terminal className="size-3.5" />, count: eventLogs.length },
@@ -1649,11 +1651,11 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 }}
                 right={
                     <>
-                        <Tooltip title={t("agent.history.newThread")} placement="bottom">
+                        {activeTab !== "external" && <Tooltip title={t("agent.history.newThread")} placement="bottom">
                             <Button size="small" type="text" className="!h-8 !w-8 !min-w-8 !px-0 @min-[560px]:!w-auto @min-[560px]:!min-w-0 @min-[560px]:!px-[7px]" aria-label={t("agent.history.newThread")} disabled={!connected || loadingThreads || sending || waiting || conversationBusy} icon={<Plus className="size-3.5" />} onClick={() => { if (activeTab === "workbuddy") startNewWorkbuddyThread(); else void startNewThread(); }}>
                                 <span className="hidden @min-[560px]:inline">{t("agent.history.newThread")}</span>
                             </Button>
-                        </Tooltip>
+                        </Tooltip>}
                         <Tooltip title={t("agent.panel.collapse")}>
                             <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" aria-label={t("agent.panel.collapseLabel")} style={{ color: theme.node.muted }} icon={<PanelRightClose className="size-4" />} onClick={closePanel} />
                         </Tooltip>
@@ -1661,7 +1663,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 }
             />
 
-            {activeTab === "setup" ? (
+            <ExternalChat visible={activeTab === "external"} />
+            {activeTab === "external" ? null : activeTab === "setup" ? (
                 <AgentConnectView
                     theme={theme}
                     url={url}

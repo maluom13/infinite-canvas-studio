@@ -40,7 +40,7 @@ export type AgentConversationState = {
     sourceClientId?: string;
     error?: string;
 };
-export type AgentPanelTab = "chat" | "workbuddy" | "setup" | "history" | "skills" | "log";
+export type AgentPanelTab = "chat" | "workbuddy" | "external" | "setup" | "history" | "skills" | "log";
 
 const CONNECT_TIMEOUT_MS = 6000;
 let agentSource: EventSource | null = null;
@@ -75,6 +75,7 @@ type AgentStore = {
     workspacePath: string;
     loadingThreads: boolean;
     activeTab: AgentPanelTab;
+    externalEngine: "antigravity" | "relay";
     confirmTools: boolean;
     permissionMode: AgentPermissionMode;
     models: AgentModel[];
@@ -134,6 +135,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     workspacePath: "",
     loadingThreads: false,
     activeTab: "setup",
+    externalEngine: "antigravity",
     confirmTools: false,
     permissionMode: typeof window === "undefined" ? "request" : (localStorage.getItem("canvas-agent-permission-mode") as AgentPermissionMode) || "request",
     models: [],

@@ -8,6 +8,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { readAgentEngine, writeAgentEngine, type AgentEngine } from "@/lib/agent/agent-engine";
 import { CodexAccount } from "./codex-account";
 import { WorkbuddyAccount } from "./workbuddy-account";
+import { useAgentStore } from "@/stores/use-agent-store";
 
 const AGENT_PLUGIN_REMOVE_COMMAND = "codex plugin remove infinite-canvas";
 const AGENT_MCP_REMOVE_COMMAND = "codex mcp remove infinite-canvas";
@@ -38,6 +39,7 @@ export function AgentConnectView({
     const { t } = useTranslation();
     const { message } = App.useApp();
     const [engine, setEngine] = useState<AgentEngine>(() => readAgentEngine());
+    const setAgentState = useAgentStore((state) => state.setAgentState);
     const changeEngine = (value: AgentEngine) => {
         setEngine(value);
         writeAgentEngine(value);
@@ -93,6 +95,11 @@ export function AgentConnectView({
                             { label: "WorkBuddy", value: "workbuddy" },
                         ]}
                     />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: theme.node.muted }}>
+                    外接助手
+                    <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "antigravity" })}>Google 反重力</Button>
+                    <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "relay" })}>反代</Button>
                 </div>
                 {engine === "codex" ? <CodexAccount theme={theme} /> : <WorkbuddyAccount url={url} token={token} theme={theme} />}
                 <div>
