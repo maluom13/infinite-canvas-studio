@@ -5,6 +5,11 @@ description: Implemented changes that still need manual verification
 
 # Pending Tests
 
+## v0.24.06
+
+- 重启画布后在 Agent → WorkBuddy 点「重新登录 WorkBuddy」，完成真实扫码。弹窗被拦截时应可手动打开登录页。在连接设置验证后切回聊天，刷新状态应保留验证结果，切换标签不调用模型。
+- 用有 401 和 error_during_execution 的历史会话检查「取回上条」，核对原文和素材后手动发送，确认只产生一次请求。另一账号登录时核对上个账号的迟到结果不会覆盖新状态。
+
 ## v0.24.05
 
 - 在 Agent 的 WorkBuddy 标签中验证登录。遇到 401 时应显示重新登录入口，扫码后点「验证登录」。用「取回上条」恢复未获回复的文字，确认不会自动发送或覆盖正在写的内容。

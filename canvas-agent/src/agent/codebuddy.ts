@@ -12,6 +12,7 @@ import { createAgentLogWriter } from "../utils/agent-runtime.js";
 import { logger } from "../utils/logger.js";
 import { errorMessage } from "../utils/value.js";
 import type { AgentEmit } from "./types.js";
+import { createWorkbuddyLogin } from "./codebuddy-login.js";
 import { AUTH_FAILED_MESSAGE, PROBE_FAILED_MESSAGE, isLoginError, isLoginReply, parseLoginProbe, resultLoginFailed } from "./codebuddy-result.js";
 export { resultLoginFailed, AUTH_FAILED_MESSAGE } from "./codebuddy-result.js";
 
@@ -19,7 +20,7 @@ export { resultLoginFailed, AUTH_FAILED_MESSAGE } from "./codebuddy-result.js";
 export type CodebuddyRuntime = { nodePath: string; cliPath: string };
 
 /** WorkBuddy 账号与 CLI 的可用状态。 */
-export type CodebuddyStatus = { installed: boolean; loggedIn: boolean; cliPath: string; version: string; account: string; error: string };
+export type CodebuddyStatus = { installed: boolean; loggedIn: boolean; verified: boolean; cliPath: string; version: string; account: string; error: string };
 
 /** 一次 WorkBuddy 对话执行的参数。 */
 export type CodebuddyRunOptions = { cwd?: string; model?: string; permissionMode?: string; messageText?: string; threadId?: string; resumeSessionId?: string; onSession?: (sessionId: string) => void; onAnswer?: (text: string) => void };
@@ -31,14 +32,14 @@ const DEFAULT_THREAD_ID = "workbuddy:main";
 const FALLBACK_MODEL = "deepseek-v4.1-flash";
 const NODE_MIN_VERSION = "18.20.8";
 const SERVE_PORT_BASE = 18620;
-const CREDENTIAL_FILES = [".credentials.json", "credentials.json", "auth.json", "session.json", "config.json"];
+const CREDENTIAL_FILES = [".credentials.json", "credentials.json", "auth.json", "session.json"];
 
 let cachedRuntime: CodebuddyRuntime | null | undefined;
 let cachedVersion: string | null = null;
 let modelLoad: Promise<CodebuddyModel[]> | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 let currentChild: ChildProcess | null = null;
-let loginCheck: Promise<string> | undefined;
+const login = createWorkbuddyLogin(sessionStamp);
 
 const execFileAsync = promisify(execFile);
 
@@ -54,24 +55,9 @@ export function resolveCodebuddyRuntime(force = false): CodebuddyRuntime | null 
 /** 读取 WorkBuddy 引擎的安装、登录与账号状态。 */
 export async function readCodebuddyStatus(probe = false): Promise<CodebuddyStatus> {
     const runtime = resolveCodebuddyRuntime();
-    if (!runtime) return { installed: false, loggedIn: false, cliPath: "", version: "", account: "", error: "" };
-    // 重新登录后凭据文件会刷新，之前的失败缓存立即失效，不必再等满 30 分钟
-    if (authFailedAt && fileMtime(cliAuthFile()) > authFailedAt) authFailedAt = 0;
-    const state = readAccountState();
-    const status: CodebuddyStatus = { installed: true, loggedIn: state.loggedIn, cliPath: runtime.cliPath, version: runtimeVersion(runtime), account: state.account, error: state.error };
-    // 30 分钟内刚因未登录失败过，直接按不可用处理，避免再让用户白跑一轮
-    if (status.loggedIn && Date.now() - authFailedAt < 30 * 60 * 1000) {
-        status.loggedIn = false;
-        status.error = AUTH_FAILED_MESSAGE;
-    }
-    if (probe) {
-        loginCheck ??= probeLogin(runtime).finally(() => { loginCheck = undefined; });
-        status.error = await loginCheck;
-        status.loggedIn = !status.error;
-        if (!status.error) authFailedAt = 0;
-        if (status.error === AUTH_FAILED_MESSAGE) authFailedAt = Date.now();
-    }
-    return status;
+    if (!runtime) return { installed: false, loggedIn: false, verified: false, cliPath: "", version: "", account: "", error: "" };
+    const state = probe ? await login.verify(() => probeLogin(runtime)) : login.status();
+    return { installed: true, cliPath: runtime.cliPath, version: runtimeVersion(runtime), account: "", ...state };
 }
 
 /** CLI 里模型 ID 对应的中文名，取自 WorkBuddy 模型设置页。 */
@@ -173,6 +159,7 @@ export function runCodebuddyText(prompt: string, timeoutMs = 120000): Promise<st
     if (!runtime) return Promise.reject(new Error("未找到 WorkBuddy 内置的 CodeBuddy CLI"));
     // defaultModel() 返回空串表示账号里没有兜底模型，此时交给 CLI 用自身默认模型。
     const model = defaultModel();
+    const recordLogin = login.beginRequest();
     const args = [runtime.cliPath, "-p", "--output-format", "text", "--max-turns", "1", ...(model ? ["--model", model] : []), prompt];
     return new Promise((resolve, reject) => {
         const child = spawn(runtime.nodePath, args, { env: buildEnv(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -199,7 +186,7 @@ export function runCodebuddyText(prompt: string, timeoutMs = 120000): Promise<st
             clearTimeout(timer);
             const text = out.trim();
             if (isLoginReply(text) || isLoginError(err)) {
-                authFailedAt = Date.now();
+                recordLogin(false);
                 return reject(new Error(AUTH_FAILED_MESSAGE));
             }
             if (code === 0 && text) return resolve(text);
@@ -284,7 +271,8 @@ export async function openCodebuddyLogin(): Promise<WorkbuddyLoginResult> {
             const url = String(data.authUrl || data.auth_url || data.url || data.loginUrl || payload?.authUrl || payload?.url || "").trim();
             if (url) {
                 // 由前端打开唯一一个标签页，避免服务端和前端各弹一个浏览器窗口
-                logger.info("Generated WorkBuddy login URL", { url: url.split("?")[0], attempt });
+                login.startLogin();
+                logger.info("Generated WorkBuddy login URL", { attempt });
                 return { url };
             }
             const rawError = payload?.error;
@@ -306,6 +294,7 @@ export async function openCodebuddyLogin(): Promise<WorkbuddyLoginResult> {
     // 访问密码只在服务端使用，不返回给浏览器页面。
     const localUrl = `http://127.0.0.1:${bridge.port}/?password=${encodeURIComponent(bridge.password)}`;
     if (openExternalBrowser(localUrl)) {
+        login.startLogin();
         const version = runtimeVersion(runtime);
         const outdated = Boolean(version) && compareVersion(version, ACCOUNT_LOGIN_MIN_VERSION) < 0;
         logger.info("Opened CodeBuddy local login page as fallback", { port: bridge.port, version, outdated });
@@ -330,7 +319,7 @@ async function runTurnNow(prompt: string, emit: AgentEmit, options: CodebuddyRun
     }
     const threadId = options.threadId || DEFAULT_THREAD_ID;
     const turnId = `workbuddy-${Date.now()}`;
-    const ctx: TurnContext = { emit, threadId, turnId, streamed: new Map(), completed: new Set(), toolNames: new Map(), started: false, onSession: options.onSession, onAnswer: options.onAnswer };
+    const ctx: TurnContext = { recordLogin: login.beginRequest(), emit, threadId, turnId, streamed: new Map(), completed: new Set(), toolNames: new Map(), started: false, onSession: options.onSession, onAnswer: options.onAnswer };
     const args = buildArgs(runtime, fullPrompt, options);
     logger.info("CodeBuddy turn started", { threadId, turnId, model: options.model || "default", promptLength: fullPrompt.length, cwd: options.cwd || process.cwd() });
     let child: ChildProcess;
@@ -404,8 +393,7 @@ function failureDetail(text: string) {
     return (hit || lines[lines.length - 1] || "").slice(0, 300);
 }
 
-type TurnContext = { emit: AgentEmit; threadId: string; turnId: string; streamed: Map<number, string>; completed: Set<string>; toolNames: Map<string, string>; started: boolean; finished?: boolean; authFailed?: boolean; quotaExceeded?: boolean; sessionId?: string; onSession?: (sessionId: string) => void; onAnswer?: (text: string) => void };
-
+type TurnContext = { recordLogin: (success: boolean) => void; emit: AgentEmit; threadId: string; turnId: string; streamed: Map<number, string>; completed: Set<string>; toolNames: Map<string, string>; started: boolean; finished?: boolean; authFailed?: boolean; quotaExceeded?: boolean; sessionId?: string; onSession?: (sessionId: string) => void; onAnswer?: (text: string) => void };
 
 /** 模型额度耗尽时的提示：CLI 会按 retry-after 长时间重试，直接换模型更快。 */
 const QUOTA_EXCEEDED_MESSAGE = "所选模型额度已用尽（429），请在输入框上方换一个模型再试，例如 DeepSeek-V4.1-Flash。";
@@ -417,14 +405,11 @@ function quotaExhausted(text: string) {
     return /status=429[\s\S]{0,400}?retry-after=(\d{6,})ms/i.test(text);
 }
 
-/** 最近一次因未登录失败的时间：短时间内直接按未登录处理，避免反复撞墙。 */
-let authFailedAt = 0;
-
 /** 只提示一次未登录，避免同一轮刷屏。 */
 function markAuthFailed(ctx: TurnContext) {
     if (ctx.authFailed) return;
     ctx.authFailed = true;
-    authFailedAt = Date.now();
+    ctx.recordLogin(false);
     // 由 turn.completed 通知对应会话，避免向其他引擎重复广播。
 }
 
@@ -546,7 +531,7 @@ function handleResult(event: StreamEvent, ctx: TurnContext) {
     }
     // 记录本轮回答，供历史会话回看
     if (!failed) {
-        authFailedAt = 0;
+        ctx.recordLogin(true);
         const answer = resultText.trim() || [...ctx.streamed.values()].join("\n\n").trim();
         if (answer) ctx.onAnswer?.(answer);
     }
@@ -616,10 +601,9 @@ export function buildEnv() {
     const runtime = resolveCodebuddyRuntime();
     const liteBundle = runtime ? path.join(path.dirname(runtime.cliPath), "..", "dist", "codebuddy-lite-wb.mjs") : "";
     if (!env.CODEBUDDY_FORCE_LITE_WB_BUNDLE && liteBundle && isFile(liteBundle)) env.CODEBUDDY_FORCE_LITE_WB_BUNDLE = "1";
-    // 关键：CLI 跑在独立 home 里。桌面版会周期性把真实 profile 下的凭据重新加密，
-    // 而它只扫自己的数据目录，碰不到这份独立副本，CLI 因此可以长期保持登录。
+    // 登录、验证和对话共用同一 CLI 目录。由 WorkBuddy 管理登录记录。
     const cliHome = cliHomeDir();
-    syncCliCredential();
+    fs.mkdirSync(path.join(cliHome, "AppData", "Roaming"), { recursive: true });
     env.USERPROFILE = cliHome;
     env.HOME = cliHome;
     env.LOCALAPPDATA = path.join(cliHome, "AppData", "Local");
@@ -903,13 +887,7 @@ function runtimeVersion(runtime: CodebuddyRuntime) {
     return cachedVersion;
 }
 
-/** 明文凭据备份放在 canvas-agent 自己的私有工作区，不写进桌面版目录。 */
-function credentialBackupFile() {
-    const home = process.env.CANVAS_AGENT_HOME || path.join(os.tmpdir(), "canvas-agent");
-    return path.join(home, "workbuddy-credentials-plaintext.json");
-}
-
-/** CLI 的独立 home：桌面版 at-rest 加密只作用于真实 profile，不会碰这里。 */
+/** 画布中 WorkBuddy CLI 的工作目录。 */
 function cliHomeDir() {
     const home = process.env.CANVAS_AGENT_HOME || path.join(os.tmpdir(), "canvas-agent");
     return path.join(home, "wb-cli-home");
@@ -920,168 +898,18 @@ function cliAuthFile() {
     return path.join(cliHomeDir(), "AppData", "Local", "CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info");
 }
 
-/** 是否是一份可直接使用的明文凭据。 */
-function isPlaintextCredential(file: string) {
-    if (!isFile(file)) return false;
-    try {
-        const raw = fs.readFileSync(file, "utf8");
-        return !raw.includes("$wbEncrypted") && /"accessToken"\s*:\s*"eyJ/.test(raw);
-    } catch {
-        return false;
-    }
-}
-
-/** 从凭据里取展示用账号名，取不到就退回 uid。 */
-function credentialAccount(file: string) {
-    try {
-        const data = JSON.parse(fs.readFileSync(file, "utf8")) as { account?: { nickname?: string; phoneNumber?: string; uid?: string } };
-        return String(data.account?.nickname || data.account?.phoneNumber || data.account?.uid || "");
-    } catch {
-        return "";
-    }
-}
-
-/** 共享凭据还是明文时留一份备份，作为独立 home 的凭据来源。 */
-function syncCredentialBackup() {
-    const target = sharedCredentialFiles().find((file) => isFile(file));
-    if (!target) return;
-    try {
-        const raw = fs.readFileSync(target, "utf8");
-        if (!/"accessToken"\s*:\s*"eyJ/.test(raw) || raw.includes("$wbEncrypted")) return;
-        fs.mkdirSync(path.dirname(credentialBackupFile()), { recursive: true });
-        fs.writeFileSync(credentialBackupFile(), raw, { mode: 0o600 });
-    } catch (error) {
-        logger.debug("WorkBuddy credential backup failed", { error: errorMessage(error) });
-    }
-}
-
-/**
- * 把明文凭据铺进 CLI 独立 home。
- * 独立登录后保留 CLI 的会话，避免每次探测都用旧备份覆盖。
- */
-function syncCliCredential() {
-    const target = cliAuthFile();
-    if (isPlaintextCredential(target)) return true;
-    syncCredentialBackup();
-    try {
-        fs.mkdirSync(path.join(cliHomeDir(), "AppData", "Roaming"), { recursive: true });
-        const sources = [...sharedCredentialFiles(), credentialBackupFile()].filter(isPlaintextCredential);
-        if (!sources.length) return isPlaintextCredential(target);
-        const newest = sources.reduce((left, right) => (fileMtime(right) > fileMtime(left) ? right : left));
-        const needsCopy = !isPlaintextCredential(target) || fileMtime(newest) > fileMtime(target) + 1000;
-        if (needsCopy) {
-            fs.mkdirSync(path.dirname(target), { recursive: true });
-            fs.copyFileSync(newest, target);
-            fs.chmodSync(target, 0o600);
-            logger.info("Synced WorkBuddy credentials into CLI home", { bytes: fileSize(target) });
-        }
-        syncCredentialMeta(path.dirname(target));
-        return true;
-    } catch (error) {
-        logger.debug("WorkBuddy credential sync failed", { error: errorMessage(error) });
-        return isPlaintextCredential(target);
-    }
-}
-
-/** 凭据旁的 observation 元数据缺失时从共享目录补一份，CLI 用它判断账号身份。 */
-function syncCredentialMeta(dir: string) {
-    try {
-        if (fs.readdirSync(dir).some((name) => name.endsWith(".observation.json"))) return;
-        for (const source of sharedCredentialFiles()) {
-            const sourceDir = path.dirname(source);
-            const name = fs.readdirSync(sourceDir).find((item) => item.endsWith(".observation.json"));
-            if (!name) continue;
-            fs.copyFileSync(path.join(sourceDir, name), path.join(dir, name));
-            return;
-        }
-    } catch (error) {
-        logger.debug("WorkBuddy credential meta sync failed", { error: errorMessage(error) });
-    }
-}
-
-/** 通过本地凭证文件推断登录状态，避免每次查询都消耗一次模型调用。 */
-function readAccountState() {
-    // CLI 实际读的是独立 home，以这里为准，状态才和真实可用性一致
-    syncCliCredential();
-    const isolated = cliAuthFile();
-    if (isPlaintextCredential(isolated)) return { loggedIn: true, account: credentialAccount(isolated), error: "" };
-    const blocked = credentialReadBlocked();
-    if (blocked) return { loggedIn: false, account: "", error: "WorkBuddy 凭据已加密，当前 CLI 无法解密，请点「重新登录 WorkBuddy」重新扫码。" };
-    // 独立 home 里没有可用凭据时，CLI 一定跑不通，不再用「文件存在」冒充已登录
-    const home = process.env.CODEBUDDY_HOME || path.join(os.homedir(), ".codebuddy");
-    for (const name of CREDENTIAL_FILES) {
-        const file = path.join(home, name);
-        if (!isFile(file)) continue;
+/** 仅检查文件元数据以识别会话变动，不读取、复制或回写账号凭据。 */
+function sessionStamp() {
+    const home = process.env.CODEBUDDY_CONFIG_DIR || process.env.CODEBUDDY_HOME || path.join(os.homedir(), ".codebuddy");
+    const files = [cliAuthFile(), ...CREDENTIAL_FILES.map((name) => path.join(home, name))];
+    return files.map((file, index) => {
         try {
-            const raw = fs.readFileSync(file, "utf8");
-            if (!/token|credential|session|access/i.test(raw)) continue;
-            const data = JSON.parse(raw) as Record<string, unknown>;
-            const account = [data.email, data.userName, data.nickname, data.userId].map((value) => (typeof value === "string" ? value : "")).find(Boolean) || "";
-            return { loggedIn: true, account, error: "" };
+            const stat = fs.statSync(file);
+            return stat.isFile() && stat.size ? `${index}:${stat.mtimeMs}:${stat.size}` : "";
         } catch {
-            continue;
+            return "";
         }
-    }
-    return { loggedIn: false, account: "", error: "" };
-}
-
-/** 检测 at-rest 凭据解密失败登记：CLI 读不到加密凭据时会写在这里，且比凭据文件更新。 */
-function credentialReadBlocked() {
-    // 独立 home 里有明文凭据时，桌面版的加密失败登记与 CLI 无关
-    if (isPlaintextCredential(cliAuthFile())) return false;
-    const local = process.env.LOCALAPPDATA;
-    if (!local) return false;
-    const securityDir = path.join(local, "CodeBuddyExtension", "Data", "Public", "security");
-    const registry = path.join(securityDir, "at-rest-failures-v1.json");
-    try {
-        const data = JSON.parse(fs.readFileSync(registry, "utf8")) as { entries?: Array<{ resourceId?: string; processRole?: string; category?: string; lastFailureAt?: number }> };
-        const blocked = (data.entries || []).filter((entry) => entry.resourceId === "auth/workbuddy-desktop.info" && ["cbc", "sidecar"].includes(String(entry.processRole || "")) && ["missing-key", "invalid-key", "safe-storage", "unavailable"].includes(String(entry.category || "")));
-        if (!blocked.length) return false;
-        // 凭据已经是明文时，历史加密失败登记对 CLI 不再有影响
-        const target = sharedCredentialFiles().find((file) => isFile(file));
-        if (target && !fs.readFileSync(target, "utf8").includes("$wbEncrypted")) return false;
-        // 登录成功后凭据文件会更新；登记早于凭据文件则视为已恢复
-        const credentialTime = credentialUpdatedAt();
-        return blocked.some((entry) => Number(entry.lastFailureAt || 0) > credentialTime);
-    } catch {
-        return false;
-    }
-}
-
-/** 共享凭据文件最近一次更新时间：晚于失败登记时说明用户已重新登录。 */
-function credentialUpdatedAt() {
-    return Math.max(...sharedCredentialFiles().map((file) => fileMtime(file)), fileMtime(cliAuthFile()), 0);
-}
-
-function fileMtime(file: string) {
-    try {
-        return fs.statSync(file).mtimeMs;
-    } catch {
-        return 0;
-    }
-}
-
-/** WorkBuddy 桌面版与 CLI 共用的凭据文件（登录一次两边都生效）。 */
-function sharedCredentialFiles() {
-    const local = process.env.LOCALAPPDATA;
-    if (!local) return [];
-    const dir = path.join(local, "CodeBuddyExtension", "Data", "Public", "auth");
-    try {
-        return fs
-            .readdirSync(dir)
-            .filter((name) => name.endsWith(".info"))
-            .map((name) => path.join(dir, name));
-    } catch {
-        return [];
-    }
-}
-
-function fileSize(file: string) {
-    try {
-        return fs.statSync(file).size;
-    } catch {
-        return 0;
-    }
+    }).filter(Boolean).join("|");
 }
 
 /** 用对话默认模型异步校验，避免验证期间阻塞画布连接。 */

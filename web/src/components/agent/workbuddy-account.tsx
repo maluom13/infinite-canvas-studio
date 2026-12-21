@@ -1,99 +1,27 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect } from "react";
 import { App, Button } from "antd";
 import { useTranslation } from "react-i18next";
 
+import { useWorkbuddyLogin } from "@/hooks/use-workbuddy-login";
 import { canvasThemes } from "@/lib/canvas-theme";
 
-type WorkbuddyStatus = { installed: boolean; loggedIn: boolean; verified?: boolean; cliPath: string; version: string; account: string; error: string };
 type ConnectTheme = (typeof canvasThemes)[keyof typeof canvasThemes];
 
 /** WorkBuddy 账号卡片：展示本机 CodeBuddy CLI 状态并触发一次登录。 */
 export function WorkbuddyAccount({ url, token, theme }: { url: string; token: string; theme: ConnectTheme }) {
     const { t } = useTranslation();
-    const { message, modal } = App.useApp();
-    const [status, setStatus] = useState<WorkbuddyStatus | null>(null);
-    const [loading, setLoading] = useState(false);
-    const [probing, setProbing] = useState(false);
-
-    const request = useCallback(
-        async (path: string, init?: RequestInit) => {
-            const base = url.replace(/\/$/, "");
-            const response = await fetch(`${base}${path}`, {
-                ...init,
-                headers: { "content-type": "application/json", "x-canvas-agent-token": token, ...(init?.headers || {}) },
-                cache: "no-store",
-            });
-            const body = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
-            return body as WorkbuddyStatus;
-        },
-        [url, token],
-    );
-
-    const refresh = useCallback(
-        async (probe = false) => {
-            if (!url || !token) {
-                setStatus({ installed: false, loggedIn: false, cliPath: "", version: "", account: "", error: t("agent.workbuddy.needConnect") });
-                return;
-            }
-            if (probe) setProbing(true);
-            else setLoading(true);
-            try {
-                const next = await request(`/agent/workbuddy/status${probe ? "?probe=1" : ""}`);
-                setStatus(next);
-                if (probe && next.loggedIn && !next.verified) message.warning("请重启画布后再验证 WorkBuddy 登录。");
-            } catch (error) {
-                setStatus({ installed: false, loggedIn: false, cliPath: "", version: "", account: "", error: error instanceof Error ? error.message : t("agent.workbuddy.readFailed") });
-            } finally {
-                if (probe) setProbing(false);
-                else setLoading(false);
-            }
-        },
-        [request, url, token, t, message],
-    );
+    const { modal } = App.useApp();
+    const { status, action, run } = useWorkbuddyLogin();
+    const pendingLoginUrl = status?.loginUrl;
+    const ready = Boolean(url && token);
 
     useEffect(() => {
-        void refresh();
-    }, [refresh]);
-
-    const [loggingIn, setLoggingIn] = useState(false);
-    const [pendingLoginUrl, setPendingLoginUrl] = useState("");
-    const openLoginPage = async () => {
-        // 连点会重复启动登录流程，几个流程互相抢 state，最后一个反而拿不到地址。
-        if (loggingIn) return;
-        setLoggingIn(true);
-        setPendingLoginUrl("");
-        try {
-            const body = (await request("/agent/workbuddy/login", { method: "POST", body: "{}" })) as unknown as { url?: string; openedLocally?: boolean; hint?: string };
-            if (!body?.url && body?.openedLocally) {
-                message.info({ content: body.hint || t("agent.workbuddy.loginHint"), duration: 15 });
-                return;
-            }
-            // 没有地址时不能说「已打开」，否则用户对着一个没开的页面等扫码
-            if (!body?.url) {
-                message.warning(t("agent.workbuddy.readFailed"));
-                return;
-            }
-            setPendingLoginUrl(body.url);
-            const popup = window.open(body.url, "_blank");
-            if (!popup) {
-                message.warning({ content: "浏览器拦截了登录弹窗，请点下方「手动打开登录页」完成扫码，再点「验证登录」", duration: 12 });
-            } else {
-                message.success({ content: t("agent.panel.workbuddyLoginOpened"), duration: 8 });
-            }
-        } catch (error) {
-            message.error({
-                content: error instanceof Error ? error.message : t("agent.workbuddy.readFailed"),
-                duration: 12,
-            });
-        } finally {
-            setLoggingIn(false);
-        }
-    };
+        if (url && token) void run("refresh");
+    }, [run, url, token]);
 
     const login = () => {
         if (!status?.loggedIn) {
-            void openLoginPage();
+            void run("login");
             return;
         }
         modal.confirm({
@@ -101,12 +29,12 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
             content: t("agent.workbuddy.switchConfirmText"),
             okText: t("agent.workbuddy.continueSwitch"),
             cancelText: t("agent.workbuddy.cancel"),
-            onOk: () => void openLoginPage(),
+            onOk: () => void run("login"),
         });
     };
 
-    const statusText = !status ? t("agent.workbuddy.checking") : !status.installed ? t("agent.workbuddy.notInstalled")
-        : status.verified ? "登录验证通过" : status.loggedIn ? "有登录记录，可点「验证登录」实测" : t("agent.workbuddy.notLoggedIn");
+    const statusText = !ready ? t("agent.workbuddy.needConnect") : !status ? t("agent.workbuddy.checking") : !status.installed && status.error ? "连接异常" : !status.installed ? t("agent.workbuddy.notInstalled")
+        : status.verified ? "上次登录验证通过" : status.loggedIn ? "有登录记录，待验证" : t("agent.workbuddy.notLoggedIn");
     const okColor = "#16a34a";
     const dangerColor = "#dc2626";
     const dotColor = !status?.installed ? theme.node.muted : status.verified ? okColor : "#d97706";
@@ -136,11 +64,11 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
                 </div>
             ) : null}
             {status?.error ? (
-                <div className="mt-2 text-xs" style={{ color: dangerColor }}>
+                <div className="mt-2 text-xs" style={{ color: pendingLoginUrl ? theme.node.text : dangerColor }}>
                     {status.error}
                 </div>
             ) : null}
-            {status && !status.installed ? (
+            {status && !status.installed && !status.error ? (
                 <div className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs leading-5 text-amber-700 dark:text-amber-300">
                     未检测到本机 WorkBuddy 客户端。如需使用 WorkBuddy，请先安装并打开一次 WorkBuddy 客户端，再点下方「刷新」。
                 </div>
@@ -148,21 +76,21 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
             {pendingLoginUrl ? (
                 <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 px-2.5 py-2 text-xs">
                     <a href={pendingLoginUrl} target="_blank" rel="noopener noreferrer" className="font-medium !text-blue-500 underline">
-                        点此手动打开 WorkBuddy 登录页
+                        手动打开登录页
                     </a>
                     <span style={{ color: theme.node.muted }}>（扫码完成后点下方「验证登录」）</span>
                 </div>
             ) : null}
             <div className="mt-3 flex flex-wrap gap-2">
                 {status?.installed ? (
-                    <Button type={status.loggedIn ? "default" : "primary"} size="small" loading={loggingIn} onClick={() => void login()}>
+                    <Button type={status.loggedIn ? "default" : "primary"} size="small" loading={action === "login"} disabled={action === "verify"} onClick={() => void login()}>
                         {status.loggedIn ? t("agent.workbuddy.switchAccount") : t("agent.workbuddy.login")}
                     </Button>
                 ) : null}
-                <Button size="small" loading={probing} onClick={() => void refresh(true)}>
+                <Button size="small" loading={action === "verify"} disabled={!ready || action === "login"} onClick={() => void run("verify")}>
                     {t("agent.workbuddy.verify")}
                 </Button>
-                <Button size="small" loading={loading} onClick={() => void refresh()}>
+                <Button size="small" loading={action === "refresh"} disabled={!ready || Boolean(action)} onClick={() => void run("refresh")}>
                     {t("agent.workbuddy.refresh")}
                 </Button>
             </div>

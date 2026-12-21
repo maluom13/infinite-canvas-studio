@@ -439,7 +439,7 @@ export function startHttpServer() {
     app.get("/agent/workbuddy/status", route(async (req, res) => {
         const probe = req.query.probe === "1";
         const status = await readCodebuddyStatus(probe);
-        res.json({ ok: true, ...status, verified: probe && status.loggedIn });
+        res.set("Cache-Control", "no-store").json({ ok: true, ...status });
     }));
     app.get("/agent/workbuddy/models", route(async (_req, res) => {
         res.json({ ok: true, data: await listCodebuddyModels() });

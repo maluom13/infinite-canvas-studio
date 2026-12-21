@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { WorkbuddyStatus } from "@/services/api/workbuddy";
 import i18n from "@/i18n";
 
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
@@ -81,7 +82,8 @@ type AgentStore = {
     reasoningEffort: AgentReasoningEffort | "";
     workbuddyModels: AgentModel[];
     workbuddyModel: string;
-    workbuddyStatus: { installed: boolean; loggedIn: boolean; error: string } | null;
+    workbuddyStatus: WorkbuddyStatus | null;
+    workbuddyRequest: { action: "login" | "verify" | "refresh" } | null;
     activity: string;
     conversation: AgentConversationState;
     bootstrapStatus: AgentBootstrapStatus | null;
@@ -140,6 +142,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     workbuddyModels: [],
     workbuddyModel: typeof window === "undefined" ? "" : localStorage.getItem("canvas-workbuddy-model") || "",
     workbuddyStatus: null,
+    workbuddyRequest: null,
     activity: i18n.t("agent.state.ready"),
     conversation: { revision: 0, conversationId: "", threadId: "", status: "idle", mcpStatuses: {} },
     bootstrapStatus: null,
@@ -147,7 +150,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     connectError: "",
     pendingTool: null,
     pendingApprovals: [],
-    setAgentState: (patch) => set(patch),
+    setAgentState: (patch) => {
+        if ((patch.url !== undefined && patch.url !== get().url) || (patch.token !== undefined && patch.token !== get().token)) {
+            set({ ...patch, workbuddyStatus: null, workbuddyRequest: null });
+        } else set(patch);
+    },
     openPanel: () => set({ panelOpen: true, panelMounted: true, panelClosing: false }),
     closePanel: () => {
         if (!get().panelMounted || get().panelClosing) return;
@@ -193,7 +200,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         agentSource = null;
         if (connectTimer) clearTimeout(connectTimer);
         connectTimer = null;
-        set({ enabled: false, connected: false, silentConnect: false, fragmentBootstrap: false, activity: i18n.t("agent.state.offline"), conversation: { revision: 0, conversationId: "", threadId: "", status: "idle", mcpStatuses: {} }, bootstrapStatus: null, mcpStartupStatuses: {}, ...patch });
+        set({ enabled: false, connected: false, workbuddyStatus: null, workbuddyRequest: null, silentConnect: false, fragmentBootstrap: false, activity: i18n.t("agent.state.offline"), conversation: { revision: 0, conversationId: "", threadId: "", status: "idle", mcpStatuses: {} }, bootstrapStatus: null, mcpStartupStatuses: {}, ...patch });
     },
     addMessage: (item) => set((state) => ({ messages: [...state.messages, item] })),
     addEventLog: (item) => set((state) => ({ eventLogs: [...state.eventLogs.slice(-160), item] })),
