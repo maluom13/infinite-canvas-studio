@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 
-type WorkbuddyStatus = { installed: boolean; loggedIn: boolean; cliPath: string; version: string; account: string; error: string };
+type WorkbuddyStatus = { installed: boolean; loggedIn: boolean; verified?: boolean; cliPath: string; version: string; account: string; error: string };
 type ConnectTheme = (typeof canvasThemes)[keyof typeof canvasThemes];
 
 /** WorkBuddy 账号卡片：展示本机 CodeBuddy CLI 状态并触发一次登录。 */
@@ -39,7 +39,9 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
             if (probe) setProbing(true);
             else setLoading(true);
             try {
-                setStatus(await request(`/agent/workbuddy/status${probe ? "?probe=1" : ""}`));
+                const next = await request(`/agent/workbuddy/status${probe ? "?probe=1" : ""}`);
+                setStatus(next);
+                if (probe && next.loggedIn && !next.verified) message.warning("请重启画布后再验证 WorkBuddy 登录。");
             } catch (error) {
                 setStatus({ installed: false, loggedIn: false, cliPath: "", version: "", account: "", error: error instanceof Error ? error.message : t("agent.workbuddy.readFailed") });
             } finally {
@@ -47,7 +49,7 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
                 else setLoading(false);
             }
         },
-        [request, url, token, t],
+        [request, url, token, t, message],
     );
 
     useEffect(() => {
@@ -103,10 +105,11 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
         });
     };
 
-    const statusText = !status ? t("agent.workbuddy.checking") : !status.installed ? t("agent.workbuddy.notInstalled") : status.loggedIn ? t("agent.workbuddy.loggedIn") : t("agent.workbuddy.notLoggedIn");
+    const statusText = !status ? t("agent.workbuddy.checking") : !status.installed ? t("agent.workbuddy.notInstalled")
+        : status.verified ? "登录验证通过" : status.loggedIn ? "有登录记录，可点「验证登录」实测" : t("agent.workbuddy.notLoggedIn");
     const okColor = "#16a34a";
     const dangerColor = "#dc2626";
-    const dotColor = !status ? theme.node.muted : !status.installed ? theme.node.muted : status.loggedIn ? okColor : "#d97706";
+    const dotColor = !status?.installed ? theme.node.muted : status.verified ? okColor : "#d97706";
 
     return (
         <section className="rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>

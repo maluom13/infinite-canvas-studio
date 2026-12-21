@@ -633,12 +633,16 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         try {
             // probe=1 会真实跑一次 CLI，用于刚恢复登录时复核，避免只看凭据文件造成误判
             const path = probe ? "/agent/workbuddy/status?probe=1" : "/agent/workbuddy/status";
-            const data = await fetchAgentJson<{ installed?: boolean; loggedIn?: boolean; error?: string }>(endpoint, token, path);
+            const data = await fetchAgentJson<{ installed?: boolean; loggedIn?: boolean; verified?: boolean; error?: string }>(endpoint, token, path);
             setAgentState({ workbuddyStatus: { installed: Boolean(data.installed), loggedIn: Boolean(data.loggedIn), error: String(data.error || "") } });
+            if (probe && data.loggedIn) {
+                if (data.verified) message.success("WorkBuddy 登录验证通过");
+                else message.warning("当前 Agent 只能确认有登录记录，重启画布后可验证实际连接。");
+            }
         } catch {
-            setAgentState({ workbuddyStatus: null });
+            if (probe) message.error("未能完成 WorkBuddy 验证，请检查本地 Agent 连接。");
         }
-    }, [endpoint, setAgentState, token]);
+    }, [endpoint, setAgentState, token, message]);
 
     const [workbuddyLoginBusy, setWorkbuddyLoginBusy] = useState(false);
     const [workbuddyVerifying, setWorkbuddyVerifying] = useState(false);
@@ -695,12 +699,12 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     // 登录态恢复后自动解锁输入框：停在 WorkBuddy 标签上也能自愈，无需手动刷新页面
     useEffect(() => {
-        if (!connected || !workbuddyStatus || workbuddyStatus.loggedIn) return;
+        if (!connected || !workbuddyStatus || workbuddyStatus.loggedIn || workbuddyVerifying) return;
         const timer = window.setInterval(() => {
             if (document.visibilityState === "visible") void loadWorkbuddyStatus();
         }, 60_000);
         return () => window.clearInterval(timer);
-    }, [connected, workbuddyStatus, loadWorkbuddyStatus]);
+    }, [connected, workbuddyStatus, workbuddyVerifying, loadWorkbuddyStatus]);
 
     useEffect(() => {
         if (!connected) return;
@@ -1272,6 +1276,10 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         if (event.type === "item.completed" && item?.type === "agent_message") {
             const id = String(item.id || `${turnId}:text`);
             const text = stringText(item.text);
+            if (!event.replayed && /^401 Unauthorized$/i.test(text.trim())) {
+                setAgentState({ workbuddyStatus: { installed: true, loggedIn: false, error: "WorkBuddy 登录态已失效，请重新登录后验证。" } });
+                return;
+            }
             if (current.workbuddyMessages.some((message) => message.id === id)) patchWorkbuddyMessage(id, { text, streamId: undefined });
             else pushWorkbuddyMessage({ id, itemId: id, turnId, role: "assistant", title: "WorkBuddy", text });
             return;
@@ -1291,7 +1299,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
         if (event.type === "agent_error") {
             const text = stringText(event.message);
-            if (/登录态不可用|Authentication required|登录凭据/i.test(text)) setAgentState({ workbuddyStatus: { installed: true, loggedIn: false, error: text } });
+            if (/登录态(?:不可用|已失效)|Authentication required|登录凭据|401 Unauthorized/i.test(text)) setAgentState({ workbuddyStatus: { installed: true, loggedIn: false, error: text } });
             setAgentState({ sending: false, waiting: false, activity: rt("processingFailed") });
             pushWorkbuddyMessage({ id: `${turnId}:error`, turnId, role: "error", title: rt("processingFailed"), text });
             return;
@@ -1301,8 +1309,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             setAgentState({ sending: false, waiting: false, activity: rt(failed ? "processingFailed" : "connected") });
             if (failed) {
                 const reason = stringText(event.error?.message);
-                if (/登录态不可用|Authentication required|登录凭据/i.test(reason)) setAgentState({ workbuddyStatus: { installed: true, loggedIn: false, error: reason } });
-                if (reason && sameThread) pushWorkbuddyMessage({ id: `${turnId}:failed`, turnId, role: "error", title: rt("processingFailed"), text: reason });
+                const authFailure = /登录态(?:不可用|已失效)|Authentication required|登录凭据|401 Unauthorized/i.test(reason);
+                if (reason === "error_during_execution" && current.workbuddyStatus?.loggedIn === false) return;
+                if (authFailure && !event.replayed) {
+                    setAgentState({ workbuddyStatus: { installed: true, loggedIn: false, error: reason } });
+                } else if (reason && sameThread) {
+                    pushWorkbuddyMessage({ id: `${turnId}:failed`, turnId, role: "error", title: rt("processingFailed"), text: reason });
+                }
             }
         }
     };
@@ -1644,6 +1657,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     };
 
     const activeWorkbuddyThread = workbuddyThreads.find((item) => item.id === workbuddyThreadId);
+    const lastRequest = workbuddyMessages.at(-1)?.role === "user" ? workbuddyMessages.at(-1)?.text : "";
     const workbuddyTitle = activeWorkbuddyThread?.title || workbuddyMessages.find((item) => item.role === "user")?.text.split("\n")[0].slice(0, 30) || t("agent.panel.workbuddyUntitled");
     const connectionStatus = t(connectError ? "agent.status.failed" : connected ? "agent.status.connected" : enabled ? "agent.status.connecting" : "agent.status.disconnected");    const connectionStatusColor = connectError ? "#dc2626" : connected ? "#16a34a" : enabled ? "#d97706" : theme.node.muted;
     const avatarPicker = useAgentAvatarPicker();
@@ -1757,6 +1771,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     <div className="mx-2 mb-1 flex min-w-0 items-center gap-1 rounded-xl border px-2 py-1 text-xs" style={{ borderColor: theme.node.stroke, background: theme.toolbar.panel, color: theme.node.muted }}>
                         <Bot className="size-3.5 shrink-0" />
                         <span className="min-w-0 flex-1 truncate" title={workbuddyTitle}>{workbuddyTitle}</span>
+                        {lastRequest && !prompt && !sending && !waiting &&
+                            <Button type="text" size="small" onClick={() => setAgentState({ prompt: lastRequest })}
+                                title="只恢复文字，请重新核对选中的画布素材">取回上条</Button>}
+                        {workbuddyStatus?.loggedIn && lastRequest && !sending && !waiting && <Button type="text" size="small"
+                            loading={workbuddyLoginBusy} disabled={!connected || workbuddyVerifying} onClick={() => void openWorkbuddyLogin()}>重新登录</Button>}
+                        {workbuddyStatus?.loggedIn && <Button size="small" type="text" loading={workbuddyVerifying}
+                            disabled={!connected || sending || waiting} onClick={() => void verifyWorkbuddyLogin()}>{t("agent.panel.workbuddyVerifyLogin")}</Button>}
                         <Tooltip title={t("agent.panel.workbuddyHistory")}>
                             <Button size="small" type="text" className="!h-6 !w-6 !min-w-6 !px-0" aria-label={t("agent.panel.workbuddyHistory")} icon={<History className="size-3.5" />} onClick={() => { setAgentState({ activeTab: "history" }); void loadThreads(); void loadWorkbuddyThreads(); }} />
                         </Tooltip>
@@ -1767,7 +1788,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     <AgentChatTimeline theme={theme} messages={workbuddyMessages} bootstrap={false} pendingTool={null} pendingApprovals={[]} sending={sending} waiting={waiting} onRejectTool={() => undefined} onApproveTool={() => undefined} onApprovalDecision={() => undefined} />
                     {workbuddyStatus && !workbuddyStatus.loggedIn ? (
                         <div className="mx-2 mb-1 rounded-xl border px-3 py-2 text-xs leading-5" style={{ borderColor: theme.node.stroke, background: theme.toolbar.panel, color: theme.node.muted }} role="status">
-                            {t("agent.panel.workbuddyUnavailable")}
+                            {workbuddyStatus.error || t("agent.panel.workbuddyUnavailable")}
                             <div className="mt-2 flex flex-wrap gap-2">
                                 <Button size="small" type="primary" loading={workbuddyLoginBusy} onClick={() => void openWorkbuddyLogin()}>{t("agent.panel.workbuddyRelogin")}</Button>
                                 <Button size="small" loading={workbuddyVerifying} onClick={() => void verifyWorkbuddyLogin()}>{t("agent.panel.workbuddyVerifyLogin")}</Button>

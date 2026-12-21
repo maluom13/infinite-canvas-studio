@@ -12,6 +12,8 @@ import { createAgentLogWriter } from "../utils/agent-runtime.js";
 import { logger } from "../utils/logger.js";
 import { errorMessage } from "../utils/value.js";
 import type { AgentEmit } from "./types.js";
+import { AUTH_FAILED_MESSAGE, PROBE_FAILED_MESSAGE, isLoginError, isLoginReply, parseLoginProbe, resultLoginFailed } from "./codebuddy-result.js";
+export { resultLoginFailed, AUTH_FAILED_MESSAGE } from "./codebuddy-result.js";
 
 /** WorkBuddy 内置 CodeBuddy CLI 的运行位置。 */
 export type CodebuddyRuntime = { nodePath: string; cliPath: string };
@@ -36,6 +38,7 @@ let cachedVersion: string | null = null;
 let modelLoad: Promise<CodebuddyModel[]> | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 let currentChild: ChildProcess | null = null;
+let loginCheck: Promise<string> | undefined;
 
 const execFileAsync = promisify(execFile);
 
@@ -49,11 +52,11 @@ export function resolveCodebuddyRuntime(force = false): CodebuddyRuntime | null 
 }
 
 /** 读取 WorkBuddy 引擎的安装、登录与账号状态。 */
-export function readCodebuddyStatus(probe = false): CodebuddyStatus {
+export async function readCodebuddyStatus(probe = false): Promise<CodebuddyStatus> {
     const runtime = resolveCodebuddyRuntime();
     if (!runtime) return { installed: false, loggedIn: false, cliPath: "", version: "", account: "", error: "" };
     // 重新登录后凭据文件会刷新，之前的失败缓存立即失效，不必再等满 30 分钟
-    if (authFailedAt && credentialUpdatedAt() > authFailedAt) authFailedAt = 0;
+    if (authFailedAt && fileMtime(cliAuthFile()) > authFailedAt) authFailedAt = 0;
     const state = readAccountState();
     const status: CodebuddyStatus = { installed: true, loggedIn: state.loggedIn, cliPath: runtime.cliPath, version: runtimeVersion(runtime), account: state.account, error: state.error };
     // 30 分钟内刚因未登录失败过，直接按不可用处理，避免再让用户白跑一轮
@@ -62,10 +65,11 @@ export function readCodebuddyStatus(probe = false): CodebuddyStatus {
         status.error = AUTH_FAILED_MESSAGE;
     }
     if (probe) {
-        const result = probeLogin(runtime);
-        status.loggedIn = result.loggedIn;
-        status.error = result.error;
-        if (result.account) status.account = result.account;
+        loginCheck ??= probeLogin(runtime).finally(() => { loginCheck = undefined; });
+        status.error = await loginCheck;
+        status.loggedIn = !status.error;
+        if (!status.error) authFailedAt = 0;
+        if (status.error === AUTH_FAILED_MESSAGE) authFailedAt = Date.now();
     }
     return status;
 }
@@ -194,8 +198,11 @@ export function runCodebuddyText(prompt: string, timeoutMs = 120000): Promise<st
         child.once("close", (code) => {
             clearTimeout(timer);
             const text = out.trim();
+            if (isLoginReply(text) || isLoginError(err)) {
+                authFailedAt = Date.now();
+                return reject(new Error(AUTH_FAILED_MESSAGE));
+            }
             if (code === 0 && text) return resolve(text);
-            if (/Authentication required|Please use \/login/i.test(err)) return reject(new Error(AUTH_FAILED_MESSAGE));
             if (quotaExhausted(err)) return reject(new Error(QUOTA_EXCEEDED_MESSAGE));
             reject(new Error(failureDetail(err) || `CodeBuddy CLI 退出码 ${code}`));
         });
@@ -340,7 +347,7 @@ async function runTurnNow(prompt: string, emit: AgentEmit, options: CodebuddyRun
         let buffer = "";
         let stderrTail = "";
         const raw = createAgentLogWriter((text) => {
-            if (/Authentication required|Please use \/login/i.test(text)) markAuthFailed(ctx);
+            if (isLoginError(text)) markAuthFailed(ctx);
             logger.debug("CodeBuddy stderr", { text: text.trim() });
         });
         // 中文等 UTF-8 多字节字符可能跨 chunk，用 decoder 保证不出现乱码。
@@ -371,9 +378,9 @@ async function runTurnNow(prompt: string, emit: AgentEmit, options: CodebuddyRun
             raw.flush();
             if (buffer.trim()) handleStreamLine(buffer, ctx);
             if (!ctx.finished) {
-                if (/Authentication required|Please use \/login/i.test(stderrTail)) markAuthFailed(ctx);
+                if (isLoginError(stderrTail)) markAuthFailed(ctx);
                 if (quotaExhausted(stderrTail)) ctx.quotaExceeded = true;
-                const failed = code !== 0;
+                const failed = code !== 0 || ctx.authFailed || ctx.quotaExceeded;
                 const detail = ctx.authFailed || ctx.quotaExceeded ? "" : failureDetail(stderrTail);
                 const message = ctx.authFailed ? AUTH_FAILED_MESSAGE : ctx.quotaExceeded ? QUOTA_EXCEEDED_MESSAGE : detail ? `WorkBuddy 执行失败（退出码 ${code}）：${detail}` : `CodeBuddy CLI 退出码 ${code}`;
                 emit("agent_event", { agent: "workbuddy", type: "turn.completed", status: failed ? "failed" : "completed", error: failed ? { message } : undefined, thread_id: threadId, turn_id: turnId });
@@ -399,8 +406,6 @@ function failureDetail(text: string) {
 
 type TurnContext = { emit: AgentEmit; threadId: string; turnId: string; streamed: Map<number, string>; completed: Set<string>; toolNames: Map<string, string>; started: boolean; finished?: boolean; authFailed?: boolean; quotaExceeded?: boolean; sessionId?: string; onSession?: (sessionId: string) => void; onAnswer?: (text: string) => void };
 
-/** CLI 未登录时的统一提示，避免把退出码糊给用户。 */
-const AUTH_FAILED_MESSAGE = "WorkBuddy 登录态已失效，请点输入框上方的「重新登录 WorkBuddy」扫码后再试。";
 
 /** 模型额度耗尽时的提示：CLI 会按 retry-after 长时间重试，直接换模型更快。 */
 const QUOTA_EXCEEDED_MESSAGE = "所选模型额度已用尽（429），请在输入框上方换一个模型再试，例如 DeepSeek-V4.1-Flash。";
@@ -420,7 +425,7 @@ function markAuthFailed(ctx: TurnContext) {
     if (ctx.authFailed) return;
     ctx.authFailed = true;
     authFailedAt = Date.now();
-    ctx.emit("agent_error", { message: AUTH_FAILED_MESSAGE });
+    // 由 turn.completed 通知对应会话，避免向其他引擎重复广播。
 }
 
 type StreamEvent = Record<string, unknown>;
@@ -434,7 +439,7 @@ function handleStreamLine(line: string, ctx: TurnContext) {
     try {
         event = JSON.parse(text) as StreamEvent;
     } catch {
-        if (/Authentication required|Please use \/login/i.test(text)) markAuthFailed(ctx);
+        if (isLoginError(text)) return markAuthFailed(ctx);
         ctx.emit("agent_event", { agent: "workbuddy", type: "raw", text });
         return;
     }
@@ -486,7 +491,7 @@ function handleAssistant(event: StreamEvent, ctx: TurnContext) {
             const value = String(block.text || "");
             if (!value) return;
             // CLI 未登录时会把提示当普通文本吐出来，转成统一提示，别原样渲染
-            if (/Authentication required|Please use \/login/i.test(value)) {
+            if (isLoginReply(value)) {
                 markAuthFailed(ctx);
                 return;
             }
@@ -525,7 +530,7 @@ function handleToolResult(event: StreamEvent, ctx: TurnContext) {
 /** 处理本次对话的最终结果事件。 */
 function handleResult(event: StreamEvent, ctx: TurnContext) {
     ctx.finished = true;
-    const failed = String(event.subtype || "") !== "success" || Boolean(event.is_error);
+    if (resultLoginFailed(event)) markAuthFailed(ctx);
     const usage = event.usage as StreamEvent | undefined;
     const resultText = String(event.result || "");
     const errorText = `${resultText} ${String(event.error || "")}`;
@@ -534,17 +539,19 @@ function handleResult(event: StreamEvent, ctx: TurnContext) {
         ctx.sessionId = sessionId;
         ctx.onSession?.(sessionId);
     }
-    if (/Authentication required|Please use \/login/i.test(errorText)) markAuthFailed(ctx);
     if (quotaExhausted(errorText)) ctx.quotaExceeded = true;
-    if (resultText && !ctx.streamed.size && !ctx.authFailed) {
+    const failed = event.subtype !== "success" || Boolean(event.is_error || ctx.authFailed || ctx.quotaExceeded);
+    if (resultText && !ctx.streamed.size && !failed) {
         ctx.emit("agent_event", { agent: "workbuddy", type: "item.completed", thread_id: ctx.threadId, turn_id: ctx.turnId, item: { id: `${ctx.turnId}:text:final`, type: "agent_message", text: resultText } });
     }
     // 记录本轮回答，供历史会话回看
-    if (!ctx.authFailed && !ctx.quotaExceeded) {
+    if (!failed) {
+        authFailedAt = 0;
         const answer = resultText.trim() || [...ctx.streamed.values()].join("\n\n").trim();
         if (answer) ctx.onAnswer?.(answer);
     }
-    const failureMessage = ctx.authFailed ? AUTH_FAILED_MESSAGE : ctx.quotaExceeded ? QUOTA_EXCEEDED_MESSAGE : String(event.error || event.subtype || "WorkBuddy 对话失败");
+    const failureMessage = ctx.authFailed ? AUTH_FAILED_MESSAGE : ctx.quotaExceeded ? QUOTA_EXCEEDED_MESSAGE
+        : failureDetail(String(event.error || "")) || "WorkBuddy 执行失败，请检查所选模型和网络后重试。";
     ctx.emit("agent_event", { agent: "workbuddy", type: "turn.completed", status: failed ? "failed" : "completed", ...(failed ? { error: { message: failureMessage } } : {}), ...(usage ? { usage } : {}), thread_id: ctx.threadId, turn_id: ctx.turnId });
     ctx.emit("agent_done", { agent: "workbuddy", status: failed ? "failed" : "completed", ...(usage ? { usage } : {}), thread_id: ctx.threadId, turn_id: ctx.turnId });
 }
@@ -950,11 +957,12 @@ function syncCredentialBackup() {
 
 /**
  * 把明文凭据铺进 CLI 独立 home。
- * 只补「缺失 / 被加密 / 共享凭据更新过」的情况，CLI 自己刷新出的新 token 不会被旧备份覆盖。
+ * 独立登录后保留 CLI 的会话，避免每次探测都用旧备份覆盖。
  */
 function syncCliCredential() {
-    syncCredentialBackup();
     const target = cliAuthFile();
+    if (isPlaintextCredential(target)) return true;
+    syncCredentialBackup();
     try {
         fs.mkdirSync(path.join(cliHomeDir(), "AppData", "Roaming"), { recursive: true });
         const sources = [...sharedCredentialFiles(), credentialBackupFile()].filter(isPlaintextCredential);
@@ -1076,18 +1084,17 @@ function fileSize(file: string) {
     }
 }
 
-/** 真实探测一次极小请求，用于登录后的状态校验。探测失败不抛错，避免把底层调用栈糊到界面上。 */
-function probeLogin(runtime: CodebuddyRuntime) {
+/** 用对话默认模型异步校验，避免验证期间阻塞画布连接。 */
+async function probeLogin(runtime: CodebuddyRuntime) {
     try {
-        const output = execFileSync(runtime.nodePath, [runtime.cliPath, "-p", "--output-format", "text", "--max-turns", "1", "只回复 ok"], { encoding: "utf8", timeout: 120000, windowsHide: true, env: buildEnv() });
-        if (/Authentication required/i.test(output)) return { loggedIn: false, error: "WorkBuddy 账号未登录" };
-        return { loggedIn: true, error: "", account: "" };
+        const model = defaultModel();
+        const { stdout, stderr } = await execFileAsync(runtime.nodePath,
+            [runtime.cliPath, "-p", "--tools", "", "--output-format", "stream-json", "--verbose", "--max-turns", "1",
+                ...(model ? ["--model", model] : []), "只回复 ok"],
+            { encoding: "utf8", timeout: 120000, windowsHide: true, env: buildEnv() });
+        return parseLoginProbe(stdout, stderr);
     } catch (error) {
-        const message = errorMessage(error);
-        if (/Authentication required/i.test(message)) return { loggedIn: false, error: "WorkBuddy 账号未登录" };
-        // 探测命令本身跑不起来（路径/模块问题）时，退回到凭据文件判断，不把调用栈暴露给用户
-        logger.warn("CodeBuddy login probe failed", { error: message });
-        const state = readAccountState();
-        return { loggedIn: state.loggedIn, error: state.loggedIn ? "" : "CLI 探测失败，请直接尝试发送消息" };
+        const { stdout, stderr } = error as { stdout?: string; stderr?: string };
+        return isLoginError(String(stdout) + " " + String(stderr)) ? AUTH_FAILED_MESSAGE : PROBE_FAILED_MESSAGE;
     }
 }

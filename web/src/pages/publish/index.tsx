@@ -1,20 +1,24 @@
-import { aiChoices, type AiChoice } from "@/services/api/publication-disclosure";
+import { PublisherConsole } from "@/components/publisher-console";
+import { aiChoices, declaredDescription, type AiChoice } from "@/services/api/publication-disclosure";
 import { CreatorAccounts } from "@/components/creator-accounts";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, DatePicker, Empty, Input, Modal, Select, Spin } from "antd";
 import dayjs from "dayjs";
 import { Check, CheckCircle2, Clock, ExternalLink, Play, RefreshCw, Search, Upload, XCircle } from "lucide-react";
 
 import { PublicationDialog } from "@/pages/canvas/publication-dialog";
-import { generatePublicationCopy, publicationBrand, publicationPlatforms, publishVideoToPlatform, type PublicationCopy, type PublicationFailure, type PublicationPlatform } from "@/services/api/publication";
+import { canSubmit, retryPlatforms, type PublisherStatus, generatePublicationCopy, publicationBrand, publicationPlatforms, publishVideoToPlatform, type PublicationCopy, type PublicationFailure, type PublicationPlatform } from "@/services/api/publication";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
-type Account = { platform: string; connected?: boolean; message: string; state?: string; expired?: boolean };
+type Account = PublisherStatus;
 type Work = { key: string; projectId: string; projectTitle: string; node: CanvasNodeData };
 type HistoryRecord = { id: string; platform: PublicationPlatform; title: string; status: "success" | "scheduled" | "failed"; message?: string; hint?: string; projectTitle?: string; at: number; attempts?: number; logId?: string; scheduledAt?: number };
 type FailedPlatform = { platform: PublicationPlatform; error: string; logId?: string };
-type BatchItem = { key: string; title: string; stage: string; failed?: boolean; done?: boolean; failedPlatforms?: FailedPlatform[] };
+type BatchItem = {
+    key: string; title: string; stage: string; failed?: boolean; done?: boolean; failedPlatforms?: FailedPlatform[];
+    targets: PublicationPlatform[]; active?: PublicationPlatform; copies?: PublicationCopy[]; content?: string; projectTitle: string;
+};
 
 const platformName = (id: PublicationPlatform) => publicationPlatforms.find((platform) => platform.id === id)?.name || id;
 
@@ -23,6 +27,8 @@ export default function PublishPage() {
     const projects = useCanvasStore((state) => state.projects);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const [accounts, setAccounts] = useState<Account[]>([]);
+    const requestId = useRef(0);
+    const batchLock = useRef(false);
     const [history, setHistory] = useState<HistoryRecord[]>([]);
     const [loading, setLoading] = useState(false);
     const [batchAi,setBatchAi] = useState<AiChoice>();
@@ -50,17 +56,21 @@ export default function PublishPage() {
     }, []);
 
     const refreshAccounts = useCallback(async (notify = false) => {
+        const request = ++requestId.current;
         setLoading(true);
         try {
             const response = await fetch("/local-publication/accounts");
             if (!response.ok) throw new Error();
             const data = await response.json() as { accounts?: Account[] };
+            if (request !== requestId.current) return;
             setAccounts(data.accounts || []);
             if (notify) message.success("账号状态已刷新");
         } catch {
+            if (request !== requestId.current) return;
+            setAccounts([]);
             if (notify) message.error("账号状态读取失败");
         } finally {
-            setLoading(false);
+            if (request === requestId.current) setLoading(false);
         }
     }, [message]);
 
@@ -69,7 +79,7 @@ export default function PublishPage() {
         void refreshHistory();
     }, [refreshAccounts, refreshHistory]);
 
-    const publishingNow = accounts.some(a=>a.state==="publishing");
+    const publishingNow = accounts.some(a => ["publishing", "reviewing", "waiting"].includes(a.state || ""));
     useEffect(()=>{
         if (!batchRunning && !publishingNow) return;
         const timer = window.setInterval(()=>void refreshAccounts(),3000);
@@ -81,6 +91,7 @@ export default function PublishPage() {
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || "登录失败");
             message.info("已打开登录窗口，扫码后点右上角「刷新账号」");
+            void refreshAccounts();
         } catch (error) {
             message.error(error instanceof Error ? error.message : "登录失败");
         }
@@ -122,79 +133,85 @@ export default function PublishPage() {
 
     const updateBatch = (key: string, patch: Partial<BatchItem>) => setBatchItems((current) => current ? current.map((item) => item.key === key ? { ...item, ...patch } : item) : current);
 
-    /** 批量发布：单个平台失败不影响其它平台；传 onlyKeys 时只重跑这些作品。 */
+    // 生成预览和提交分开。原始目标随作品保存，失败重试只能缩小范围。
     const runBatch = async (onlyKeys?: string[]) => {
-        const items = works.filter((work) => onlyKeys ? onlyKeys.includes(work.key) : checked.has(work.key));
-        const targets = [...selected];
-        if (!items.length || !targets.length) return;
-        setBatchItems(items.map((work) => ({ key: work.key, title: work.node.title || work.projectTitle, stage: "等待中" })));
+        if (batchLock.current) return;
+        const items: BatchItem[] = onlyKeys
+            ? (batchItems || []).filter(row => onlyKeys.includes(row.key) && row.failed).map(row => ({
+                ...row, targets: retryPlatforms(row.targets, row.failedPlatforms),
+                active: undefined, failed: false, failedPlatforms: undefined, stage: "等待预览",
+            }))
+            : works.filter(work => checked.has(work.key)).map(work => ({
+                key: work.key, title: work.node.title || work.projectTitle, projectTitle: work.projectTitle,
+                content: work.node.metadata?.content, targets: [...selected], stage: "等待生成文案",
+            }));
+        if (!items.length || !batchAi || items.some(row => !row.targets.length)) return;
+        batchLock.current = true;
         setBatchRunning(true);
-        let expiredHit = false;
-        let failedCount = 0;
-        for (const work of items) {
-            const content = work.node.metadata?.content;
-            if (!content) {
-                updateBatch(work.key, { stage: "这个节点没有视频文件", failed: true });
-                failedCount += 1;
-                continue;
-            }
-            updateBatch(work.key, { stage: "生成标题和标签…" });
-            let copies: PublicationCopy[];
-            try {
-                const context = [work.node.title, work.node.metadata?.prompt, work.projectTitle].filter(Boolean).join("；").slice(0, 2000) || "短视频作品";
-                copies = await generatePublicationCopy({ context });
-            } catch (error) {
-                updateBatch(work.key, { stage: `文案生成失败：${error instanceof Error ? error.message : "未知原因"}`, failed: true });
-                failedCount += 1;
-                continue;
-            }
-            const failedPlatforms: FailedPlatform[] = [];
-            let okCount = 0;
-            for (const platform of targets) {
-                const copy = copies.find((item) => item.platform === platform);
-                if (!copy) {
-                    failedPlatforms.push({ platform, error: "文案缺失" });
+        setBatchItems(onlyKeys ? batchItems!.map(row => items.find(item => item.key === row.key) || row) : items);
+        try {
+            for (const row of items) {
+                if (!row.content) {
+                    updateBatch(row.key, { stage: "这个节点没有视频文件", failed: true });
                     continue;
                 }
-                updateBatch(work.key, { stage: scheduleAt ? `预约到 ${dayjs(scheduleAt).format("MM-DD HH:mm")}…` : `发布到${platformName(platform)}…` });
+                updateBatch(row.key, { stage: "准备标题和标签…" });
                 try {
-                    await publishVideoToPlatform({ content, platform, copy, disclosure:{ai:batchAi}, projectTitle: work.projectTitle, at: scheduleAt || undefined });
-                    okCount += 1;
+                    const work = works.find(item => item.key === row.key);
+                    const context = [row.title, work?.node.metadata?.prompt, row.projectTitle].filter(Boolean).join("；").slice(0, 2000) || "短视频作品";
+                    const copies = row.copies || await generatePublicationCopy({ context });
+                    if (row.targets.some(id => !copies.find(c => c.platform === id)?.title?.trim())) throw new Error("平台文案缺失");
+                    updateBatch(row.key, { copies, stage: onlyKeys ? "请核对未成功的平台" : "等待确认" });
                 } catch (error) {
-                    const failure = error as PublicationFailure;
-                    if (failure.expired) expiredHit = true;
-                    failedPlatforms.push({ platform, error: failure.message || "发布失败", logId: failure.logId });
+                    updateBatch(row.key, { copies: undefined, stage: "文案生成失败 · " + (error instanceof Error ? error.message : "未知原因"), failed: true });
                 }
             }
-            if (!failedPlatforms.length) {
-                updateBatch(work.key, {
-                    stage: scheduleAt ? `${dayjs(scheduleAt).format("MM-DD HH:mm")} 已预约 ${okCount} 个平台` : `已发布到 ${okCount} 个平台`,
-                    done: true,
-                });
-            } else {
-                failedCount += 1;
-                updateBatch(work.key, { stage: `${scheduleAt ? "预约" : "发布"}成功 ${okCount} 个，失败 ${failedPlatforms.map((item) => platformName(item.platform)).join("、")}`, failed: true, failedPlatforms });
-            }
+        } finally {
+            batchLock.current = false;
+            setBatchRunning(false);
         }
-        setBatchRunning(false);
-        void refreshHistory();
-        if (expiredHit) {
-            message.warning("有平台登录已失效，已标记为失效，请重新扫码后再重试");
+    };
+
+    const prepared = (batchItems || []).filter(item => !item.failed && !item.done && item.copies?.length && item.content);
+    const blocked = [...new Set(prepared.flatMap(item => item.targets))].filter(id => !canSubmit(accounts.find(a => a.platform === id)));
+    const submitBatch = async () => {
+        if (batchLock.current || !prepared.length || !batchAi || blocked.length) return;
+        batchLock.current = true;
+        setBatchRunning(true);
+        try {
+            for (const row of prepared) {
+                const failedPlatforms: FailedPlatform[] = [];
+                for (const platform of row.targets) {
+                    const copy = row.copies!.find(item => item.platform === platform)!;
+                    updateBatch(row.key, { active: platform, stage: "正在提交到" + platformName(platform) });
+                    try {
+                        await publishVideoToPlatform({ content: row.content!, platform, copy, disclosure:{ai:batchAi}, projectTitle: row.projectTitle, at: scheduleAt || undefined });
+                    } catch (error) {
+                        const failure = error as PublicationFailure;
+                        failedPlatforms.push({ platform, error: failure.hint || failure.message || "未确认发布结果", logId: failure.logId });
+                    }
+                }
+                const ok = row.targets.length - failedPlatforms.length;
+                updateBatch(row.key, {
+                    active: undefined, done: !failedPlatforms.length, failed: !!failedPlatforms.length, failedPlatforms,
+                    stage: (scheduleAt ? "已预约 " : "已提交 ") + ok + " 个平台" + (failedPlatforms.length ? " · 请核对未成功的平台" : ""),
+                });
+            }
+        } finally {
+            batchLock.current = false;
+            setBatchRunning(false);
+            void refreshHistory();
             void refreshAccounts();
-        } else if (scheduleAt && !failedCount) {
-            message.success(`已预约到 ${dayjs(scheduleAt).format("MM-DD HH:mm")}，到点由平台自动发布，本机可以关`);
         }
     };
 
     const confirmBatch = () => {
-        const count = works.filter((work) => checked.has(work.key)).length;
-        const when = scheduleAt ? `预约到 ${dayjs(scheduleAt).format("MM-DD HH:mm")} 发布` : "立即发布";
         modal.confirm({
-            title: `批量${scheduleAt ? "预约" : "发布"} ${count} 个作品？`,
-            content: `整批声明为「${aiChoices.find(item=>item.value===batchAi)?.label}」，快手只附简介文字。不同声明的作品请分批处理。将依次为每个作品生成文案并${when}到 ${selected.map(platformName).join("、")}，单个平台失败不会影响其它平台。${scheduleAt ? "提交后由平台到点自动发布，本机不用一直开着。" : ""}`,
-            okText: scheduleAt ? "开始预约" : "开始发布",
-            cancelText: "取消",
-            onOk: () => void runBatch(),
+            title: scheduleAt ? "确认批量预约" : "确认批量发布",
+            content: "共 " + prepared.length + " 条作品，仅提交预览中列出的平台。请核对平台作品列表和审核中作品，确认没有重复。"
+                + (scheduleAt ? "预约时间为 " + dayjs(scheduleAt).format("MM-DD HH:mm") : ""),
+            okText: scheduleAt ? "确认预约" : "确认发布", cancelText: "返回核对",
+            onOk: () => void submitBatch(),
         });
     };
 
@@ -233,7 +250,7 @@ export default function PublishPage() {
 
                 <section className="mt-7">
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <h2 className="text-base font-semibold">1. 选择平台并登录</h2>
+                        <h2 className="text-base font-semibold">1. 发布状态与账号</h2>
                         <Button size="small" icon={<RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />} onClick={() => { void refreshAccounts(true); void refreshHistory(); }}>{loading ? "刷新中" : "刷新账号"}</Button>
                     </div>
                     <div className="mt-3 grid gap-3 md:grid-cols-3">
@@ -243,7 +260,8 @@ export default function PublishPage() {
                             const expired = Boolean(account?.expired) || account?.state === "expired";
                             const active = selected.includes(platform.id);
                             const brand = publicationBrand[platform.id];
-                            const badge = account?.state==="publishing" ? "发布中" : expired ? "登录失效" : connected ? "已登录" : "未登录";
+                            const latest = history.find(record => record.platform === platform.id);
+                            const badge = account?.state === "reviewing" ? "核对中" : account?.state === "waiting" ? "等扫码" : account?.state==="publishing" ? "发布中" : expired ? "登录失效" : connected ? "已登录" : "未登录";
                             return (
                                 <div key={platform.id} className="relative overflow-hidden rounded-2xl border-2 p-4 transition" style={{ borderColor: expired ? "#dc2626" : active ? brand.color : "rgba(120,113,108,.24)", background: expired ? "rgba(220,38,38,.06)" : active ? brand.tint : "transparent" }}>
                                     <button type="button" onClick={() => toggle(platform.id)} aria-pressed={active} className="flex w-full items-start gap-3 text-left">
@@ -253,21 +271,27 @@ export default function PublishPage() {
                                                 <span className="text-lg font-semibold leading-snug">{platform.name}</span>
                                                 <span className="rounded-full px-1.5 py-0.5 text-[10px] font-medium" style={{ background: expired ? "rgba(220,38,38,.14)" : connected ? `${brand.color}22` : "rgba(120,113,108,.14)", color: expired ? "#dc2626" : connected ? brand.color : "rgb(120,113,108)" }}>{badge}</span>
                                             </span>
-                                            <span className="mt-1 block text-xs text-stone-500 dark:text-stone-400">{account?.state==="publishing" ? account.message : expired ? "登录已失效，点「重新扫码」恢复，否则发布会直接失败" : connected ? "可以直接发布，账号状态正常" : "扫码一次，之后无需重复登录"}</span>
+                                            <span className="mt-1 block text-xs text-stone-500 dark:text-stone-400">{account?.message || "请刷新账号状态"}</span>
                                         </span>
                                         <span className="grid size-5 shrink-0 place-items-center rounded-full border-2" style={{ borderColor: active ? brand.color : "rgba(120,113,108,.45)", background: active ? brand.color : "transparent" }}>
                                             {active ? <Check className="size-3 text-white" strokeWidth={3} /> : null}
                                         </span>
                                     </button>
-                                    <div className="mt-3 flex items-center gap-2">
-                                        <Button size="small" danger={expired} onClick={() => void login(platform.id)}>{expired ? "重新扫码" : connected ? "重新登录" : "扫码登录"}</Button>
-                                        <a className="inline-flex items-center gap-1 text-xs underline opacity-60 transition hover:opacity-100" href={platform.url} target="_blank" rel="noreferrer"><ExternalLink className="size-3" />创作者后台</a>
+                                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                                        <Button size="small" danger={expired} disabled={["publishing","reviewing","waiting"].includes(account?.state || "")} onClick={() => void login(platform.id)}>{expired ? "重新扫码" : connected ? "重新登录" : "扫码登录"}</Button>
+                                        <PublisherConsole platform={platform.id} account={account} refresh={() => void refreshAccounts()} />
+                                        <a className="inline-flex items-center gap-1 text-xs underline opacity-60 transition hover:opacity-100" href={platform.url} target="_blank" rel="noreferrer"><ExternalLink className="size-3" />普通浏览器</a>
                                     </div>
+                                    {latest && <div className="mt-3 border-t border-current/10 pt-2 text-xs leading-5">
+                                        <div className="opacity-65">最近一次 · {dayjs(latest.at).format("MM-DD HH:mm")} · {latest.status === "success" ? "已提交" : latest.status === "scheduled" ? "已预约" : "未确认成功"}</div>
+                                        <p className="truncate" title={latest.title}>{latest.title}</p>
+                                        {latest.status === "failed" && <p className="break-words text-red-500">{latest.hint || latest.message || "请核对创作者后台"}</p>}
+                                    </div>}
                                 </div>
                             );
                         })}
                     </div>
-                    <p className="mt-2 text-xs text-stone-500 dark:text-stone-500">点卡片选择/取消发布平台；扫码登录会打开独立窗口，完成后回到本页刷新。</p>
+                    <p className="mt-2 text-xs text-stone-500 dark:text-stone-500">点击卡片选择平台。「浏览器核对」沿用本机保存的登录会话，关闭独立窗口后可继续发布。</p>
                     <CreatorAccounts />
                 </section>
 
@@ -294,7 +318,7 @@ export default function PublishPage() {
                                 disabled={batchRunning}
                                 className="!w-40"
                             />
-                            <Button type="primary" icon={scheduleAt ? <Clock className="size-4" /> : <Upload className="size-4" />} disabled={!batchAi || !checked.size || !selected.length || batchRunning} loading={batchRunning} onClick={confirmBatch}>{scheduleAt ? "批量预约" : "批量发布"}</Button>
+                            <Button type="primary" icon={scheduleAt ? <Clock className="size-4" /> : <Upload className="size-4" />} disabled={!batchAi || !checked.size || !selected.length || batchRunning} loading={batchRunning} onClick={() => void runBatch()}>生成批量预览</Button>
                         </div>
                     </div>
                     {!hydrated ? (
@@ -376,9 +400,21 @@ export default function PublishPage() {
                 </section>
             </div>
 
-            {target ? <PublicationDialog key={`${target.projectId}:${target.node.id}`} node={target.node} projectId={target.projectId} platforms={selected} onClose={() => { setTarget(null); void refreshHistory(); }} /> : null}
+            {target ? <PublicationDialog key={`${target.projectId}:${target.node.id}`} node={target.node} projectId={target.projectId} platforms={selected} onClose={() => { setTarget(null); void refreshHistory(); void refreshAccounts(); }} /> : null}
 
-            <Modal title="批量发布进度" open={Boolean(batchItems)} onCancel={() => { if (!batchRunning) setBatchItems(null); }} footer={batchRunning ? null : <div className="flex justify-end gap-2">{failedKeys.length ? <Button type="primary" danger onClick={() => void runBatch(failedKeys)}>重试失败项（{failedKeys.length}）</Button> : null}<Button onClick={() => setBatchItems(null)}>关闭</Button></div>} mask={{ closable: !batchRunning }}>
+            <Modal title="批量发布预览与进度" open={Boolean(batchItems)} closable={!batchRunning} keyboard={!batchRunning}
+                onCancel={() => { if (!batchRunning) setBatchItems(null); }} mask={{ closable: !batchRunning }}
+                footer={batchRunning ? null : <div className="flex flex-wrap justify-end gap-2">
+                    {failedKeys.length ? <Button onClick={() => void runBatch(failedKeys)}>重新预览失败项（{failedKeys.length}）</Button> : null}
+                    <Button onClick={() => setBatchItems(null)}>关闭</Button>
+                    {!!prepared.length && <Button type="primary" disabled={!!blocked.length} onClick={confirmBatch}>{scheduleAt ? "确认预约" : "确认发布"}（{prepared.length}）</Button>}
+                </div>}>
+                <p className="mb-2 text-xs">整批声明 · {aiChoices.find(choice => choice.value === batchAi)?.label}　{scheduleAt ? dayjs(scheduleAt).format("MM-DD HH:mm") : "确认后立即提交"}</p>
+                {!!blocked.length && <p className="mb-2 text-xs text-amber-600">
+                    请先登录或结束窗口操作 · {blocked.map(platformName).join("、")}
+                    <Button type="link" size="small" onClick={() => void refreshAccounts()}>刷新状态</Button>
+                    {blocked.map(id => <Button key={id} type="link" size="small" onClick={() => void login(id)}>{platformName(id)}登录</Button>)}
+                </p>}
                 <div className="max-h-[50vh] space-y-2 overflow-y-auto">
                     {(batchItems || []).map((item) => (
                         <div key={item.key} className="flex items-start gap-3 rounded-lg border border-stone-200 px-3 py-2 dark:border-stone-800">
@@ -388,12 +424,22 @@ export default function PublishPage() {
                             <div className="min-w-0 flex-1">
                                 <div className="truncate text-sm font-medium">{item.title}</div>
                                 <div className={`text-xs ${item.failed ? "text-red-500" : "text-stone-500 dark:text-stone-400"}`}>{item.stage}</div>
+                                {item.active && <div className="text-xs">{accounts.find(a => a.platform === item.active && a.state === "publishing")?.message}</div>}
+                                {!item.done && item.content && item.copies && <div className="mt-2 space-y-2 text-xs">
+                                    <video className="max-h-44 w-full rounded-lg bg-black" controls preload="metadata" src={item.content} />
+                                    {item.copies.filter(copy => item.targets.includes(copy.platform)).map(copy => <div key={copy.platform}>
+                                        <strong>{platformName(copy.platform)} · {copy.title}</strong>
+                                        <p className="whitespace-pre-wrap break-words opacity-80">{declaredDescription(copy.description, { ai: batchAi })}</p>
+                                        <p className="text-blue-500">{copy.tags.map(tag => "#" + tag).join(" ")}</p>
+                                    </div>)}
+                                </div>}
                                 {item.failedPlatforms?.length ? (
                                     <div className="mt-1 space-y-0.5">
                                         {item.failedPlatforms.map((failure) => (
                                             <div key={failure.platform} className="text-[11px] leading-4 text-red-500/90">
                                                 {platformName(failure.platform)}：{failure.error}
                                                 {failure.logId ? <button type="button" onClick={() => void openLog(failure.logId!)} className="ml-1 underline opacity-70 hover:opacity-100">日志</button> : null}
+                                                <PublisherConsole platform={failure.platform} account={accounts.find(a => a.platform === failure.platform)} disabled={batchRunning} refresh={() => void refreshAccounts()} />
                                             </div>
                                         ))}
                                     </div>
@@ -402,7 +448,7 @@ export default function PublishPage() {
                         </div>
                     ))}
                 </div>
-                {batchRunning ? <p className="mt-3 text-xs text-stone-500">正在逐个生成文案并发布，单个平台失败会自动重试一次，请勿关闭页面。</p> : null}
+                {batchRunning ? <p className="mt-3 text-xs text-stone-500">处理中，请勿关闭页面。提交结果不明时请先核对平台作品列表。</p> : null}
             </Modal>
 
             <Modal title={preview?.node.title || "作品预览"} open={Boolean(preview)} onCancel={() => setPreview(null)} footer={null} width={760} destroyOnHidden>

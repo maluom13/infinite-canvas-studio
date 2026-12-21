@@ -7,12 +7,10 @@ const creators = [
 ];
 const endpoint = "/local-publication/creator-accounts";
 type Entry = { platform: string; state: string };
-const labels: Record<string,string> = {waiting:"在 Edge 中按提示登录，可切换扫码方式", ready:"已检测到投稿入口", saved:"上次已登录，打开后复核", error:"打开失败，请检查 Edge 和发布环境", closed:"登录后在浏览器投稿"};
+export const creatorLabels: Record<string,string> = {waiting:"在 Edge 中按提示登录，可切换扫码方式", ready:"已检测到投稿入口", saved:"上次已登录，打开后复核", error:"打开失败，请检查 Edge 和发布环境", closed:"登录后在浏览器投稿"};
 
-export function CreatorAccounts({only}:{only?:string} = {}) {
-    const {message} = App.useApp();
+export function useCreatorStatuses() {
     const [entries,setEntries] = useState<Entry[]>([]);
-    const [pending,setPending] = useState("");
     useEffect(() => {
         let alive = true;
         const refresh = async () => {
@@ -27,6 +25,17 @@ export function CreatorAccounts({only}:{only?:string} = {}) {
         const timer = window.setInterval(refresh, 4000);
         return () => {alive=false; window.clearInterval(timer);};
     },[]);
+    return entries;
+}
+
+export function CreatorAccounts() {
+    const entries = useCreatorStatuses();
+    return <CreatorStatusList entries={entries} />;
+}
+
+export function CreatorStatusList({only, entries}:{only?:string; entries: Entry[]}) {
+    const {message} = App.useApp();
+    const [pending,setPending] = useState("");
     async function open(id:string) {
         setPending(id);
         try {
@@ -43,7 +52,7 @@ export function CreatorAccounts({only}:{only?:string} = {}) {
             const state = entries.find(e=>e.platform===id)?.state || "closed";
             return <div key={id} className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-500/25 px-3 py-2">
                 <span className="size-2 rounded-full" style={{background:color}}/><strong className="text-sm">{name}</strong>
-                <span className="flex-1 text-xs opacity-70">{labels[state]}</span>
+                <span className="flex-1 text-xs opacity-70">{creatorLabels[state]}</span>
                 <Button size="small" disabled={state==="ready" || state==="waiting"} loading={pending===id} onClick={()=>void open(id)}>{state==="saved"?"打开投稿页":state==="ready"||state==="waiting"?"窗口已打开":"扫码登录"}</Button>
             </div>;
         })}

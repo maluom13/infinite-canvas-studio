@@ -1,4 +1,5 @@
-import { CreatorAccounts } from "@/components/creator-accounts";
+import { CreatorStatusList, creatorLabels, useCreatorStatuses } from "@/components/creator-accounts";
+import { PublisherConsole } from "@/components/publisher-console";
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Checkbox, DatePicker, Input, Modal, Select, Tabs } from "antd";
 import dayjs from "dayjs";
@@ -6,12 +7,12 @@ import localforage from "localforage";
 import { saveAs } from "file-saver";
 import type { CanvasNodeData } from "@/types/canvas";
 import { copyPlatforms, limits, supportsSubmission, visualCopies, type CopyPlatform as PublicationPlatform, type PreviewCopy as PublicationCopy } from "@/services/api/visual-publication";
-import { publicationPlatforms, publishVideoToPlatform, type PublicationFailure } from "@/services/api/publication";
+import { canSubmit, type PublisherStatus, publicationPlatforms, publishVideoToPlatform, type PublicationFailure } from "@/services/api/publication";
 
 import { aiChoices, declaredDescription, type Disclosure } from "@/services/api/publication-disclosure";
 
 type Draft = { cover?: {url:string;wide:boolean}; disclosure?: Disclosure; context: string; selected: PublicationPlatform[]; copies: PublicationCopy[] };
-type AccountState = { platform: string; state?: string; message: string; connected?: boolean; expired?: boolean };
+type AccountState = PublisherStatus;
 type PublishState = "idle" | "running" | "done" | "error";
 
 const emptyCopy = (platform: PublicationPlatform): PublicationCopy => ({ platform, title: "", description: "", tags: [], hook: "", coverText: "", bestTime: "" });
@@ -21,15 +22,23 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     // 从发布面板进来时带目标平台；从节点悬浮菜单进来则默认全选
     const [initialSelected] = useState<PublicationPlatform[]>(() => platforms?.length ? platforms : publicationPlatforms.map((platform) => platform.id));
     const [accounts, setAccounts] = useState<AccountState[]>([]);
+    const manual = useCreatorStatuses();
+    const [activeTab, setActiveTab] = useState<string>(initialSelected[0]);
+    const refreshId = useRef(0);
     const [publishStates, setPublishStates] = useState<Record<string, PublishState>>({});
     const [publishResults, setPublishResults] = useState<Record<string, string>>({});
     const refreshAccounts = async (silent = false) => {
+        const id = ++refreshId.current;
         try {
             const response = await fetch("/local-publication/accounts");
             if (!response.ok) throw new Error();
             const data = await response.json() as { accounts: AccountState[] };
-            setAccounts(data.accounts || []);
-        } catch { if (!silent) message.error("账号状态读取失败"); }
+            if (id === refreshId.current) setAccounts(data.accounts || []);
+        } catch {
+            if (id !== refreshId.current) return;
+            setAccounts([]);
+            if (!silent) message.error("账号状态读取失败");
+        }
     };
     const login = async (platform: string) => {
         try {
@@ -37,6 +46,7 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
             const data = await response.json();
             if (!response.ok) throw new Error(data.error);
             message.info("已打开登录窗口，请扫码；完成后点「刷新账号状态」");
+            void refreshAccounts(true);
         } catch (error) { message.error(error instanceof Error ? error.message : "登录失败"); }
     };
     const key = `publication-draft:${projectId}:${node.id}`;
@@ -50,11 +60,12 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     const [action, setAction] = useState<"copy" | "publish" | null>(null);
     const [pickingCover,setPicking]=useState(false);
     const busy = action !== null || pickingCover;
+    const tracking = accounts.some(a => ["publishing", "reviewing", "waiting"].includes(a.state || ""));
     useEffect(() => {
-        if (action !== "publish" && !accounts.some(a=>a.state==="publishing")) return;
+        if (action !== "publish" && !tracking) return;
         const timer = window.setInterval(()=>void refreshAccounts(true),3000);
         return ()=>window.clearInterval(timer);
-    },[action, accounts.some(a=>a.state==="publishing")]);
+    },[action, tracking]);
     /** 有值走平台原生定时，空则立即发布。 */
     const [scheduleAt, setScheduleAt] = useState<number | null>(null);
     useEffect(() => {
@@ -164,8 +175,10 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
     };
     const pendingCopies = draft.copies.filter((copy) => supportsSubmission(copy.platform) && draft.selected.includes(copy.platform) && publishStates[copy.platform] !== "done");
     const tooLong = pendingCopies.some(copy=>description(copy).length>600);
-    const canPublish = !pendingCopies.some(c=>accounts.some(a=>a.platform===c.platform && a.state==="publishing")) && !!info.ai && !tooLong && loaded && !busy && pendingCopies.length > 0 && pendingCopies.every((copy) => copy.title.trim());
-    return <Modal title="作品发布预览" open width="85vw" onCancel={onClose} footer={null}>
+    const unavailable = pendingCopies.filter(c => !canSubmit(accounts.find(a => a.platform === c.platform)));
+    const canPublish = !unavailable.length && !!info.ai && !tooLong && loaded && !busy && pendingCopies.length > 0 && pendingCopies.every(copy => copy.title.trim());
+    return <Modal title="作品发布预览" open width="85vw" onCancel={onClose} closable={action !== "publish"}
+        mask={{ closable: action !== "publish" }} keyboard={action !== "publish"} footer={null}>
         <div className="grid gap-6 md:grid-cols-2">
             <div className="space-y-3"><video ref={videoRef} src={node.metadata?.content} controls preload="metadata" className="max-h-[60vh] w-full rounded-lg" /><p className="text-sm">{node.title}</p>
                 <section className="flex items-center gap-3 rounded-xl border border-stone-500/25 p-3">
@@ -203,27 +216,39 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
                 </section>
                 <Checkbox.Group value={draft.selected} disabled={!loaded || busy} options={copyPlatforms.map((platform) => ({ value: platform.id, label: platform.name }))} onChange={(selected) => setDraft({ ...draft, selected: selected as PublicationPlatform[] })} />
                 <div className="text-xs opacity-70">勾选要生成或导出的平台。小红书、哔哩哔哩需复制文案后在对应投稿页手动提交。</div>
-                <div className="space-y-1 rounded-xl border border-stone-500/25 p-3 text-xs">
-                    <strong>发布清单 · 按顺序逐个平台提交</strong>
-                    {draft.copies.filter(c=>draft.selected.includes(c.platform)).map(c=>{
-                        const account=accounts.find(a=>a.platform===c.platform);
-                        const state=publishStates[c.platform];
-                        const detail=!supportsSubmission(c.platform) ? "手动投稿" : state==="done" || state==="error" ? publishResults[c.platform] :
-                            account?.state==="publishing" ? account.message : state==="running" ? "正在准备文件" : action==="publish" ? "等待前一平台" : "待确认";
-                        return <div key={c.platform} className="flex flex-wrap items-center gap-2 py-1">
-                            <span className="w-14">{copyPlatforms.find(p=>p.id===c.platform)?.name}</span>
-                            <span className="min-w-32 flex-1 break-words">{c.title || "未填写标题"}</span>
-                            <span className={state==="error" ? "text-red-500" : state==="done" ? "text-green-600" : "opacity-75"}>{detail}</span>
-                        </div>;
+                <section className="space-y-1 rounded-xl border border-current/15 p-3 text-xs">
+                    <div className="flex items-center justify-between"><strong>发布状态 · 点击平台查看详情</strong>
+                        <Button size="small" type="text" onClick={() => void refreshAccounts()}>刷新状态</Button>
+                    </div>
+                    {copyPlatforms.map(({ id, name }) => {
+                        const account = accounts.find(a => a.platform === id);
+                        const state = publishStates[id];
+                        const selected = draft.selected.includes(id);
+                        const creator = manual.find(a => a.platform === id);
+                        const detail = !supportsSubmission(id) ? "手动投稿 · " + (creatorLabels[creator?.state || ""] || "状态待确认")
+                            : state === "done" || state === "error" ? publishResults[id]
+                            : state === "running" ? (account?.state === "publishing" ? account.message : "正在准备文件")
+                            : !canSubmit(account) ? account?.message || "请刷新账号状态"
+                            : !selected ? "已连接" : action === "publish" ? "等待前一平台" : "已连接 · 待确认";
+                        return <button key={id} type="button" onClick={() => setActiveTab(id)} aria-pressed={id === activeTab}
+                            className={"flex w-full items-start gap-2 rounded-lg p-2 text-left hover:bg-blue-500/10 " + (id === activeTab ? "bg-blue-500/10" : "")}>
+                            <strong className="w-14 shrink-0">{name}</strong>
+                            <span className="w-14 shrink-0 opacity-60">{selected ? "已选" : "未选"}</span>
+                            <span className={"min-w-0 flex-1 break-words " + (state === "error" ? "text-red-500" : state === "done" ? "text-green-600" : "opacity-80")}>{detail}</span>
+                        </button>;
                     })}
-                </div>
-                <Tabs items={copyPlatforms.map((platform) => {
+                </section>
+                <Tabs activeKey={activeTab} onChange={setActiveTab} items={copyPlatforms.map((platform) => {
                     const copy = draft.copies.find((item) => item.platform === platform.id)!;
                     const account = accounts.find((item) => item.platform === platform.id);
                     const state = publishStates[platform.id] || "idle";
                     return { key: platform.id, label: platform.name, children: <div className="space-y-3">
-                        {!supportsSubmission(platform.id) ? <CreatorAccounts only={platform.id}/> : <><div className={`text-xs ${account?.expired || account?.state === "expired" ? "text-red-500" : account?.connected ? "text-green-600" : "opacity-60"}`}>{account?.message || "账号尚未连接"}{account?.expired ? "，请重新扫码" : ""}</div>
-                        <div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={() => void login(platform.id)}>扫码登录</Button><Button disabled={busy} onClick={() => void refreshAccounts()}>刷新账号状态</Button><a className="self-center text-xs underline opacity-70" href={platform.url} target="_blank" rel="noreferrer">打开{platform.name}创作者后台</a></div></>}
+                        {!supportsSubmission(platform.id) ? <CreatorStatusList entries={manual} only={platform.id}/> : <><div className={`text-xs ${account?.expired || account?.state === "expired" ? "text-red-500" : account?.connected ? "text-green-600" : "opacity-60"}`}>{account?.message || "账号尚未连接"}{account?.expired ? "，请重新扫码" : ""}</div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Button size="small" disabled={busy || tracking && account?.state !== "connected" && !!account?.connected} onClick={() => void login(platform.id)}>扫码登录</Button>
+                            <PublisherConsole platform={platform.id} account={account} disabled={busy} refresh={() => void refreshAccounts(true)} />
+                            <a className="text-xs underline opacity-70" href={platform.url} target="_blank" rel="noreferrer">普通浏览器打开</a>
+                        </div></>}
                         <label className="block space-y-1"><span>发布标题 <span className="text-xs opacity-60">必填</span></span><Input showCount placeholder="说清作品看点，让人一眼知道能看到什么" disabled={!loaded || busy} maxLength={limits[platform.id]} value={copy.title} onChange={(event) => update(platform.id, { title: event.target.value })} /></label>
                         <label className="block space-y-1"><span>作品简介</span>
                             <Input.TextArea showCount autoSize={{minRows:3,maxRows:7}} disabled={!loaded || busy} maxLength={600} placeholder="补充视频里的细节、使用场景或创作过程" value={copy.description} onChange={event=>update(platform.id,{description:event.target.value})}/>
@@ -254,7 +279,7 @@ export function PublicationDialog({ node, projectId, platforms, onClose }: { nod
                         {state !== "idle" ? <div className={`text-xs ${state === "error" ? "text-red-500" : state === "done" ? "text-green-600" : "opacity-70"}`}>{state === "running" ? `正在发布到${platform.name}，请勿关闭页面…` : publishResults[platform.id] || ""}</div> : null}
                     </div> };
                 })} />
-                <p className="text-xs opacity-60">{pendingCopies.length ? "确认后将提交至 " + pendingCopies.map(c=>publicationPlatforms.find(p=>p.id===c.platform)?.name).join("、") : draft.selected.some(id=>!supportsSubmission(id)) ? "浏览器投稿请复制文案后自行提交" : "请选择待发布平台"}{!info.ai ? " · 请先选择 AI 声明" : tooLong ? " · 简介与声明合计超过 600 字" : ""}{pendingCopies.some(c=>!c.title.trim()) ? " · 请补齐各平台标题" : ""}</p>
+                <p className="text-xs opacity-60">{pendingCopies.length ? "确认后将提交至 " + pendingCopies.map(c=>publicationPlatforms.find(p=>p.id===c.platform)?.name).join("、") : draft.selected.some(id=>!supportsSubmission(id)) ? "浏览器投稿请复制文案后自行提交" : "请选择待发布平台"}{!info.ai ? " · 请先选择 AI 声明" : tooLong ? " · 简介与声明合计超过 600 字" : ""}{pendingCopies.some(c=>!c.title.trim()) ? " · 请补齐各平台标题" : ""}{unavailable.length ? " · 请先登录或结束窗口操作 " + unavailable.map(c => publicationPlatforms.find(p => p.id === c.platform)?.name).join("、") : ""}</p>
                 <div className="flex flex-wrap items-center gap-2"><Button disabled={!loaded || busy} onClick={() => void save().catch(() => message.error("草稿保存失败"))}>保存草稿</Button><Button disabled={!loaded || !draft.selected.length} onClick={() => { const text = draft.copies.filter((copy) => draft.selected.includes(copy.platform)).map((copy) => `${copyPlatforms.find((p) => p.id === copy.platform)!.name}\n${copy.title}\n${description(copy)}\n${copy.tags.map((tag) => "#" + tag).join(" ")}`).join("\n\n"); saveAs(new Blob([text], { type: "text/plain;charset=utf-8" }), "作品发布文案.txt"); }}>导出文案</Button><DatePicker showTime={{ format: "HH:mm", minuteStep: 5 }} format="MM-DD HH:mm" placeholder="定时（可选）" value={scheduleAt ? dayjs(scheduleAt) : null} disabledDate={(current) => current.endOf("day").valueOf() < Date.now()} onChange={(value) => setScheduleAt(value ? value.valueOf() : null)} allowClear disabled={busy} className="!w-40" /><Button type="primary" loading={action === "publish"} disabled={!canPublish} onClick={() => void publish()}>{scheduleAt ? "确认预约" : "确认发布"}</Button></div>
             </div>
         </div>

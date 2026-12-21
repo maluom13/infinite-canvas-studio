@@ -1,4 +1,6 @@
 import { Button, Input, Modal, Select, Spin, Tag } from "antd";
+import { reviewInput, type ProductBrief } from "@/services/api/product-preflight";
+import { ProductPreflight } from "./product-preflight";
 
 import {
     BEAT_ROLE_OPTIONS,
@@ -19,6 +21,7 @@ export type StoryboardCardState = DirectorShot & {
 };
 
 type DirectorStoryboardBoardProps = {
+    review?: ProductBrief;
     open: boolean;
     title: string;
     subtitle: string;
@@ -70,6 +73,7 @@ export function DirectorStoryboardBoard(props: DirectorStoryboardBoardProps) {
 
     const readyCount = cards.filter((c) => Boolean(c.keyframeUrl)).length;
     const anyGenerating = batchGenerating || cards.some((c) => c.generating);
+    const input = open && props.review ? reviewInput(props.review, cards) : "";
     const previewAspect = ratio === "9:16" ? "aspect-[9/12]" : ratio === "1:1" ? "aspect-square" : "aspect-video";
 
     return (
@@ -123,11 +127,15 @@ export function DirectorStoryboardBoard(props: DirectorStoryboardBoardProps) {
                     </div>
                 </div>
 
+                {open && props.review && <ProductPreflight key={props.review.engine + input}
+                    brief={props.review} cards={cards} input={input} disabled={planning || anyGenerating} />}
+
                 {/* 分镜卡片网格 */}
                 <div className="grid max-h-[65vh] grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2">
                     {cards.map((card, idx) => (
                         <div
                             key={card.id}
+                            id={"board-shot-" + (idx + 1)}
                             className="flex flex-col gap-2 rounded-xl border border-stone-200/80 bg-white/80 p-3 shadow-sm dark:border-white/10 dark:bg-white/[0.03]"
                         >
                             {/* 镜号 + 镜名 + 戏剧职能 + 排序/删除 */}

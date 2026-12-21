@@ -270,12 +270,15 @@ export function videoStoryBridge(): Plugin {
                             {type:"text",text:prompt},
                         ]}})+"\n");
                         await done;
+                        let authFailed = false;
                         for (const line of outputJson.split("\n")) {
                             try {
                                 const item = JSON.parse(line);
+                                if (item.type === "result" && wb.resultLoginFailed?.(item)) authFailed = true;
                                 if (item.type === "result" && !item.is_error && typeof item.result === "string") text = item.result.trim();
                             } catch { /* Ignore CLI logs. */ }
                         }
+                        if (authFailed) throw new Error(wb.AUTH_FAILED_MESSAGE);
                         if (!text) throw new Error("WorkBuddy 未返回识别结果，请检查视觉模型权限");
                     } else {
                         const { executable, cli } = resolveCodexRunner();

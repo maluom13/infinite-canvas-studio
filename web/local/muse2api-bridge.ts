@@ -252,6 +252,7 @@ function normalizeQuota(quota: Record<string, unknown> | null | undefined) {
 
 /** 把 Muse2API 的账号字段整理成前端要的形状：状态、有效期、额度都在一处。 */
 import { legacyVideoDays } from "./muse-video-history";
+import { dispatchTasks } from "./muse-dispatch";
 
 function normalizeAccount(account: RawAccount) {
     const expiresAt = typeof account.expires_at === "number" ? account.expires_at : null;
@@ -1100,11 +1101,14 @@ export function muse2apiBridge(): Plugin {
                     const payload = (await response.json().catch(() => ({}))) as { accounts?: RawAccount[]; stats?: Record<string, unknown>; detail?: string };
                     if (!response.ok) return reply(res, response.status, { error: payload?.detail || `Muse2API 返回 ${response.status}` });
                     const accounts = (payload.accounts || []).map(normalizeAccount);
-                    if (accounts.some(a=>!a.videoDays?.length)) {
+                    const withDispatch = params.get("dispatch") === "1";
+                    let dispatch: ReturnType<typeof dispatchTasks> | null = null;
+                    if (withDispatch || accounts.some(a=>!a.videoDays?.length)) {
                         try {
                             const history = await callAdmin(base,key,"/admin/tasks?limit=1000",{},4000);
                             const data = history.ok ? await history.json() : null;
                             if (Array.isArray(data?.tasks)) {
+                                if (withDispatch) dispatch = dispatchTasks(data.tasks);
                                 for (const account of accounts) {
                                     if (!account.videoDays?.length) Object.assign(account, {
                                         videoDays: legacyVideoDays(data.tasks,account.id), videoHistoryOnly: true,
@@ -1119,6 +1123,7 @@ export function muse2apiBridge(): Plugin {
                     ).length;
                     return reply(res, 200, {
                         accounts,
+                        ...(withDispatch ? { dispatch } : {}),
                         stats: {
                             total: accounts.length,
                             ready: accounts.filter((account) => account.ready).length,

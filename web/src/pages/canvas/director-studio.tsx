@@ -47,7 +47,7 @@ export function StartStudio({choose,close}:SelectMode & {close:()=>void}) {
 }
 
 export function StudioRail({mode,choose,count,seconds,takes,ratio,ready,preview,onClone,onProductRemake,onStoryRemake,onRoleReplace}:SelectMode & {
-    mode:Mode;count:number;seconds:number;takes:number;ratio:string;ready:number;preview?:string;onClone:()=>void;onProductRemake:()=>void;onStoryRemake:()=>void;onRoleReplace:()=>void;
+    mode:Mode;count:number;seconds:number;takes:number;ratio:string;ready:number|null;preview?:string;onClone:()=>void;onProductRemake:()=>void;onStoryRemake:()=>void;onRoleReplace:()=>void;
 }) {
     return <aside className="ds-rail">
         <nav>{modes.map(m=><button key={m.id} aria-pressed={mode===m.id} onClick={()=>choose(m.id)}>
@@ -64,6 +64,6 @@ export function StudioRail({mode,choose,count,seconds,takes,ratio,ready,preview,
             <div className="ds-track">{Array.from({length:count},(_,i)=><i key={i}/>)}</div>
             <span>{count} 镜 × {seconds} 秒　·　{count*takes} 条候选</span></div>
         </div>
-        <small>Muse 可用账号　{ready || "待确认"}</small>
+        <small>Muse 视频可调度　{ready ?? "待确认"}</small>
     </aside>;
 }

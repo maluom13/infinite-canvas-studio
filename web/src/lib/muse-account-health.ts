@@ -9,6 +9,7 @@ export type MuseQuotaInfo = {
 };
 
 export type MuseAccountInfo = {
+    videoDays?: { day: string; firstLimit?: string }[];
     id?: string;
     label?: string;
     status?: string;
@@ -148,8 +149,27 @@ export function hasMuseExtraQuota(quota?: MuseQuotaInfo | null, nowMs = Date.now
 
 /** 周额度用完后仍可使用剩余赠送词元。 */
 export function isMuseAccountUsable(account: MuseAccountInfo, nowMs = Date.now()): boolean {
-    if (!account.ready) return false;
+    if (!account.ready || account.enabled === false) return false;
     return !isWeeklyQuotaExhausted(account.quota, nowMs) || hasMuseExtraQuota(account.quota, nowMs);
+}
+
+export function videoLimitedToday(account: MuseAccountInfo, today = new Date().toLocaleDateString("sv-SE")) {
+    return !!account.videoDays?.some(row => row.day === today && row.firstLimit);
+}
+
+/** 今日视频次数独立于词元。只有新鲜且明确耗尽的双额度才能让整批进入待机。 */
+export function videoQuotaEmpty(account: MuseAccountInfo, now = Date.now()) {
+    const quota = account.quota;
+    if (getQuotaFreshness(quota, now).stale || !isWeeklyQuotaExhausted(quota, now)) return false;
+    return (quota?.extraUsedPct ?? 0) >= 100 || parseMuseTokenCount(quota?.extraLeft) === 0;
+}
+
+export function videoCapacity(accounts: MuseAccountInfo[], now = Date.now()) {
+    const today = new Date(now).toLocaleDateString("sv-SE");
+    const ready = accounts.filter(a => a.ready && a.enabled !== false);
+    const daily = ready.filter(a => videoLimitedToday(a, today)).length;
+    const empty = ready.filter(a => !videoLimitedToday(a, today) && videoQuotaEmpty(a, now)).length;
+    return { available: ready.length - daily - empty, daily, empty, ready: ready.length };
 }
 
 /** 「剩余 8.9 亿个词元」→ 词元数（用于汇总与排序）。 */
@@ -233,8 +253,8 @@ export function sortMuseAccounts<T extends MuseAccountInfo>(
     nowMs = Date.now(),
 ): T[] {
     const rank = (item: T) => {
-        if (!item.ready) return 2;
-        if (!isMuseAccountUsable(item, nowMs)) return 1;
+        if (!item.ready || item.enabled === false) return 2;
+        if (videoLimitedToday(item, new Date(nowMs).toLocaleDateString("sv-SE")) || videoQuotaEmpty(item, nowMs)) return 1;
         return 0;
     };
     const metric = (item: T) => {

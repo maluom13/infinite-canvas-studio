@@ -9,6 +9,8 @@ import {
     hasMuseExtraQuota,
     sortMuseAccounts,
     summarizeMuseAccounts,
+    videoCapacity,
+    videoLimitedToday,
 } from "@/lib/muse-account-health";
 import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 
@@ -47,6 +49,38 @@ type Account = {
     videoCapabilities?: Record<string, VideoCapability>;
 };
 type Stats = { total?: number; ready?: number; expired?: number; error?: number; disabled?: number; healthy?: number; expiring?: number };
+type DispatchTask = {
+    id: string; account: string; kind: string; attempt: number; created: number; progress?: number;
+    status: "processing" | "queued" | "waiting_quota" | "completed" | "failed" | "cancelled";
+    resumeDay?: string; waitReason?: string;
+};
+
+function MuseDispatch({ accounts, tasks }: { accounts: Account[]; tasks: DispatchTask[] | null }) {
+    const capacity = videoCapacity(accounts);
+    const labels = new Map(accounts.map(a => [a.id, a.label || a.id?.slice(0, 8)]));
+    const states = { processing:"生成中", queued:"排队中", waiting_quota:"等待额度", completed:"完成", failed:"失败", cancelled:"已取消" };
+    const count = (state: DispatchTask["status"]) => tasks?.filter(t => t.status === state).length || 0;
+    return <details className="rounded-lg border border-current/15 p-3 text-xs">
+        <summary className="cursor-pointer leading-6">
+            <strong className="text-sm">Muse 调度</strong>　视频可调度 {capacity.available}/{capacity.ready}　今日限额 {capacity.daily}　词元耗尽 {capacity.empty}
+            <span className="ml-3 opacity-80">{tasks ? `生成中 ${count("processing")} · 排队 ${count("queued")} · 等额度 ${count("waiting_quota")}` : "暂时读不到任务记录"}</span>
+        </summary>
+        <p className="my-2 opacity-70">视频次数与词元分开计算。限额后跳过该账号，全部受限时等待恢复。请保持 Muse 服务运行。下方仅显示本机最近任务，时间为提交时间。</p>
+        {tasks && !tasks.length && <p>暂无生成任务</p>}
+        <div className="max-h-60 divide-y divide-current/10 overflow-auto">
+            {tasks?.map(task => <div key={task.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                <span className="opacity-65">{task.created ? new Date(task.created * 1000).toLocaleString() : "—"}</span>
+                <span title={task.id} className="font-mono">{task.kind === "video" ? "视频" : "图片"} · {task.id.slice(-8)}</span>
+                <span>{task.account ? (task.status === "waiting_quota" ? "上次 " : "") + (labels.get(task.account) || task.account.slice(0,8)) : "未分配账号"}</span>
+                {task.attempt > 1 && <span>第 {task.attempt} 次尝试</span>}
+                <span className="ml-auto">{task.waitReason || states[task.status]}
+                    {task.status === "processing" && task.progress != null && ` ${task.progress}%`}
+                    {task.status === "waiting_quota" && task.resumeDay && ` · ${task.resumeDay} 起重试`}
+                </span>
+            </div>)}
+        </div>
+    </details>;
+}
 type EnvInfo = {
     targetHome?: string;
     vendorDir?: string;
@@ -143,6 +177,8 @@ export function ConfigMuse2api() {
         finally {setOpeningAccount("");}
     };
     const [accounts, setAccounts] = useState<Account[]>([]);
+    const [dispatch, setDispatch] = useState<DispatchTask[] | null>(null);
+    const accountRequest = useRef(0);
     const [stats, setStats] = useState<Stats | null>(null);
     // 账号卡片排序：默认按「剩余额度多的排前面」，也可以按剩余有效期、最近使用排
     const [orderBy, setOrderBy] = useState<"quota" | "expiry" | "recent">("quota");
@@ -204,24 +240,30 @@ export function ConfigMuse2api() {
         };
     }, [refreshProbe]);
 
-    const loadAccounts = useCallback(async (silent = false) => {
+    const loadAccounts = useCallback(async (silent = false, background = false) => {
+        const request = ++accountRequest.current;
         try {
-            const response = await fetch(`/muse2api/accounts?base=${encodeURIComponent(base)}`, { cache: "no-store" });
-            const data = (await response.json()) as { accounts?: Account[]; stats?: Stats; error?: string; detail?: string };
-            if (data?.error || data?.detail) {
-                setMessage(String(data.error || data.detail));
+            const response = await fetch(`/muse2api/accounts?dispatch=1&base=${encodeURIComponent(base)}`, { cache: "no-store" });
+            const data = (await response.json()) as { accounts?: Account[]; dispatch?: DispatchTask[]; stats?: Stats; error?: string; detail?: string };
+            if (request !== accountRequest.current) return [];
+            if (!response.ok || data?.error || data?.detail) {
+                setDispatch(null);
+                if (!background) setMessage(String(data.error || data.detail || "账号读取失败"));
                 return [];
             }
             const list = data.accounts || [];
+            setDispatch(data.dispatch || null);
             setAccounts(list);
             setStats(data.stats || null);
             if (!silent) setMessage("");
             setHasKey(true);
             // 有可用账号就把 Muse 渠道接进模型下拉，不然用户选模型时看不到 Muse
-            if (list.some((account) => account.ready)) void syncMuse2apiChannel();
+            if (!background && list.some((account) => account.ready)) void syncMuse2apiChannel();
             return list;
         } catch (error) {
-            setMessage(`读取账号失败：${error instanceof Error ? error.message : String(error)}`);
+            if (request !== accountRequest.current) return [];
+            setDispatch(null);
+            if (!background) setMessage(`读取账号失败：${error instanceof Error ? error.message : String(error)}`);
             return [];
         }
     }, [base]);
@@ -229,6 +271,17 @@ export function ConfigMuse2api() {
     useEffect(() => {
         if (available) void loadAccounts();
     }, [available, loadAccounts]);
+
+    useEffect(() => {
+        if (!available || busy || polling) return;
+        let pending = false;
+        const timer = window.setInterval(async () => {
+            if (pending || document.hidden) return;
+            pending = true;
+            try { await loadAccounts(true, true); } finally { pending = false; }
+        }, 10000);
+        return () => { window.clearInterval(timer); accountRequest.current++; };
+    }, [available, busy, polling, loadAccounts]);
 
     // 后台正在装（升级后第一次启动就是这种状态）：每 4 秒看一眼，装完自动显示账号区
     useEffect(() => {
@@ -623,6 +676,7 @@ export function ConfigMuse2api() {
     return (
         <div className="space-y-3 rounded-lg border border-cyan-300/60 bg-cyan-50/50 p-4 dark:border-cyan-800 dark:bg-cyan-950/20">
             <MuseMonitor />
+            <MuseDispatch accounts={accounts} tasks={dispatch} />
             <div className="flex flex-wrap items-center gap-2">
                 <strong>真实生成测试</strong>
                 {mode==="video" && <Select aria-label="实测请求时长" value={testSeconds} onChange={setTestSeconds} disabled={running || submitting} options={[5,15,20,30].map(value=>({value,label:value+" 秒"+(value>15?"（探索）":"")}))} />}
@@ -637,7 +691,7 @@ export function ConfigMuse2api() {
                     {accounts.length ? `${accounts.length} 个账号` : "还没有账号"}
                 </Tag>
                 {accounts.length ? (
-                    <Tag color={overview.usable > 0 ? "success" : "warning"}>{overview.usable} 个可出片</Tag>
+                    <Tag color={overview.usable > 0 ? "success" : "warning"}>{overview.usable} 个通用额度可用</Tag>
                 ) : null}
                 {overview.exhausted ? <Tag color="warning">{overview.exhausted} 个周额度已满且未确认赠送余额</Tag> : null}
                 {overview.stale ? <Tag color="processing">{overview.stale} 个额度待更新</Tag> : null}
@@ -789,7 +843,7 @@ export function ConfigMuse2api() {
                                 { value: "recent", label: "最近使用" },
                             ]}
                         />
-                        <span className="opacity-60">可出片账号始终排最前</span>
+                        <span className="opacity-60">优先显示可调度视频的账号</span>
                     </div>
                     {sortedAccounts.map((account) => {
                         const weeklyExhausted = isWeeklyQuotaExhausted(account.quota);
@@ -806,6 +860,7 @@ export function ConfigMuse2api() {
                         <div key={account.id} className="space-y-2 rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
+                                {videoLimitedToday(account) && <Tag color="warning">今日视频已限额</Tag>}
                                 {account.enabled !== false && /工作区暂未分配|未返回 assigned/.test(account.note || "") ? <Tag color="warning">工作区未就绪</Tag> : account.ready && weeklyExhausted ? (
                                     hasMuseExtraQuota(account.quota) ? <Tag color="success">周额度已满 · 赠送有余额</Tag> : <Tag color="warning">周额度已满 · 请核对赠送余额</Tag>
                                 ) : (

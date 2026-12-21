@@ -20,6 +20,27 @@ const MAX_VIDEO_BYTES = 300 * 1024 * 1024;
 /** 单次发布上限：给大视频留出上传和平台处理时间。 */
 const PUBLISH_TIMEOUT = 20 * 60 * 1000;
 const progress = new Map<Platform, { start: number; stage: string }>();
+const reviewing = new Set<Platform>();
+
+function openConsole(platform: Platform) {
+    return new Promise<void>((resolve, reject) => {
+        const child = spawn(path.join(root, "venv", "Scripts", "python.exe"),
+            ["-u", projectPath("web", "local", "publication-review.py"), platform],
+            { cwd: sauRoot, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+        reviewing.add(platform);
+        const finish = () => {
+            reviewing.delete(platform);
+            reject(new Error("未能打开创作者后台，请检查 Edge、网络和登录状态"));
+        };
+        child.once("error", finish);
+        child.once("close", finish);
+        let output = "";
+        child.stdout.on("data", chunk => {
+            output += String(chunk);
+            if (output.trim() === "READY") resolve();
+        });
+    });
+}
 
 function ksStage(output: string) {
     return output.match(/(?:^|\n)KS_STAGE [^\r\n]+/g)?.at(-1)?.trim().slice(9,65);
@@ -111,6 +132,8 @@ async function writeStatus(platform: Platform, state: string, message: string) {
 
 /** 读取账号状态：登录失效优先于「有 Cookie」，否则用户永远看不到过期提示。 */
 async function readStatus(platform: Platform) {
+    if (reviewing.has(platform)) return { platform, connected:true, publishingReady:false, expired:false,
+        state:"reviewing", message:"正在 Edge 中核对，关闭独立窗口后可继续提交" };
     const active = progress.get(platform);
     if (active) return { platform, connected:true, publishingReady:false, expired:false, state:"publishing",
         message: active.stage + " · 已用 " + Math.floor((Date.now()-active.start)/1000) + " 秒" };
@@ -342,7 +365,7 @@ export function publicationAccountBridge(): Plugin {
             server.middlewares.use(async (req, res, next) => {
                 const url = new URL(req.url || "/", "http://127.0.0.1");
                 const pathname = url.pathname;
-                const loginRoute = /^\/local-publication\/accounts\/(tencent|kuaishou|douyin)\/login$/.exec(pathname);
+                const loginRoute = /^\/local-publication\/accounts\/(tencent|kuaishou|douyin)\/(login|review)$/.exec(pathname);
                 const logRoute = /^\/local-publication\/logs\/([\w-]+)$/.exec(pathname);
                 const simpleRoute = /^\/local-publication\/(accounts|publish|history)$/.exec(pathname);
                 if (!loginRoute && !logRoute && !simpleRoute) return next();
@@ -368,8 +391,17 @@ export function publicationAccountBridge(): Plugin {
                     }
                     if (loginRoute && req.method === "POST") {
                         const platform = loginRoute[1] as Platform;
-                        if (publishing.has(platform)) return json(409,{error:"正在发布，暂时不能切换账号"});
+                        if (loginRoute[2] === "review") {
+                            const status = await readStatus(platform);
+                            if (!status.connected) return json(409, {error: "请先扫码登录后再核对"});
+                        }
+                        if (publishing.has(platform)) return json(409,{error:"正在发布，请等待结果后再操作"});
+                        if (reviewing.has(platform)) return json(409, {error:"请先关闭当前核对窗口"});
                         if (running.has(platform)) return json(409, { error: "该平台登录窗口已打开，请先完成登录。" });
+                        if (loginRoute[2] === "review") {
+                            await openConsole(platform);
+                            return json(200, { opened: true });
+                        }
                         running.add(platform);
                         const cookie = cookieFile(platform);
                         const backup = `${cookie}.bak`;
@@ -426,6 +458,7 @@ export function publicationAccountBridge(): Plugin {
                             schedule = new Date(at);
                         }
                         // 同一平台串行：SAU 共用一份 cookie 和一个浏览器实例，并发会互相踢掉
+                        if (reviewing.has(platform) || running.has(platform)) return json(409, {error:"请先关闭核对窗口或完成登录后再发布"});
                         if (publishing.has(platform)) return json(409, { error: `${platformNames[platform]}正在发布另一个作品，等这次完成再发` });
 
                         const jobDir = path.join(root, "jobs");

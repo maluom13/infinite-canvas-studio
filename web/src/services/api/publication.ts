@@ -6,6 +6,25 @@ export const publicationPlatforms = [
     { id: "douyin", name: "抖音", url: "https://creator.douyin.com/" },
 ] as const;
 export type PublicationPlatform = typeof publicationPlatforms[number]["id"];
+
+export type PublisherStatus = { platform: string; connected?: boolean; message: string; state?: string; expired?: boolean };
+
+export function canSubmit(account?: PublisherStatus) {
+    return !!account?.connected && !account.expired && (!account.state || account.state === "connected");
+}
+
+export async function openPublisherConsole(platform: PublicationPlatform) {
+    const res = await fetch("/local-publication/accounts/" + platform + "/review", {
+        method: "POST", headers: { "X-Canvas-Local": "1" },
+    });
+    const data = await res.json();
+    if (!res.ok || !data.opened) throw new Error(data.error || "未能打开创作者后台");
+}
+
+/** Retry only previously unsuccessful submissions, regardless of the current selection. */
+export function retryPlatforms(targets: PublicationPlatform[], failed?: { platform: PublicationPlatform }[]) {
+    return failed ? targets.filter(id => failed.some(entry => entry.platform === id)) : [...targets];
+}
 /** 平台品牌色：卡片、按钮共用，避免各页面各写一套。 */
 export const publicationBrand: Record<PublicationPlatform, { color: string; tint: string }> = {
     tencent: { color: "#07C160", tint: "rgba(7,193,96,.14)" },

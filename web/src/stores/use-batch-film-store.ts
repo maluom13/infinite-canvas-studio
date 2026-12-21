@@ -4,10 +4,11 @@ import { nanoid } from "nanoid";
 import type { FilmGenreChoice, FilmVisualStyle } from "@/lib/canvas/auto-short-film";
 import type { ProductCategory, ProductTvcTone } from "@/lib/canvas/product-tvc";
 
-type MuseStatus = {enabled?: boolean; ready?: boolean; videoDays?: {day:string; firstLimit?:string}[]};
-export function allMuseVideoLimited(accounts: MuseStatus[] = [], today = new Date().toLocaleDateString("sv-SE")) {
-    const ready = accounts.filter(a => a.enabled && a.ready);
-    return ready.length > 0 && ready.every(a => a.videoDays?.some(d => d.day === today && d.firstLimit));
+import { videoLimitedToday, videoQuotaEmpty, type MuseAccountInfo } from "@/lib/muse-account-health";
+
+export function allMuseVideoLimited(accounts: MuseAccountInfo[] = [], today = new Date().toLocaleDateString("sv-SE")) {
+    const ready = accounts.filter(a => a.enabled !== false && a.ready);
+    return ready.length > 0 && ready.every(a => videoLimitedToday(a, today) || videoQuotaEmpty(a));
 }
 
 export type BatchFilmItemStatus = "queued" | "running" | "waiting_quota" | "picking" | "done" | "failed";
