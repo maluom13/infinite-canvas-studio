@@ -30,6 +30,16 @@ test("一分钟视频拆成剧本、分镜和 Muse 可接受的分段任务", ()
         .every(op => op.type === "add_node" && op.metadata?.seconds !== "60"), true);
 });
 
+test("短视频时长允许 1 到 15 秒，超长会走拆段流程", () => {
+    const snapshot = { projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [], nodes: [] };
+    const config = { videoModel: "muse-video", imageModel: "muse-image", videoSeconds: "6" };
+    const one = canvasPlan(snapshot, { action: "generate_video", text: "1秒，拳手出拳" }, "a", config);
+    const fifteen = canvasPlan(snapshot, { action: "generate_video", text: "15秒，拳手连打" }, "b", config);
+    assert.equal(one.add.metadata?.seconds, "1");
+    assert.equal(fifteen.add.metadata?.seconds, "15");
+    assert.equal(parseProposal('{"canvas_action":"generate_video","text":"生成60秒武术视频"}')?.action, "film_workflow");
+});
+
 test("导入 CLIProxyAPI 和 Sub2API 单账号，只保留本次 Codex 授权所需字段", async () => {
     const expected = { accessToken: "demo", chatgptAccountId: "test" };
     const account = { type: "codex", access_token: "demo", account_id: "test", refresh_token: "secret", base_url: "https://invalid.example" };

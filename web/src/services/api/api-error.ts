@@ -104,3 +104,19 @@ export function formatApiError(status: number | undefined, raw: unknown, fallbac
     if (explanation && explanation !== message) parts.push(explanation);
     return parts.join(" · ");
 }
+
+/** 将浏览器和本地服务常见的英文原始错误转换为中文。 */
+export function toChineseErrorMessage(value: unknown, fallback = "请求失败"): string {
+    const message = value instanceof Error ? value.message : String(value || "");
+    const lower = message.trim().toLowerCase();
+    if (!lower) return fallback;
+    if (lower === "fetch failed" || lower === "failed to fetch" || lower.includes("network request failed") || lower.includes("networkerror")) {
+        return "网络请求失败，请检查 Muse 服务、反代地址和网络连接后重试。";
+    }
+    if (lower.includes("module") && lower.includes("no attribute")) {
+        return "Muse 服务组件版本不一致，请重启 Muse 服务或更新画布。";
+    }
+    if (lower.includes("unauthorized") || lower.includes("forbidden")) return "账号授权失效或没有权限，请重新登录并检查账号状态。";
+    if (lower.includes("timeout") || lower.includes("timed out")) return "服务响应超时，请稍后重试或换一个账号。";
+    return message;
+}

@@ -43,8 +43,9 @@ export const videoRatioOptions = [
     { value: "auto", width: 0, height: 0 },
 ] as const;
 
-export const VIDEO_SECONDS_MIN = 4;
-export const VIDEO_SECONDS_MAX = 30;
+// Muse 当前支持 1 到 15 秒。其他视频渠道可在请求层单独扩展，不把超长时长送进 Muse。
+export const VIDEO_SECONDS_MIN = 1;
+export const VIDEO_SECONDS_MAX = 15;
 
 export function normalizeMediaScale(value: string | undefined) {
     const scale = String(value || "").trim().toLowerCase();

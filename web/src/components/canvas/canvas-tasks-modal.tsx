@@ -1,5 +1,6 @@
 import { Button, Modal, Tag } from "antd";
 import { AlertTriangle, CheckCircle2, Clock3, Film, Loader2, PauseCircle } from "lucide-react";
+import { toChineseErrorMessage } from "@/services/api/api-error";
 
 /**
  * 画布任务面板。
@@ -196,8 +197,8 @@ export function CanvasTasksModal({ onQueue, queueCount, open, onClose, jobs, nod
                                     </Button>
                                     {node.metadata?.errorDetails ? (
                                         <details className="w-full text-xs">
-                                            <summary className="cursor-pointer text-red-500">{firstLine(node.metadata.errorDetails)}</summary>
-                                            <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-md bg-black/5 p-2 text-[11px] leading-4 opacity-80 dark:bg-white/5">{node.metadata.errorDetails}</pre>
+                                            <summary className="cursor-pointer text-red-500">{firstLine(toChineseErrorMessage(node.metadata.errorDetails))}</summary>
+                                            <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-md bg-black/5 p-2 text-[11px] leading-4 opacity-80 dark:bg-white/5">{toChineseErrorMessage(node.metadata.errorDetails)}</pre>
                                         </details>
                                     ) : null}
                                 </div>
