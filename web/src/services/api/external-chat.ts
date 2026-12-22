@@ -2,6 +2,8 @@ export type ChatEndpoint = { url: string; key: string; model: string; magpie?: b
 export type ChatLine = { role: "user" | "assistant"; content: string };
 export type AntigravityStatus = { installed: boolean; loggedIn: boolean; error?: string };
 
+export class MagpieOffline extends Error {}
+
 export function relayUrl(address: string, models = false) {
     let url: URL;
     try { url = new URL(address.trim()); } catch { throw new Error("请填写完整的反代地址，例如 https://你的域名/v1"); }
@@ -21,7 +23,10 @@ async function request(url: string, key: string, signal: AbortSignal, body?: unk
     else if (local) {
         if (!key || !/^https?:\/\//.test(url)) throw new Error("请先连接本地 Agent。");
         headers["x-canvas-agent-token"] = key;
-    } else if (key.trim()) headers.Authorization = "Bearer " + key.trim();
+    } else if (key.trim()) {
+        if (/^[{\[]/.test(key.trim())) throw new Error("请在「账号文件」中导入 JSON，API Key 栏仅支持接口密钥。");
+        headers.Authorization = "Bearer " + key.trim();
+    }
     if (body) headers["Content-Type"] = "application/json";
     const response = await fetch(url, {
         method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined, signal, headers,
@@ -32,7 +37,10 @@ async function request(url: string, key: string, signal: AbortSignal, body?: unk
     });
     const data = await response.json().catch(() => null);
     if (!response.ok || data?.error && !data?.ok) {
-        if (magpie && response.status === 502) throw new Error("Magpie 网关不可用，请检查本机 3425 端口和上游服务。");
+        if (magpie && response.status === 502 && data?.error === "Magpie unavailable") {
+            throw new MagpieOffline("未连接到本机 Magpie");
+        }
+        if (magpie && response.status === 502) throw new Error("Magpie 上游服务不可用，请检查路由或更换模型。");
         if (response.status === 404 && local) throw new Error("本地 Agent 缺少反重力接口，请更新并重启画布。");
         if (response.status === 401 || response.status === 403) throw new Error(local ? "画布连接失效，请重新连接本地 Agent。" : "反代认证失败，请检查 Key 和模型权限。");
         if (local && typeof data?.error === "string") throw new Error(data.error);

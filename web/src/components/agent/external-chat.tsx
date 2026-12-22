@@ -3,13 +3,25 @@ import { App, AutoComplete, Button, Input, Segmented } from "antd";
 import { ArrowUp, ChevronDown, ChevronUp, Orbit, Square } from "lucide-react";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { replyNode, selectedCopy } from "@/lib/agent/external-turn";
-import { antigravityAccount, chatModels, sendExternalChat, type AntigravityStatus, type ChatLine } from "@/services/api/external-chat";
+import { antigravityAccount, chatModels, MagpieOffline, sendExternalChat, type AntigravityStatus, type ChatLine } from "@/services/api/external-chat";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { AgentChatTimeline } from "./agent-chat";
+import { accountRequest, readRelayAccount, type RelayAccount } from "@/services/api/relay-account";
+
+const relays = [
+    { value: "file", label: "账号文件", base: "" },
+    { value: "sub2api", label: "Sub2API", base: import.meta.env.VITE_SUB2API_BASE_URL || "" },
+    { value: "cliproxyapi", label: "CLIProxyAPI", base: import.meta.env.VITE_CLIPROXYAPI_BASE_URL || "http://127.0.0.1:8317/v1" },
+    { value: "relay", label: "自定义", base: "" },
+];
 
 export function ExternalChat({ visible }: { visible: boolean }) {
+    const [profile, setProfile] = useState(() => {
+        const last = localStorage.getItem("canvas-relay-profile");
+        return relays.find(r => r.value === last)?.value || (localStorage.getItem("canvas-relay-base") ? "relay" : "file");
+    });
     const engine = useAgentStore((s) => s.externalEngine);
     const projectId = useAgentStore((s) => s.canvasContext?.snapshot.projectId);
     const set = useAgentStore((s) => s.setAgentState);
@@ -17,12 +29,15 @@ export function ExternalChat({ visible }: { visible: boolean }) {
         <Segmented block options={[{ label: "Google 反重力", value: "antigravity" }, { label: "Magpie", value: "magpie" }, { label: "反代", value: "relay" }]}
             value={engine} onChange={(value) => set({ externalEngine: value as typeof engine })} />
         <ChatSession key={"google-" + projectId} local active={visible && engine === "antigravity"} />
-        <ChatSession key={"relay-" + projectId} local={false} active={visible && engine === "relay"} />
+        {engine === "relay" && <Segmented block size="small" options={relays.map(({ label, value }) => ({ label, value }))}
+            value={profile} onChange={setProfile} />}
+        {relays.map(r => <ChatSession key={r.value + "-" + projectId} relay={r} local={false}
+            active={visible && engine === "relay" && profile === r.value} />)}
         <ChatSession key={"magpie-" + projectId} local={false} magpie active={visible && engine === "magpie"} />
     </section>;
 }
 
-function ChatSession({ local, active, magpie = false }: { local: boolean; active: boolean; magpie?: boolean }) {
+function ChatSession({ local, active, magpie = false, relay }: { local: boolean; active: boolean; magpie?: boolean; relay?: typeof relays[number] }) {
     const theme = canvasThemes[useThemeStore((s) => s.theme)];
     const { message } = App.useApp();
     const endpoint = useAgentStore((s) => s.url);
@@ -30,11 +45,16 @@ function ChatSession({ local, active, magpie = false }: { local: boolean; active
     const connected = useAgentStore((s) => s.connected);
     const [status, setStatus] = useState<AntigravityStatus>();
     const [open, setOpen] = useState(true);
-    const [url, setUrl] = useState(() => localStorage.getItem("canvas-relay-base") || "");
+    const prefix = "canvas-" + (relay?.value || (magpie ? "magpie" : "agy"));
+    const [url, setUrl] = useState(() => relay ? localStorage.getItem(prefix + "-base") || relay.base : "");
     const [key, setKey] = useState("");
-    const storage = magpie ? "canvas-magpie-model" : local ? "canvas-agy-model" : "canvas-relay-model";
+    const fileMode = relay?.value === "file";
+    const [account, setAccount] = useState<RelayAccount>();
+    const picker = useRef<HTMLInputElement>(null);
+    const storage = prefix + "-model";
     const [model, setModel] = useState(() => localStorage.getItem(storage) || "");
     const [models, setModels] = useState<string[]>([]);
+    const [offline, setOffline] = useState(false);
     const [history, setHistory] = useState<ChatLine[]>([]);
     const [draft, setDraft] = useState("");
     const [error, setError] = useState("");
@@ -51,7 +71,7 @@ function ChatSession({ local, active, magpie = false }: { local: boolean; active
         setBusy("");
     }
 
-    async function run(action: "refresh" | "login" | "models" | "test" | "send") {
+    async function run(action: "refresh" | "login" | "models" | "test" | "send", file?: File) {
         if (controller.current) return;
         const request = new AbortController();
         controller.current = request;
@@ -59,35 +79,58 @@ function ChatSession({ local, active, magpie = false }: { local: boolean; active
         setError("");
         const { signal } = request;
         try {
+            let credential = account;
+            if (file) {
+                setAccount(undefined);
+                setModels([]);
+                setModel("");
+                setHistory([]);
+                credential = readRelayAccount(await file.text());
+                if (signal.aborted) return;
+                setAccount(credential);
+            }
+            if (fileMode && !credential) throw new Error("请先选择账号文件。");
             if (action === "refresh" || action === "login") {
                 const result = await antigravityAccount(address, action === "login", signal);
                 if (!signal.aborted) setStatus(result);
                 return;
             }
             if (action === "models") {
-                const list = await chatModels(address, local, signal);
+                const list = credential ? (await accountRequest(credential, signal)).models : await chatModels(address, local, signal);
                 if (!signal.aborted) {
                     setModels(list);
-                    if (magpie) {
-                        if (!list.includes(model)) setModel(list.includes("group/never-stuck") ? "group/never-stuck" : list[0]);
-                    } else message.success("已读取 " + list.length + " 个模型，请选择对话模型");
+                    setOffline(false);
+                    if (!local && (file || !list.includes(model))) {
+                        setModel(magpie && list.includes("group/never-stuck") ? "group/never-stuck" : list[0]);
+                    }
+                    if (!magpie) message.success("已读取 " + list.length + " 个模型，请确认对话模型");
                 }
                 return;
             }
             const lines: ChatLine[] = action === "test" ? [{ role: "user", content: "只回复 OK" }]
                 : [...history, { role: "user", content: draft.trim() }];
-            const reply = await sendExternalChat(address, local, lines, signal);
+            const reply = credential ? (await accountRequest(credential, signal, { model, messages: lines })).reply
+                : await sendExternalChat(address, local, lines, signal);
             if (signal.aborted) return;
             if (action === "send") {
                 setHistory([...lines, { role: "assistant", content: reply }]);
                 setDraft("");
                 setOpen(false);
             } else message.success(name + " 已收到模型回复");
-            if (!local && !magpie) localStorage.setItem("canvas-relay-base", url.trim());
+            if (relay) {
+                if (!fileMode) localStorage.setItem(prefix + "-base", url.trim());
+                localStorage.setItem("canvas-relay-profile", relay.value);
+            }
             localStorage.setItem(storage, model.trim());
         } catch (err) {
             if (signal.aborted) return;
-            setError(err instanceof Error ? err.message : "请求失败，请检查连接。");
+            if (err instanceof MagpieOffline) {
+                setOffline(true);
+                setModels([]);
+            } else {
+                setOffline(false);
+                setError(err instanceof Error ? err.message : "请求失败，请检查连接。");
+            }
             setOpen(true);
         } finally {
             if (controller.current === request) {
@@ -129,39 +172,57 @@ function ChatSession({ local, active, magpie = false }: { local: boolean; active
 
     if (!active) return null;
     const muted = { color: theme.node.muted };
-    const ready = local ? connected && status?.loggedIn : Boolean((magpie || url.trim()) && model.trim());
+    const canRead = fileMode ? Boolean(account) : Boolean(url.trim() && (relay?.value === "relay" || key.trim()));
+    const ready = local ? connected && status?.loggedIn : Boolean((magpie ? models.length : canRead) && model.trim());
     const description = magpie ? "本机 Magpie · 127.0.0.1:3425 · " + (models.length ? models.length + " 个模型，按 Magpie 路由发送" : "请启动网关后读取模型") : local ? !connected ? "请先连接本地 Agent" : status?.loggedIn ? "Google 已登录" : status?.error || "等待验证 CLI 登录"
-        : "支持 OpenAI 兼容接口。Key 仅本页使用，切换地址会清除。";
+        : (relay?.value === "cliproxyapi" ? "使用客户端 API Key，远程服务请改填服务商地址。" : relay?.value === "sub2api" ? "使用 Sub2API 的接口地址和 API Key，勿填登录密码。" : "支持 OpenAI 兼容接口。") + "密钥仅本页使用。";
     const disabled = Boolean(busy);
     return <>
-        <div className="shrink-0 rounded-xl border px-3 py-2 text-xs" style={{ borderColor: theme.node.stroke, background: theme.toolbar.panel }}>
+        {offline ? <div className="shrink-0 space-y-2 rounded-xl border p-3 text-xs leading-5" role="status" style={{ borderColor: theme.node.stroke, background: theme.toolbar.panel }}>
+            <strong className="text-sm">未连接到本机 Magpie</strong>
+            <p style={muted}>使用 Sub2API 或 CLIProxyAPI 可直接接入反代，无需安装 Magpie。</p>
+            <div className="flex flex-wrap gap-2">
+                <Button size="small" type="primary" onClick={() => useAgentStore.setState({ externalEngine: "relay" })}>接入反代</Button>
+                <Button size="small" loading={busy === "models"} onClick={() => void run("models")}>重新检测 Magpie</Button>
+            </div>
+        </div> : <div className="shrink-0 rounded-xl border px-3 py-2 text-xs" style={{ borderColor: theme.node.stroke, background: theme.toolbar.panel }}>
             <button type="button" className="flex w-full items-center gap-2 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
                 <Orbit className="size-4" />
                 <span className="min-w-0 flex-1 truncate font-medium">{magpie ? "Magpie" : local ? "Antigravity CLI" : "反代接口"} · {model || (local ? "默认模型" : "选择模型")}</span>
                 {open ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
             </button>
             {open && <div className="mt-2 flex flex-col gap-2">
-                <span style={muted}>{description}</span>
+                <span style={muted}>{fileMode ? "选择本人授权的 CLIProxyAPI 或 Sub2API 单账号 JSON（仅 Codex）。本机处理，刷新后需重选。读取模型后请测试连接。" : description}</span>
                 {local ? <div className="flex flex-wrap items-center gap-2">
                     {status?.installed === false ? <a href="https://antigravity.google/docs/install/?tab=cli" target="_blank" rel="noopener noreferrer" className="underline">安装官方 CLI</a>
                         : !status?.loggedIn && <Button size="small" type="primary" loading={busy === "login"} disabled={disabled || !connected} onClick={() => void run("login")}>登录 Google</Button>}
                     <Button size="small" disabled={disabled || !connected} loading={busy === "refresh"} onClick={() => void run("refresh")}>刷新状态</Button>
                     {busy === "login" && <span>请在浏览器完成 Google 授权</span>}
-                </div> : magpie ? null : <>
+                </div> : magpie ? null : fileMode ? <div className="flex items-center gap-2">
+                    <input type="file" hidden accept=".json,application/json" ref={picker} onChange={event => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (file) void run("models", file);
+                    }} />
+                    <Button size="small" type="primary" disabled={disabled} onClick={() => picker.current?.click()}>{account ? "更换账号文件" : "导入账号 JSON"}</Button>
+                    {account && <Button size="small" disabled={disabled} onClick={() => {
+                        setAccount(undefined); setModel(""); setModels([]); setHistory([]); setError("");
+                    }}>移除账号</Button>}
+                </div> : <>
                     <Input aria-label="反代地址" placeholder="https://你的域名/v1 或完整接口地址" value={url} disabled={disabled} autoComplete="off"
-                        onChange={(event) => { setUrl(event.target.value); setKey(""); setModels([]); setHistory([]); setError(""); }} />
-                    <Input.Password aria-label="反代 Key" placeholder="API Key（本地免密可留空）" value={key} disabled={disabled} autoComplete="off"
-                        onChange={(event) => { setKey(event.target.value); setHistory([]); setError(""); }} />
+                        onChange={(event) => { setUrl(event.target.value); setKey(""); setModel(""); setModels([]); setHistory([]); setError(""); }} />
+                    <Input.Password aria-label="反代 Key" placeholder={relay?.value === "relay" ? "API Key（本地免密可留空）" : "API Key · 填写后点击读取模型"} value={key} disabled={disabled} autoComplete="off"
+                        onChange={(event) => { setKey(event.target.value); setModels([]); setHistory([]); setError(""); }} />
                 </>}
                 <div className="flex min-w-0 items-center gap-2">
                     <AutoComplete className="min-w-0 flex-1" value={model} disabled={disabled} options={models.map((value) => ({ value }))}
                         onChange={(value) => { setModel(value); setError(""); }} placeholder={local ? "模型 ID，留空用默认模型" : "选择或输入模型 ID"} />
-                    <Button size="small" loading={busy === "models"} disabled={disabled || (local ? !ready : !magpie && !url.trim())} onClick={() => void run("models")}>读取模型</Button>
+                    <Button size="small" loading={busy === "models"} disabled={disabled || (local ? !ready : !magpie && !canRead)} onClick={() => void run("models")}>读取模型</Button>
                     <Button size="small" loading={busy === "test"} disabled={!ready || disabled} onClick={() => void run("test")}>测试连接</Button>
                 </div>
-                <span style={muted}>测试会发一条简短消息。{magpie ? "仅保存模型选择。" : local ? "使用本机 Google 登录。" : "仅在成功后保存地址和模型。"}对话仅发送文字。</span>
+                <span style={muted}>测试会发一条简短消息。{magpie || fileMode ? "仅保存模型选择。" : local ? "使用本机 Google 登录。" : "仅在成功后保存地址和模型。"}对话仅发送文字。</span>
             </div>}
-        </div>
+        </div>}
         {history.length ? <>
             <AgentChatTimeline theme={theme} messages={history.map((line, index) => ({
                 id: name + index, role: line.role, text: line.content, title: line.role === "assistant" ? name : "",

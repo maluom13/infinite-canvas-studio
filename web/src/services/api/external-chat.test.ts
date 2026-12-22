@@ -3,6 +3,21 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { chatModels, relayUrl, sendExternalChat } from "./external-chat";
+import { readRelayAccount } from "./relay-account";
+
+test("导入 CLIProxyAPI 和 Sub2API 单账号，只保留本次 Codex 授权所需字段", async () => {
+    const expected = { accessToken: "demo", chatgptAccountId: "test" };
+    const account = { type: "codex", access_token: "demo", account_id: "test", refresh_token: "secret", base_url: "https://invalid.example" };
+    assert.deepEqual(readRelayAccount(JSON.stringify(account)), expected);
+    assert.deepEqual(readRelayAccount(JSON.stringify({ accounts: [{ type: "oauth", platform: "openai", credentials: {
+        access_token: "demo", chatgpt_account_id: "test", refresh_token: "secret",
+    } }] })), expected);
+    for (const bad of [{ accounts: [account, account] }, { ...account, type: "antigravity" }, { ...account, disabled: true }, {}]) {
+        assert.throws(() => readRelayAccount(JSON.stringify(bad)));
+    }
+    assert.throws(() => readRelayAccount("invalid"), /无法解析/);
+    await assert.rejects(chatModels({ url: "https://example.org", key: JSON.stringify(account), model: "" }, false, new AbortController().signal), /账号文件/);
+});
 import { replyNode, selectedCopy } from "../../lib/agent/external-turn";
 
 test("反代接受根地址、带前缀的路径和完整请求地址", () => {
