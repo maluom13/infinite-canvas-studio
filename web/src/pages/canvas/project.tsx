@@ -11012,6 +11012,23 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 videoNodes={nodes.filter((n) => n.type === CanvasNodeType.Video && Boolean(n.metadata?.content))}
                 imageNodes={autoImageNodes}
                 onClose={() => setViralCloneOpen(false)}
+                persistUploadedReference={async (file, referenceAnalysis) => {
+                    const uploaded = await uploadMediaFile(file, "video");
+                    const size = fitNodeSize(uploaded.width || 1280, uploaded.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                    const id = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                    const center = getCanvasCenter();
+                    const node: CanvasNodeData = {
+                        id,
+                        type: CanvasNodeType.Video,
+                        title: `参考样片 · ${file.name}`,
+                        position: { x: center.x - size.width / 2, y: center.y - size.height / 2 },
+                        width: size.width,
+                        height: size.height,
+                        metadata: { ...videoMetadata(uploaded), referenceAnalysis },
+                    };
+                    setNodes((prev) => [...prev, node]);
+                    return id;
+                }}
                 onReplaceCharacter={(payload) => {
                     const sourceVideo = nodesRef.current.find((node) => node.id === payload.sourceVideoNodeId && node.type === CanvasNodeType.Video && Boolean(node.metadata?.content));
                     const roleImage = nodesRef.current.find((node) => node.id === payload.subjectImageNodeId && node.type === CanvasNodeType.Image && Boolean(node.metadata?.content));

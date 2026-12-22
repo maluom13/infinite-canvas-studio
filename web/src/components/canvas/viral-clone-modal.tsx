@@ -22,6 +22,7 @@ type Props = {
     videoNodes: CanvasNodeData[];
     imageNodes: CanvasNodeData[];
     onClose: () => void;
+    persistUploadedReference?: (file: File, referenceAnalysis: string) => Promise<string>;
     onApplyBlueprint: (payload: { targetType: ViralCloneTargetType; subjectName: string; subjectDetails: string; subjectImageNodeId: string; sourceVideoNodeId?: string; referenceAnalysis?: string; blueprint: ViralCloneBlueprint }) => void;
     onReplaceCharacter: (payload: { sourceVideoNodeId: string; subjectImageNodeId: string; subjectName: string; subjectDetails: string; style: RoleReplacementStyle; variation: RoleReplacementVariation; facePolicy: RoleReplacementFacePolicy }) => void;
 };
@@ -63,7 +64,7 @@ async function sampleVideoContactSheet(videoUrl: string, count: number): Promise
 }
 
 export function ViralCloneModal(props: Props) {
-    const { open, initialTargetType, videoNodes, imageNodes, onClose, onApplyBlueprint, onReplaceCharacter } = props;
+    const { open, initialTargetType, videoNodes, imageNodes, onClose, persistUploadedReference, onApplyBlueprint, onReplaceCharacter } = props;
     const fileRef = useRef<HTMLInputElement | null>(null);
     const [sourceNodeId, setSourceNodeId] = useState("");
     const [sourceFile, setSourceFile] = useState<File | null>(null);
@@ -156,13 +157,22 @@ export function ViralCloneModal(props: Props) {
         }
     };
 
-    const applyBlueprint = (nextBlueprint: ViralCloneBlueprint) => {
+    const applyBlueprint = async (nextBlueprint: ViralCloneBlueprint) => {
+        let persistedSourceNodeId = sourceNodeId || undefined;
+        if (!persistedSourceNodeId && sourceFile && referenceAnalysis && persistUploadedReference) {
+            try {
+                persistedSourceNodeId = await persistUploadedReference(sourceFile, referenceAnalysis);
+            } catch (error) {
+                setStatusNote(error instanceof Error ? `保存参考视频失败：${error.message}` : "保存参考视频失败，请重试");
+                return;
+            }
+        }
         onApplyBlueprint({
             targetType,
             subjectName: subjectName.trim() || nextBlueprint.title,
             subjectDetails: subjectDetails.trim(),
             subjectImageNodeId,
-            sourceVideoNodeId: sourceNodeId || undefined,
+            sourceVideoNodeId: persistedSourceNodeId,
             referenceAnalysis: referenceAnalysis || undefined,
             blueprint: nextBlueprint,
         });
@@ -183,7 +193,7 @@ export function ViralCloneModal(props: Props) {
             return;
         }
         const nextBlueprint = blueprint || (await runAnalyze());
-        if (nextBlueprint) applyBlueprint(nextBlueprint);
+        if (nextBlueprint) await applyBlueprint(nextBlueprint);
     };
 
     return (
