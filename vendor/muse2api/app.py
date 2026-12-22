@@ -39,6 +39,8 @@ import math
 import os
 import re
 import queue
+import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -1517,6 +1519,85 @@ def _actual_video_seconds(result: dict) -> float | None:
         return None
 
 
+def _normalize_video_duration(result: dict, requested: int | None) -> dict:
+    """把 Muse 返回的过长视频裁到用户选择的时长。
+
+    Muse 网页端有时会把 1～9 秒请求按账号能力返回成 10 秒成片。画布已经
+    提供了明确的时长选择，交付给画布的文件也必须遵守这个选择。只裁剪过长
+    结果，不用循环或补帧伪造更长的内容。裁剪失败时保留原文件并附带诊断字段，
+    避免把一条已经成功生成的成片误报为失败。
+    """
+    if not isinstance(result, dict) or result.get("kind") != "video":
+        return result
+    try:
+        target = int(requested) if requested is not None else 0
+    except (TypeError, ValueError):
+        target = 0
+    if target < 1 or target > 30:
+        return result
+
+    out = dict(result)
+    actual = _actual_video_seconds(result)
+    if actual is None:
+        out["requested_seconds"] = target
+        out["duration_note"] = "未能读取成片时长，保留 Muse 返回文件"
+        return out
+    out["requested_seconds"] = target
+    out["actual_seconds"] = actual
+    if actual <= target + 0.08:
+        return out
+
+    source = result.get("path") or os.path.join(CFG.media_dir, result.get("filename", ""))
+    if not source or not os.path.isfile(source):
+        out["duration_note"] = f"Muse 返回 {actual:.2f} 秒，找不到本地文件，未裁剪"
+        return out
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        out["duration_note"] = f"Muse 返回 {actual:.2f} 秒，系统没有 ffmpeg，未裁剪"
+        return out
+
+    source_ext = os.path.splitext(source)[1].lower()
+    if source_ext == ".mp4":
+        target_path = source
+        temp_path = f"{source}.{uuid.uuid4().hex}.trim.mp4"
+        new_name = result.get("filename") or os.path.basename(source)
+    else:
+        new_name = f"{uuid.uuid4().hex}.mp4"
+        target_path = os.path.join(CFG.media_dir, new_name)
+        temp_path = f"{target_path}.tmp"
+    command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", source,
+               "-t", f"{target:g}", "-map", "0:v:0", "-map", "0:a?",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+               "-movflags", "+faststart", temp_path]
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True,
+                       timeout=max(60, min(300, int(actual * 20))))
+        if source_ext == ".mp4":
+            os.replace(temp_path, target_path)
+        else:
+            try:
+                os.remove(source)
+            except OSError:
+                pass
+            os.replace(temp_path, target_path)
+        out.update(path=target_path, filename=new_name, ext=".mp4", mime="video/mp4",
+                   size=os.path.getsize(target_path), duration_normalized=True)
+        normalized = _actual_video_seconds(out)
+        out["actual_seconds"] = normalized if normalized is not None else target
+        out["duration_note"] = f"Muse 返回 {actual:.2f} 秒，已裁剪为 {target} 秒"
+        return out
+    except (OSError, subprocess.SubprocessError) as exc:
+        try:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+        except OSError:
+            pass
+        log.warning("视频时长裁剪失败，保留原成片: %s", exc)
+        out["duration_note"] = f"Muse 返回 {actual:.2f} 秒，裁剪失败，保留原文件"
+        return out
+
+
 def _record_video_capability(aid: str | None, prompt: str, success: bool,
                             started_at: float, result: dict | None = None):
     """把本次视频结果写入账号能力档案，记录失败但忽略额度型失败。"""
@@ -1544,6 +1625,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     on_queue=None, on_error=None, on_step=None, queued=0.0, queue_timeout=None,
                     stop_event: threading.Event | None = None,
                     prefer_ids: set[str] | None = None) -> tuple[dict, str | None]:
+    requested_duration = _prompt_video_duration(prompt) if kind == "video" else None
+
     def cancelled() -> bool:
         return stop_event is not None and stop_event.is_set()
 
@@ -1664,6 +1747,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                                       timeout=remaining, expires=cur_acc.get("cookies_exp"),
                                       account_id=cur_acc["id"], on_progress=on_progress,
                                       reference_image=reference_image, **engine_kwargs)
+                if requested_duration:
+                    res = _normalize_video_duration(res, requested_duration)
                 if kind == "video" and res.get("kind") == "video" and res.get("filename"):
                     _generation_callback(on_step, "submit", "Muse 生成完成", "已返回可播放视频", "done", cur_acc["id"], attempt + 1)
                     _record_video_outcome(cur_acc["id"])
@@ -2208,8 +2293,11 @@ def _start_video_worker(task, prompt, ref_images, timeout, duration):
                                           reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
                 on_queue=timing.queued, on_error=timing.error, on_step=timing.step, prefer_ids=prefer_ids)
             vurl = media_url(res["filename"])
-            timing.step("completed", "视频已生成", "Muse 已返回可播放视频", "done", acc_id)
             account_label = (store.get_account(acc_id) or {}).get("label") if acc_id else ""
+            duration_note = res.get("duration_note") or ""
+            timing.step("completed", "视频已生成",
+                        "Muse 已返回可播放视频" + (f"，{duration_note}" if duration_note else ""),
+                        "done", acc_id)
             store.update_task(task["id"], status="completed", progress=100, account=acc_id,
                               account_label=account_label or "",
                               **timing.finish(),
@@ -2217,7 +2305,13 @@ def _start_video_worker(task, prompt, ref_images, timeout, duration):
                               video={"url": vurl},
                               result={"url": vurl,
                                       "filename": res["filename"],
-                                      "bytes": res["size"], "kind": res["kind"]})
+                                      "bytes": res["size"], "kind": res["kind"],
+                                      "requested_seconds": res.get("requested_seconds"),
+                                      "actual_seconds": res.get("actual_seconds"),
+                                      "duration_normalized": bool(res.get("duration_normalized")),
+                                      "duration_note": duration_note,
+                                      "account": acc_id,
+                                      "account_label": account_label or ""})
         except Exception as exc:  # noqa: BLE001
             if video_daily.recoverable_limit(exc) and store.get_task(task["id"]):
                 try:
