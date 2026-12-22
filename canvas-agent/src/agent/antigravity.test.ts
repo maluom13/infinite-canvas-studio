@@ -7,7 +7,11 @@ test("反重力只接受文字请求，不能从 HTTP 注入命令行参数或�
     const request = chatRequest.parse({ model: "--help", messages: [{ role: "user", content }], args: ["--help"] });
     const { args, stdin } = agyChatInput(request);
     assert.equal(stdin.trim().split("\n").length, 1);
-    assert.equal(JSON.parse(stdin).message.content, content);
+    assert.ok(JSON.parse(stdin).message.content.endsWith(content));
+    assert.match(JSON.parse(stdin).message.content, /不调用工具/);
+    const multi = agyChatInput({ messages: [{ role: "user", content }, { role: "assistant", content: "补充场景" }, { role: "user", content: "练功场" }] });
+    assert.match(JSON.parse(multi.stdin).message.content, /不调用工具/);
+    assert.match(JSON.parse(multi.stdin).message.content, /练功场/);
     assert.ok(args.includes("--disable-slash-commands"));
     assert.equal(JSON.parse(args[args.indexOf("--settings") + 1]).toolPermission, "strict");
     assert.ok(!args.includes("--help"));
@@ -23,5 +27,8 @@ test("只用 agy 的最终成功消息，不把进度、空结果或错误当作
     assert.ok(agyReply('{"event":"result","result":{"status":"SUCCESS","response":""}}')?.error);
     assert.match(agyReply('{"event":"result","result":{"status":"ERROR","error":"authentication required"}}')!.error!, /登录/);
     assert.match(diagnostic("429 quota exceeded"), /额度/);
+    assert.match(diagnostic("tool permission denied"), /调用工具/);
+    assert.match(diagnostic("403 PERMISSION_DENIED"), /模型权限/);
+    assert.doesNotMatch(diagnostic("permission denied"), /工具/);
     assert.doesNotMatch(diagnostic("raw internal detail: abcdef"), /abcdef/);
 });

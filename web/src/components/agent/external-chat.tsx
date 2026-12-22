@@ -10,6 +10,11 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { AgentChatTimeline } from "./agent-chat";
 import { accountRequest, readRelayAccount, type RelayAccount } from "@/services/api/relay-account";
 
+const quickPrompts = {
+    video: "请为以下内容写一段可直接用于视频生成的提示词。写清主体、连续动作、机位、光线和收尾，不添加未提供的卖点。",
+    storyboard: "请把以下内容拆成衔接自然、景别不同的分镜，逐镜写清时长、画面和动作。",
+};
+
 const relays = [
     { value: "file", label: "账号文件", base: "" },
     { value: "sub2api", label: "Sub2API", base: import.meta.env.VITE_SUB2API_BASE_URL || "" },
@@ -57,6 +62,8 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
     const [offline, setOffline] = useState(false);
     const [history, setHistory] = useState<ChatLine[]>([]);
     const [draft, setDraft] = useState("");
+    const editor = useRef<React.ComponentRef<typeof Input.TextArea>>(null);
+    const missingSubject = Object.values(quickPrompts).includes(draft.trim());
     const [error, setError] = useState("");
     const [busy, setBusy] = useState("");
     const controller = useRef<AbortController | null>(null);
@@ -167,7 +174,15 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
     function attachText() {
         const text = selectedCopy(useAgentStore.getState().canvasContext?.snapshot);
         if (!text) return message.info("请先选中画布中的文字或带提示词的生成配置。");
-        setDraft((value) => [value, text].filter(Boolean).join("\n\n"));
+        setDraft((value) => [value.trimEnd(), text].filter(Boolean).join("\n\n"));
+        setError("");
+    }
+
+    function preparePrompt(template: string) {
+        const text = selectedCopy(useAgentStore.getState().canvasContext?.snapshot);
+        setDraft(template + "\n\n" + (text || ""));
+        setError("");
+        editor.current?.focus();
     }
 
     if (!active) return null;
@@ -236,23 +251,24 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
             </div>}
         </> : <div className="flex min-h-0 flex-1 flex-col justify-center gap-2 overflow-auto px-2 text-sm">
             <strong>把想法变成画布里的提示词</strong>
-            <span className="text-xs leading-5" style={muted}>可以引用选中的文字或提示词。先看回复，再决定是否放到画布上。</span>
+            <span className="text-xs leading-5" style={muted}>快捷按钮会带入选中文字或配置中的提示词。图片和视频请用文字描述，确认后再发送。</span>
             {!draft && <div className="flex flex-wrap gap-2">
-                <Button size="small" onClick={() => setDraft("请为以下内容写一段可直接用于视频生成的提示词。写清主体、连续动作、机位、光线和收尾，不添加未提供的卖点。\n")}>写视频提示词</Button>
-                <Button size="small" onClick={() => setDraft("请把以下内容拆成衔接自然、景别不同的分镜，逐镜写清时长、画面和动作。\n")}>拆分镜</Button>
+                <Button size="small" onClick={() => preparePrompt(quickPrompts.video)}>写视频提示词</Button>
+                <Button size="small" onClick={() => preparePrompt(quickPrompts.storyboard)}>拆分镜</Button>
             </div>}
         </div>}
         {error && <div role="alert" className="text-xs text-red-500">{error}</div>}
-        <Input.TextArea value={draft} onChange={(event) => setDraft(event.target.value)} autoSize={{ minRows: 2, maxRows: 6 }}
+        {missingSubject && <div role="status" className="text-xs" style={muted}>请在下方补充画面内容，或点击「引用选中文字」。例如：练功场上，一名拳手连续击打木桩。</div>}
+        <Input.TextArea ref={editor} value={draft} onChange={(event) => { setDraft(event.target.value); setError(""); }} autoSize={{ minRows: 2, maxRows: 6 }}
             placeholder="输入文字，Shift + Enter 换行" disabled={busy === "send"} onPressEnter={(event) => {
                 if (event.shiftKey || event.nativeEvent.isComposing) return;
                 event.preventDefault();
-                if (ready && draft.trim() && !disabled) void run("send");
+                if (ready && draft.trim() && !missingSubject && !disabled) void run("send");
             }} />
         <div className="flex items-center justify-between gap-1">
             <Button size="small" type="text" disabled={disabled} onClick={attachText}>引用选中文字</Button>
             {busy ? <Button size="small" icon={<Square className="size-3" />} onClick={cancel}>{busy === "send" ? "回复中 · 停止" : "取消"}</Button>
-                : <Button size="small" type="primary" disabled={!draft.trim() || !ready} icon={<ArrowUp className="size-4" />} onClick={() => void run("send")}>发送</Button>}
+                : <Button size="small" type="primary" disabled={!draft.trim() || missingSubject || !ready} icon={<ArrowUp className="size-4" />} onClick={() => void run("send")}>发送</Button>}
         </div>
     </>;
 }

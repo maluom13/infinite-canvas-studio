@@ -32,8 +32,9 @@ export function agyChatInput({ messages, model }: z.infer<typeof chatRequest>) {
     const args = ["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands",
         "--mode", "plan", "--settings", JSON.stringify({ toolPermission: "strict", allowNonWorkspaceAccess: false })];
     if (model) args.push("--model=" + model);
-    const content = messages.length === 1 ? messages[0].content
-        : "以下为本轮画布对话记录，请回答最后一条用户消息。只输出文本，不调用工具。\n" + JSON.stringify(messages);
+    const content = "你是画布文字助手。仅根据消息正文直接回复文字，不调用工具、不读取文件、不执行命令。写提示词或拆分镜时只给文案，不实际生成媒体。缺少素材时请用一句话询问用户。\n"
+        + (messages.length === 1 ? "用户消息：\n" + messages[0].content
+            : "以下为对话记录，请回答最后一条用户消息。\n" + JSON.stringify(messages));
     return { args, stdin: JSON.stringify({ event: "user", message: { content } }) + "\n" };
 }
 
@@ -41,7 +42,8 @@ export function diagnostic(text: string) {
     if (/unauthenticated|authenticat(?:ion required|e first)|not (?:logged|signed) in|agy login|401 Unauthorized/i.test(text)) return signIn;
     if (/quota|rate limit|resource.exhausted|\b429\b/i.test(text)) return "Antigravity 额度不足或请求过于频繁，请检查 Google 账号额度。";
     if (/unknown flag|unknown command|unrecognized option/i.test(text)) return "Antigravity CLI 版本不支持此操作，请更新 agy。";
-    if (/permission (denied|required)|tool.*denied/i.test(text)) return "本次需要额外工具权限。画布只请求文字回复，请改为描述需求。";
+    if (/tool[_ -]?(?:call|use|permission)?[_ -]?(?:denied|required|rejected)|permission denied for tool/i.test(text)) return "Antigravity 尝试调用工具，文字模式已拦截。请直接粘贴素材文字。";
+    if (/permission[ _-](denied|required)|\b403\b|access denied/i.test(text)) return "Antigravity 拒绝访问，请刷新 Google 登录状态并检查模型权限。";
     return failed;
 }
 
