@@ -195,7 +195,8 @@ class AccountPoolManager:
     def acquire(self, account_id: str | None = None, preferred_id: str | None = None,
                 rotate: bool = True, force_rotate: bool = False,
                 prefer_ids: set[str] | list[str] | None = None,
-                timeout: float | None = 60.0, record_use: bool = True, video: bool = False) -> dict:
+                timeout: float | None = 60.0, record_use: bool = True, video: bool = False,
+                weekly_excluded: set[str] | None = None) -> dict:
         deadline = None if timeout is None else time.monotonic() + timeout
         with self.cond:
             while True:
@@ -208,6 +209,11 @@ class AccountPoolManager:
                                   if a.get("enabled", True) and a.get("cookies")
                                   and video_quota_blocked(a)} if video else set())
                 blocked |= quota_blocked
+                if video and weekly_excluded:
+                    blocked.update(weekly_excluded)
+                    if not any(a.get("enabled", True) and a.get("cookies") and a.get("ok") is not False
+                               and a["id"] not in blocked for a in self.store.accounts):
+                        raise MuseGenerationError("Muse 该账号本周视频次数已用完，当前没有其他可用账号。")
                 if blocked:
                     live_ids = {a["id"] for a in self.store.accounts if a.get("enabled", True) and a.get("cookies")}
                     if account_id in blocked or (not account_id and live_ids and live_ids <= blocked):
@@ -1533,6 +1539,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
     if queue_timeout is None:
         queue_timeout = QUEUE_POLICY.settings()["queue_timeout"]
 
+    weekly_excluded: set[str] = set()
+
     def lease(**kwargs):
         nonlocal queued, deadline
         remaining = max(0.001, queue_timeout - queued) if queue_timeout else None
@@ -1553,6 +1561,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     log.warning("无法读取长视频耗时，使用普通轮换", exc_info=True)
             if kind == "video":
                 kwargs["video"] = True
+                if weekly_excluded:
+                    kwargs["weekly_excluded"] = weekly_excluded
             return ACCOUNT_POOL.acquire(timeout=remaining, **kwargs)
         finally:
             waited = time.monotonic() - t0
@@ -1652,8 +1662,14 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     raise MuseCancelledError("另一路并行生成已先出片，本路已取消") from exc
                 if kind == "video":
                     if video_daily.weekly_video_limit(exc):
-                        # 账号的每周次数限制不代表模型不支持此时长，也不能按日恢复。
-                        raise MuseGenerationError("Muse 该账号本周视频次数已用完，请在视频次数恢复后重试。") from exc
+                        # 只在本任务剩余尝试中排除此账号，不推测恢复日期，不修改时长能力。
+                        last_exc = MuseGenerationError("Muse 该账号本周视频次数已用完，请在视频次数恢复后重试。")
+                        if account_id:
+                            raise last_exc from exc
+                        weekly_excluded.add(cur_acc["id"])
+                        if on_error:
+                            on_error(str(last_exc))
+                        continue
                     _record_video_outcome(cur_acc["id"], exc)
                     if not video_daily.daily_limit(exc):
                         _record_video_capability(cur_acc["id"], prompt, False, attempt_started)

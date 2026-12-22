@@ -18,14 +18,30 @@ test("导入 CLIProxyAPI 和 Sub2API 单账号，只保留本次 Codex 授权所
     assert.throws(() => readRelayAccount("invalid"), /无法解析/);
     await assert.rejects(chatModels({ url: "https://example.org", key: JSON.stringify(account), model: "" }, false, new AbortController().signal), /账号文件/);
 });
-import { agentInput, canvasPlan, followUp, parseProposal, replyNode, selectedCopy } from "../../lib/agent/external-turn";
+import { agentInput, canvasPlan, creativeText, followUp, parseProposal, replyNode, selectedCopy } from "../../lib/agent/external-turn";
+
+test("外接 Agent 从创作回复提取正文，闲聊和追问不提供新稿件", () => {
+    assert.equal(creativeText("请写视频提示词", "拳手打木桩"), "拳手打木桩");
+    assert.equal(creativeText("换个风格", "已修改<draft>2D 漫画</draft>"), "2D 漫画");
+    assert.equal(creativeText("你是谁", "我是画布 Agent"), "");
+    assert.equal(creativeText("请写视频提示词", "主题是什么？"), "");
+});
 
 test("外接 Agent 沿用上一条提示词，建配置与启动生成分开，引用素材写入编辑器", () => {
     const snapshot = { projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [],
         nodes: [{ id: "i", type: "image", position: { x: 0, y: 0 }, width: 340, height: 240, title: "" }] };
     const models = { videoModel: "muse-video", imageModel: "muse-image" };
     const prompt = "15秒，16:9横屏，2D漫画，拳手打木桩";
+    const config = { ...models, videoSeconds: "10", vquality: "1080", canvasImageCount: "3", quality: "high" };
+    const video = canvasPlan(snapshot, followUp("生成视频", "打木桩")!, "v", config).add.metadata;
+    assert.equal(video?.seconds, "10");
+    assert.equal(video?.vquality, "1080");
+    assert.equal(video?.count, 1);
+    const image = canvasPlan(snapshot, followUp("生成图片", "拳手")!, "i2", config).add.metadata;
+    assert.equal(image?.count, 3);
+    assert.equal(image?.quality, "high");
     const plan = followUp("生成视频", prompt)!;
+    assert.equal(canvasPlan(snapshot, plan, "v", config).add.metadata?.seconds, "15");
     const { ops, add } = canvasPlan(snapshot, plan, "v", models, ["i"]);
     assert.equal(add.metadata?.seconds, "15");
     assert.equal(add.metadata?.size, "16:9");

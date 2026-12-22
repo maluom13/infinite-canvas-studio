@@ -9,7 +9,7 @@ export function parseChangelog(content: string): ReleaseInfo[] {
         .split(/^## /m)
         .slice(1)
         .map((block) => {
-            const [title = "", ...lines] = block.trim().split("\n");
+            const [title = "", ...lines] = block.trim().split(/\r?\n/);
             const [, version = title.trim(), date = ""] = title.match(/^(.+?)(?:\s+-\s+(.+))?$/) || [];
             const items: { type: string; content: string }[] = [];
             for (const raw of lines) {

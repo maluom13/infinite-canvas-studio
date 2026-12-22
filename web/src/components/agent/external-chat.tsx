@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { App, AutoComplete, Button, Checkbox, Input, Segmented } from "antd";
+import { App, AutoComplete, Button, Checkbox, Dropdown, Input, Segmented } from "antd";
 import { nanoid } from "nanoid";
-import { ArrowUp, ChevronDown, ChevronUp, Orbit, Square } from "lucide-react";
+import { ChevronDown, ChevronUp, History, Orbit, Plus } from "lucide-react";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { agentInput, canvasActions, canvasPlan, followUp, parseProposal, selectedCopy, type CanvasProposal } from "@/lib/agent/external-turn";
+import { agentInput, canvasActions, canvasPlan, creativeText, followUp, parseProposal, selectedCopy, type CanvasProposal } from "@/lib/agent/external-turn";
 import { antigravityAccount, chatModels, MagpieOffline, sendExternalChat, type AntigravityStatus, type ChatLine } from "@/services/api/external-chat";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { AgentChatComposer } from "./agent-chat-composer";
 import { AgentChatTimeline } from "./agent-chat";
 import { accountRequest, readRelayAccount, type RelayAccount } from "@/services/api/relay-account";
 import { chooseHandle, loadHandle, saveHandle, supportsAccountHandle, type AccountHandle } from "@/lib/agent/relay-file";
@@ -32,7 +33,7 @@ export function ExternalChat({ visible }: { visible: boolean }) {
     const engine = useAgentStore((s) => s.externalEngine);
     const projectId = useAgentStore((s) => s.canvasContext?.snapshot.projectId);
     const set = useAgentStore((s) => s.setAgentState);
-    return <section className={visible ? "flex min-h-0 flex-1 flex-col gap-2 px-2 pb-2" : "hidden"} aria-label="画布 Agent">
+    return <section className={visible ? "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2" : "hidden"} aria-label="画布 Agent">
         <Segmented block options={[{ label: "Google 反重力", value: "antigravity" }, { label: "Magpie", value: "magpie" }, { label: "反代", value: "relay" }]}
             value={engine} onChange={(value) => set({ externalEngine: value as typeof engine })} />
         <ChatSession key={"google-" + projectId} local active={visible && engine === "antigravity"} />
@@ -81,19 +82,36 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
     const outputId = active && taskId ? snapshot?.connections.find(c => c.fromNodeId === taskId)?.toNodeId : undefined;
     const task = active && taskId ? snapshot?.nodes.find(n => n.id === (outputId || taskId))?.metadata : undefined;
     const [draft, setDraft] = useState("");
-    const editor = useRef<React.ComponentRef<typeof Input.TextArea>>(null);
+    const editor = useRef<HTMLDivElement>(null);
+    const confirmTools = useAgentStore(s => s.confirmTools);
+    const [archives, setArchives] = useState<{ history: ChatLine[]; answer: string; draft: string }[]>([]);
+    const [answer, setAnswer] = useState("");
     const missingSubject = Object.values(quickPrompts).includes(draft.trim());
     const [error, setError] = useState("");
     const [busy, setBusy] = useState("");
     const controller = useRef<AbortController | null>(null);
     const address = { magpie, url: local ? endpoint : url, key: local ? token : key, model };
     const name = magpie ? "Magpie" : local ? "Antigravity" : "反代";
-    const latest = history.at(-1);
-    const answer = latest?.role === "assistant" ? latest.content : "";
+
+    function switchThread(index?: number) {
+        const target = index === undefined ? undefined : archives[index];
+        const rest = archives.filter((_, i) => i !== index);
+        setArchives(history.length || draft ? [{ history, answer, draft }, ...rest] : rest);
+        setHistory(target?.history || []);
+        setAnswer(target?.answer || "");
+        setDraft(target?.draft || "");
+        setRefs([]);
+        setError("");
+        setProposal(undefined);
+        setTaskId("");
+        setNotice("");
+    }
 
     function clearChat() {
         setTaskId("");
         setHistory([]);
+        setAnswer("");
+        setArchives([]);
         setProposal(undefined);
         setNotice("");
         setRefs([]);
@@ -108,7 +126,7 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
             canvas.applyOps(ops);
             setTaskId(plan.action.startsWith("generate_") ? id : "");
             const meta = add.metadata;
-            const summary = [canvasActions[plan.action], meta?.model, meta?.seconds && meta.seconds + " 秒", meta?.size].filter(Boolean).join(" · ");
+            const summary = [canvasActions[plan.action], meta?.model?.split("::").pop(), meta?.seconds && meta.seconds + " 秒", meta?.size].filter(Boolean).join(" · ");
             setNotice(summary + (plan.action.startsWith("generate_") ? " · 已交给画布" : " · 已放入画布"));
             setProposal(undefined);
             setRefs([]);
@@ -196,7 +214,9 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
             if (action === "send") {
                 const plan = snapshot && parseProposal(reply);
                 setProposal(plan);
-                setHistory([...lines, { role: "assistant", content: plan?.text || reply }]);
+                const creative = plan?.text || creativeText(draft, reply);
+                if (creative) setAnswer(creative);
+                setHistory([...lines, { role: "assistant", content: plan?.text || reply.replace(/<\/?draft>/gi, "") }]);
                 setDraft("");
                 setOpen(false);
             } else message.success(name + " 已收到模型回复");
@@ -250,7 +270,7 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         const text = selectedCopy(useAgentStore.getState().canvasContext?.snapshot);
         setDraft(template + "\n\n" + (text || ""));
         setError("");
-        editor.current?.focus();
+        editor.current?.querySelector<HTMLElement>('[contenteditable=true]')?.focus();
     }
 
     async function pickAccount(restore = false) {
@@ -331,22 +351,31 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
                 {!needsFile && <span style={muted}>{!fileMode && "测试会发一条简短消息。"}图片和视频由画布配置的模型生成，会消耗额度。</span>}
             </div>}
         </div>}
-        {history.length ? <>
+        <div className="flex shrink-0 items-center gap-1 rounded-xl border px-2 py-1 text-xs" style={{ borderColor: theme.node.stroke }}>
+            <span className="min-w-0 flex-1 truncate">{history[0]?.content || "新对话"}</span>
+            {answer && <Dropdown trigger={["click"]} disabled={disabled || !!proposal} menu={{
+                items: (Object.keys(canvasActions) as CanvasProposal["action"][]).map(action => ({
+                    key: action, label: action === "add_text" ? "放入画布" : canvasActions[action],
+                })),
+                onClick: ({ key }) => requestAction({ action: key as CanvasProposal["action"], text: answer }),
+            }}><Button size="small" title={answer}>画布操作</Button></Dropdown>}
+            <Dropdown trigger={["click"]} disabled={disabled || !archives.length} menu={{
+                items: archives.map((item, i) => ({ key: String(i), label: <span className="block max-w-60 truncate">{item.history[0]?.content || item.draft}</span> })),
+                onClick: ({ key }) => switchThread(Number(key)),
+            }}><Button size="small" type="text" aria-label="本页历史对话" icon={<History className="size-4" />} /></Dropdown>
+            <Button size="small" type="text" aria-label="新建对话" disabled={disabled} icon={<Plus className="size-4" />} onClick={() => switchThread()} />
+            <Button size="small" type="text" disabled={disabled || !history.length} onClick={() => { setHistory([]); setAnswer(""); setProposal(undefined); setNotice(""); setTaskId(""); setRefs([]); }}>清空对话</Button>
+        </div>
+        {history.length ? <div className="flex min-h-36 flex-1 flex-col">
             <AgentChatTimeline theme={theme} messages={history.map((line, index) => ({
                 id: name + index, role: line.role, text: line.content, title: line.role === "assistant" ? name : "",
             }))} bootstrap={false} pendingTool={null} pendingApprovals={[]} sending={busy === "send"} waiting={false}
                 onRejectTool={() => undefined} onApproveTool={() => undefined} onApprovalDecision={() => undefined} />
-            {answer && !proposal && !disabled && <div className="flex flex-wrap gap-1">
-                {(["generate_video", "generate_image", "add_text", "image_config", "video_config"] as const).map(action =>
-                    <Button key={action} type={action.startsWith("generate") ? "primary" : "default"} size="small"
-                        onClick={() => requestAction({ action, text: answer })}>{action === "add_text" ? "放入画布" : canvasActions[action]}</Button>)}
-                <Button size="small" type="text" onClick={clearChat}>清空对话</Button>
-            </div>}
-        </> : <div className="flex min-h-0 flex-1 flex-col justify-center gap-2 overflow-auto px-2 text-sm">
+        </div> : <div className="flex min-h-40 flex-1 flex-col justify-center gap-2 overflow-auto px-2 text-sm">
             <strong>直接说你想在画布上做什么</strong>
-            <span className="text-xs leading-5" style={muted}>例如「生成一段 15 秒的练武视频」。已有提示词时，直接说「生成视频」即可按上条回复开拍。</span>
+            <span className="text-xs leading-5" style={muted}>例如「生成一段 15 秒的练武视频」。已有提示词时，直接说「生成视频」即可沿用最近的创作稿。</span>
             <span className="text-xs leading-5" style={muted}>快捷按钮会带入选中文字或配置中的提示词。图片和视频请用文字描述，确认后再发送。</span>
-            {!draft && <div className="flex flex-wrap gap-2">
+            {!draft.trim() && <div className="flex flex-wrap gap-2">
                 <Button size="small" onClick={() => preparePrompt(quickPrompts.video)}>写视频提示词</Button>
                 <Button size="small" onClick={() => preparePrompt(quickPrompts.storyboard)}>拆分镜</Button>
             </div>}
@@ -359,25 +388,23 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
             下次生成引用{refs.length ? "已选" : "当前"} {refs.length || selectedMedia.length} 个素材
         </Checkbox>}
         {proposal && <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="w-full truncate" title={proposal.text}>{proposal.text}</span>
             <span>{proposal.action.startsWith("generate_") ? "使用上方提示词，生成会消耗额度" : "按上方内容操作画布"}</span>
             <Button size="small" type="primary" disabled={disabled} onClick={() => execute(proposal)}>确认{canvasActions[proposal.action]}</Button>
             <Button size="small" onClick={() => { setProposal(undefined); setError(""); }}>取消</Button>
         </div>}
         {error && <div role="alert" className="text-xs text-red-500">{error}</div>}
         {missingSubject && <div role="status" className="text-xs" style={muted}>请在下方补充画面内容，或点击「引用选中文字」。
-            <Button size="small" type="link" onClick={() => { setDraft(draft.trim() + "\n\n练功场上，一名拳手连续击打木桩。15 秒，16:9 横屏，2D 漫画风格。"); editor.current?.focus(); }}>填入练功场示例</Button>
+            <Button size="small" type="link" onClick={() => { setDraft(draft.trim() + "\n\n练功场上，一名拳手连续击打木桩。15 秒，16:9 横屏，2D 漫画风格。"); editor.current?.querySelector<HTMLElement>('[contenteditable=true]')?.focus(); }}>填入练功场示例</Button>
         </div>}
-        <Input.TextArea ref={editor} value={draft} onChange={(event) => { setDraft(event.target.value); setError(""); }} autoSize={{ minRows: 2, maxRows: 6 }}
-            placeholder="输入文字，Shift + Enter 换行" disabled={busy === "send"} onPressEnter={(event) => {
-                if (event.shiftKey || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                if (ready && draft.trim() && !missingSubject && !disabled) void run("send");
-            }} />
-        <div className="flex items-center justify-between gap-1">
-            <Button size="small" type="text" disabled={disabled} onClick={attachText}>引用选中文字</Button>
-            {busy ? <Button size="small" icon={<Square className="size-3" />} onClick={cancel}>{busy === "send" ? "回复中 · 停止" : "取消"}</Button>
-                : needsFile ? <Button size="small" type="primary" disabled={disabled} onClick={() => { setOpen(true); void pickAccount(Boolean(savedFile)); }}>{savedFile ? "恢复账号后继续" : "选择账号后继续"}</Button>
-                : <Button size="small" type="primary" disabled={!draft.trim() || missingSubject || !ready || disabled || Boolean(proposal)} icon={<ArrowUp className="size-4" />} onClick={() => void run("send")}>发送</Button>}
+        {needsFile && <Button size="small" type="primary" disabled={disabled} onClick={() => { setOpen(true); void pickAccount(Boolean(savedFile)); }}>{savedFile ? "恢复账号后继续" : "选择账号后继续"}</Button>}
+        <div className="shrink-0" ref={editor}>
+            <AgentChatComposer external theme={theme} prompt={draft} sending={Boolean(busy)} onStop={cancel}
+                blockSubmit={!ready || missingSubject || disabled || Boolean(proposal)}
+                placeholder="让 Agent 操作画布，例如「生成一段练武视频」"
+                onPromptChange={value => { setDraft(value); setError(""); }} onSubmit={() => void run("send")}
+                confirmTools={confirmTools} onConfirmToolsChange={value => useAgentStore.getState().setAgentState({ confirmTools: value })}
+                left={<Button size="small" type="text" disabled={disabled} onClick={attachText}>引用选中文字</Button>} />
         </div>
     </>;
 }

@@ -46,16 +46,28 @@ class VideoPauseTests(unittest.TestCase):
         self.a, self.b = [app.store.add_account({"hatch_sess": n}, n)["id"] for n in ["a", "b"]]
         self.pool = app.AccountPoolManager(app.store)
 
-    def test_weekly_cap_stops_attempts_without_marking_duration_unsupported(self):
+    def test_pinned_weekly_cap_stops_without_marking_duration_unsupported(self):
         error = app.MuseGenerationError("模型未生成媒体，仅返回文本: Muse：你已达到每周视频生成数量上限。")
         with patch.object(app, "ACCOUNT_POOL", self.pool), patch.object(app, "_renew_and_persist"), \
                 patch.object(app.engine, "start"), patch.object(app.engine, "close_current_page"), \
                 patch.object(app.engine, "generate", side_effect=error) as generate, \
                 patch.object(app, "_record_video_capability") as capability:
             with self.assertRaisesRegex(app.MuseGenerationError, "本周视频次数已用完"):
-                app._run_generation_locked("test", "video", 60)
+                app._run_generation_locked("test", "video", 60, account_id=self.a)
             generate.assert_called_once()
             capability.assert_not_called()
+            self.assertFalse(video_daily.blocked_ids(app.store.accounts))
+
+    def test_weekly_cap_switches_even_with_one_preferred_long_video_account(self):
+        error = app.MuseGenerationError("你已达到每周视频生成数量上限")
+        result = {"filename": "ok.mp4", "kind": "video", "size": 8}
+        with patch.object(app, "ACCOUNT_POOL", self.pool), patch.object(app, "_renew_and_persist", return_value=None), \
+                patch.object(app.engine, "start"), patch.object(app, "_sync_cookies"), \
+                patch.object(app.engine, "generate", side_effect=[error, result]) as generate:
+            _, aid = app._run_generation_locked("时长严格为 15 秒", "video", 60, prefer_ids={self.a})
+            self.assertEqual(aid, self.b)
+            self.assertEqual([call.kwargs["account_id"] for call in generate.call_args_list], [self.a, self.b])
+            self.assertFalse(self.pool.busy_accounts)
             self.assertFalse(video_daily.blocked_ids(app.store.accounts))
 
     def test_live_limit_switches_and_does_not_block_image(self):

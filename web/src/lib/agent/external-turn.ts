@@ -1,3 +1,4 @@
+import { computeMediaSize, inferMediaScale } from "../media-size";
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import type { ChatLine } from "@/services/api/external-chat";
 
@@ -10,7 +11,7 @@ export type CanvasProposal = { action: keyof typeof canvasActions; text: string 
 // 模型只能提议操作，节点 ID、模型和连线均由画布本地决定。
 export function agentInput(lines: ChatLine[]): ChatLine[] {
     const instruction = [
-        "你是画布 Agent。普通问答、写提示词、改文案、拆分镜请直接回答。不要调用外部工具。",
+        "你是画布 Agent。自我介绍时说明自己能协助画布创作和提交生成任务。普通问答请直接回答。写提示词、改文案、拆分镜时用 <draft> 和 </draft> 包住最终创作稿，说明和追问留在标签外。不要调用外部工具。",
         "用户明确要实际生成图片、视频或把内容放入画布时，由画布执行。只返回一条 JSON 提议，格式为 {\"canvas_action\":\"generate_video\",\"text\":\"完整提示词\"}。",
         "可用动作 generate_video、generate_image、add_text、video_config、image_config。只建配置时不生成。",
         "结合上文，保留用户指定的时长、比例、主体、动作与画风。text 仅写可直接使用的内容。缺少主题请追问，不能声称已经执行。",
@@ -30,6 +31,14 @@ export function parseProposal(reply: string): CanvasProposal | undefined {
     } catch { return; }
 }
 
+export function creativeText(input: string, reply: string) {
+    const tagged = reply.match(/<draft>([\s\S]*?)<\/draft>/i)?.[1]?.trim();
+    if (tagged) return tagged;
+    // 兼容只返回纯文本的模型。普通闲聊不覆盖可执行的稿件。
+    if (/提示词|分镜|文案|脚本|画面描述/.test(input) && !/[?？]$/.test(reply.trim())) return reply.trim();
+    return "";
+}
+
 export function followUp(input: string, answer: string): CanvasProposal | undefined {
     const command = input.trim().replace(/[。！!]+$/, "").trim();
     const match = /^(?:请|帮我|给我|直接|开始|按上面(?:的提示词)?|用上面(?:的提示词)?)*(?:生成(?:一段|一张|一个)?(视频|图片|图像)|生图|出图|放入画布|建视频配置|建生图配置)$/.exec(command);
@@ -40,7 +49,8 @@ export function followUp(input: string, answer: string): CanvasProposal | undefi
 }
 
 export function canvasPlan(snapshot: CanvasAgentSnapshot, proposal: CanvasProposal, id: string,
-    config: { imageModel: string; videoModel: string }, refs: string[] = []) {
+    config: { imageModel: string; videoModel: string; videoSeconds?: string; vquality?: string;
+        videoShot?: string; canvasImageCount?: string; size?: string; quality?: string }, refs: string[] = []) {
     const { action, text } = proposal;
     const mode = action === "add_text" ? "text" : action === "video_config" || action === "generate_video" ? "video" : "image";
     const model = mode === "video" ? config.videoModel : config.imageModel;
@@ -51,7 +61,11 @@ export function canvasPlan(snapshot: CanvasAgentSnapshot, proposal: CanvasPropos
         const ratio = text.replace(/：/g, ":").match(/(?:^|[^\d])(16:9|9:16|1:1|4:3|3:4|3:2|2:3|21:9)(?!\d)/)?.[1];
         const seconds = mode === "video" && text.replace(/\d+\s*[-–—~至]\s*\d+\s*(?:秒|s\b)/gi, "")
             .match(/(?:^|[^\d.])([1-9]\d*)\s*(?:秒|s\b)/i)?.[1];
-        add.metadata = { ...add.metadata, count: 1, status: "idle", ...(ratio && { size: ratio }), ...(seconds && { seconds }) };
+        const settings = mode === "video"
+            ? { count: 1, seconds: seconds || config.videoSeconds, vquality: config.vquality, videoShot: config.videoShot, size: ratio }
+            : { count: Number(config.canvasImageCount) || 1, quality: config.quality,
+                size: ratio && config.size ? computeMediaSize(inferMediaScale(config.size), ratio) || ratio : ratio || config.size };
+        add.metadata = { ...add.metadata, ...settings, status: "idle" };
         for (const fromNodeId of refs) {
             if (!snapshot.nodes.some(n => n.id === fromNodeId && (n.type === "image" || (mode === "video" && n.type === "video")))) {
                 throw new Error("参考素材已移除或类型不匹配，请重新选择。");

@@ -63,6 +63,8 @@ function speechErrorMessage(code: string | undefined, t: (key: string) => string
 export function AgentChatComposer({
     prompt,
     attachments = [],
+    external = false,
+    blockSubmit = false,
     disabled,
     sending,
     placeholder,
@@ -84,6 +86,8 @@ export function AgentChatComposer({
     left,
 }: {
     prompt: string;
+    external?: boolean;
+    blockSubmit?: boolean;
     attachments?: AgentChatAttachment[];
     disabled?: boolean;
     sending?: boolean;
@@ -280,10 +284,16 @@ export function AgentChatComposer({
         [t],
     );
     const imageCountOptions = useMemo(() => Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: `${i + 1}` })), []);
-    const canSubmit = !disabled && !sending && Boolean(prompt.trim() || attachments.length || canvasReferences.length);
+    const [compact, setCompact] = useState(false);
+    const canSubmit = !blockSubmit && !disabled && !sending && Boolean(prompt.trim() || attachments.length || (!external && canvasReferences.length));
     return (
         <div className="px-2 pb-2 pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-            <div className="mb-2 space-y-2 rounded-2xl border px-3 py-2.5" style={{ background: theme.node.panel, borderColor: theme.node.stroke }}>
+            {external && <button type="button" className="mb-2 flex w-full justify-between text-xs" style={{ color: theme.node.muted }}
+                aria-expanded={!compact} onClick={() => setCompact(!compact)}>
+                <span>画布生成参数 · {parseVideoResolution(config.vquality)} · {config.videoSeconds || "6"}s · 图片 {config.canvasImageCount || "1"} 张</span>
+                <span>{compact ? "展开" : "收起"}</span>
+            </button>}
+            {(!external || !compact) && <div className="mb-2 space-y-2 rounded-2xl border px-3 py-2.5" style={{ background: theme.node.panel, borderColor: theme.node.stroke }}>
                 <div className="flex items-center gap-2">
                     <span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.agentVideo")}</span>
                     <div className="min-w-0 flex-1"><ModelPicker config={config} value={config.videoModel} capability="video" fullWidth onChange={(value) => updateConfig("videoModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
@@ -304,10 +314,10 @@ export function AgentChatComposer({
                     <AntSelect size="small" className="min-w-0 flex-1" value={config.quality || "auto"} options={imageQualityOptions} onChange={(value: string) => updateConfig("quality", value)} popupMatchSelectWidth={false} />
                     <AntSelect size="small" className="min-w-0 flex-1" value={config.canvasImageCount || "1"} options={imageCountOptions} onChange={(value: string) => updateConfig("canvasImageCount", value)} popupMatchSelectWidth={false} />
                 </div>
-                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>{t("agent.composer.agentMediaNote")}</p>
-            </div>
+                <p className="text-xs leading-5" style={{ color: theme.node.muted }}>{external ? "与画布共用模型设置，提示词中指定的时长优先。" : t("agent.composer.agentMediaNote")}</p>
+            </div>}
             <div className="rounded-[24px] border px-3 pb-3 pt-3 shadow-lg" style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke }}>
-                {selectionNodes.length ? (
+                {!external && selectionNodes.length ? (
                     <div className="mb-2" data-canvas-no-zoom>
                         <div className="mb-1.5 flex items-center gap-1 text-xs" style={{ color: theme.node.muted }}>
                             <Sparkles className="size-3.5" />
