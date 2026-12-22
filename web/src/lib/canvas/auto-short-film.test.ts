@@ -278,10 +278,10 @@ test("智能成片：随机灵感一键成片配置完整且避免连续重复",
     assert.notEqual(second.premise, first.premise);
 });
 
-test("多 Muse 账号并发调度：按就绪账号数自动扩缩容并严格控制并发上限", async () => {
+test("多 Muse 账号并发调度：按就绪账号数自动扩缩容并分开占用账号", async () => {
     assert.equal(resolvePoolConcurrency(1, "muse-video"), 1);
     assert.equal(resolvePoolConcurrency(4, "muse-video"), 4);
-    assert.equal(resolvePoolConcurrency(12, "muse-image"), 8);
+    assert.equal(resolvePoolConcurrency(12, "muse-image"), 12);
     assert.equal(resolvePoolConcurrency(4, "doubao-video"), 2);
 
     let active = 0;

@@ -1229,10 +1229,10 @@ export function buildStoryKeyframePrompt(options: {
         .join("\n");
 }
 
-/** 根据已就绪的 Muse 账号数量决定安全并发度（最多 8 路，单账号或非 Muse 模型保底 1~2 路）。 */
+/** 根据已就绪的 Muse 账号数量决定并发度，每个账号占一路，避免多路任务挤在同一账号。 */
 export function resolvePoolConcurrency(readyMuseAccounts: number, modelName: string): number {
     if (/muse/i.test(modelName || "")) {
-        return Math.max(1, Math.min(8, Math.floor(readyMuseAccounts || 1)));
+        return Math.max(1, Math.floor(readyMuseAccounts || 1));
     }
     return 2;
 }

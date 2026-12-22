@@ -3518,7 +3518,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoFilmOpen(false);
         const jobId = `autofilm-${Date.now()}`;
         const jobsStore = useCanvasJobsStore.getState();
-        // 实时探测本机 Muse 就绪账号数：账号越多，并发槽位越高（最高 8 路），自动倍速出片
+        // 实时探测本机 Muse 就绪账号数：每个可用账号占一路，自动分开调度
         let liveReadyMuseAccounts = museReadyCount;
         let liveVideoAccounts = museVideoCount ?? museReadyCount;
         if (/muse/i.test(videoModel) || /muse/i.test(imageModel || "")) {

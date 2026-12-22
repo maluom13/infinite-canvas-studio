@@ -50,6 +50,24 @@ def test_video_prefer_account_ids():
     print("PASS: test_video_prefer_account_ids")
 
 
+def test_short_video_ignores_stale_measured_preference():
+    fake = SimpleNamespace(
+        accounts=[dict(_accounts()[0], video_capabilities={"10": {"success": 8, "failure": 0}}),
+                  dict(_accounts()[1], video_capabilities={"10": {"success": 1, "failure": 0}})],
+        get_account=lambda aid: next((a for a in fake.accounts if a["id"] == aid), None),
+    )
+    orig_store, orig_dur = app.store, app.CFG.video_long_duration
+    try:
+        app.store = fake
+        app.CFG.video_long_duration = 15
+        # 即使历史里只有少数账号做过 10 秒，也要让短视频走全部空闲账号。
+        assert app._video_prefer_account_ids(10) is None
+    finally:
+        app.store = orig_store
+        app.CFG.video_long_duration = orig_dur
+    print("PASS: short video ignores stale measured preference")
+
+
 def test_pick_account_prefers_long_accounts():
     cfg = Config()
     cfg.base_dir = tempfile.mkdtemp()
@@ -163,6 +181,7 @@ def test_record_video_capability_keeps_recent_samples():
 
 if __name__ == "__main__":
     test_video_prefer_account_ids()
+    test_short_video_ignores_stale_measured_preference()
     test_pick_account_prefers_long_accounts()
     test_pool_waits_for_preferred_account()
     test_quota_blocked_ids_only_uses_fresh_exhausted_cache()

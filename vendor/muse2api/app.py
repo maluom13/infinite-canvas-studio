@@ -2146,9 +2146,12 @@ def _video_prefer_account_ids(duration: int | None) -> set[str] | None:
     """按账号的实测能力优先调度指定时长，静态配置作为旧版本兜底。
 
     Muse 账号之间可能对 15 秒或 30 秒视频有不同能力。成功记录来自真实成片，
-    比固定账号名单可靠。没有实测记录时才使用旧的环境变量配置。
+    比固定账号名单可靠。短于长视频阈值的请求不限制账号，避免某个账号偶然
+    产生过一次记录后，所有 1～14 秒视频都被错误排到同一个账号上。
     """
     if not duration:
+        return None
+    if duration < CFG.video_long_duration:
         return None
     key = str(int(duration))
     measured = set()
