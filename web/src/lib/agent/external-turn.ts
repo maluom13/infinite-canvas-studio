@@ -76,8 +76,10 @@ export function parseFilmWorkflow(text: string): FilmWorkflow {
         if (Array.isArray(value.shots) && value.shots.length && typeof value.script === "string") return value;
     } catch { /* 旧模型返回自然语言时走安全兜底 */ }
     return { totalSeconds: 60, title: "分段成片", script: text.trim(), shots: [
-        { title: "镜1", seconds: 15, prompt: text.trim() }, { title: "镜2", seconds: 15, prompt: text.trim() },
-        { title: "镜3", seconds: 15, prompt: text.trim() }, { title: "镜4", seconds: 15, prompt: text.trim() },
+        { title: "开场", seconds: 15, prompt: text.trim() + "\n本段职责：建立人物、场景和视觉锚点，动作从静止自然开始。" },
+        { title: "推进", seconds: 15, prompt: text.trim() + "\n本段职责：承接上一段动作，加入明确的动作推进和环境反馈，镜头景别与开场形成变化。" },
+        { title: "高潮", seconds: 15, prompt: text.trim() + "\n本段职责：呈现全片最强的动作或情绪变化，保持角色和场景连续，不重复前段画面。" },
+        { title: "收束", seconds: 15, prompt: text.trim() + "\n本段职责：完成动作结果并留下稳定尾帧，构图和视线为下一步剪辑或片尾收束服务。" },
     ] };
 }
 
