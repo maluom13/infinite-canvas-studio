@@ -55,8 +55,15 @@ export function externalCanvasContext(snapshot?: CanvasAgentSnapshot) {
                 .replace(/(?:storageKey|videoTaskId|taskId)\s*[:=：]\s*[^,\s]+/gi, "")
                 .trim()
                 .slice(0, 520);
+            const referenceAnalysis = typeof metadata.referenceAnalysis === "string"
+                ? metadata.referenceAnalysis.trim().slice(0, 900)
+                : "";
+            const account = metadata.generationAccountLabel || metadata.generationAccountId;
+            const steps = Array.isArray(metadata.generationSteps)
+                ? metadata.generationSteps.map(step => typeof step === "object" && step && "label" in step ? String(step.label) : "").filter(Boolean).slice(-6).join(" → ")
+                : "";
             const role = selected.has(node.id) ? "已选参考" : "画布素材";
-            return `${index + 1}. ${role} · nodeId=${node.id} · 类型=${node.type} · 标题=${node.title || "未命名"} · 参考职责=${referenceRole(node)} · 尺寸=${dimensions} · 时长=${duration} · 状态=${metadata.status || "未知"}${metadata.model ? ` · 模型=${String(metadata.model).split("::").pop()}` : ""}${prompt ? `\n   内容/提示词=${prompt}` : ""}`;
+            return `${index + 1}. ${role} · nodeId=${node.id} · 类型=${node.type} · 标题=${node.title || "未命名"} · 参考职责=${referenceRole(node)} · 尺寸=${dimensions} · 时长=${duration} · 状态=${metadata.status || "未知"}${metadata.model ? ` · 模型=${String(metadata.model).split("::").pop()}` : ""}${account ? ` · 生成账号=${String(account).slice(0, 80)}` : ""}${steps ? ` · 生成步骤=${steps}` : ""}${prompt ? `\n   内容/提示词=${prompt}` : ""}${referenceAnalysis ? `\n   参考素材拆解=${referenceAnalysis}` : ""}`;
         });
     if (!nodes.length) return "";
     return [

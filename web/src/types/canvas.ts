@@ -114,6 +114,8 @@ export type CanvasNodeMetadata = {
     generationElapsed?: number;
     generationTotalElapsed?: number;
     generationSteps?: CanvasVideoGenerationStep[];
+    /** 本地视觉流程写入的参考素材拆解，供 Agent 读取，不能替代真实媒体。 */
+    referenceAnalysis?: string;
     groupId?: string;
     organizeProject?: string;
     organizeFingerprint?: string;

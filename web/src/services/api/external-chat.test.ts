@@ -211,6 +211,21 @@ test("外接 Agent 会收到选中素材的可验证元数据，并被约束为�
     assert.match(prompt, /原始视频/);
 });
 
+test("外接 Agent 会读取本地参考视频拆解和生成账号步骤", () => {
+    const snapshot = {
+        projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: ["video"], connections: [],
+        nodes: [{ id: "video", type: "video" as const, position: { x: 0, y: 0 }, width: 420, height: 236, title: "直播样片", metadata: {
+            naturalWidth: 1080, naturalHeight: 1080, durationMs: 10000, status: "success",
+            referenceAnalysis: "开头直接出现主播手势，中段只保留一次真实互动，结尾停在已有反应。",
+            generationAccountLabel: "Muse-02", generationSteps: [{ key: "queue", label: "排队" }, { key: "generate", label: "生成" }, { key: "done", label: "完成" }],
+        } }],
+    } as Parameters<typeof externalCanvasContext>[0];
+    const context = externalCanvasContext(snapshot);
+    assert.match(context, /参考素材拆解=开头直接出现主播手势/);
+    assert.match(context, /生成账号=Muse-02/);
+    assert.match(context, /生成步骤=排队 → 生成 → 完成/);
+});
+
 test("分段工作流会把选中的图片和视频连接到每个视频配置", () => {
     const snapshot = {
         projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [],
