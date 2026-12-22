@@ -34,7 +34,7 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
     };
 
     const statusText = !ready ? t("agent.workbuddy.needConnect") : !status ? t("agent.workbuddy.checking") : !status.installed && status.error ? "连接异常" : !status.installed ? t("agent.workbuddy.notInstalled")
-        : status.verified ? "上次登录验证通过" : status.loggedIn ? "有登录记录，待验证" : t("agent.workbuddy.notLoggedIn");
+        : action === "verify" ? "正在验证登录…" : status.verified ? "登录验证通过" : status.loggedIn ? "已有登录记录，待验证" : t("agent.workbuddy.notLoggedIn");
     const okColor = "#16a34a";
     const dangerColor = "#dc2626";
     const dotColor = !status?.installed ? theme.node.muted : status.verified ? okColor : "#d97706";
@@ -58,11 +58,9 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
                     {t("agent.workbuddy.cliVersion", { version: status.version })}
                 </div>
             ) : null}
-            {status?.cliPath ? (
-                <div className="mt-1 break-all text-[11px]" style={{ color: theme.node.muted, opacity: 0.7 }}>
-                    {status.cliPath}
-                </div>
-            ) : null}
+            {status?.cliPath && <details className="mt-1 break-all text-xs" style={{ color: theme.node.muted }}>
+                <summary className="cursor-pointer">查看 CLI 路径</summary>{status.cliPath}
+            </details>}
             {status?.error ? (
                 <div className="mt-2 text-xs" style={{ color: pendingLoginUrl ? theme.node.text : dangerColor }}>
                     {status.error}
@@ -87,7 +85,7 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
                         {status.loggedIn ? t("agent.workbuddy.switchAccount") : t("agent.workbuddy.login")}
                     </Button>
                 ) : null}
-                <Button size="small" loading={action === "verify"} disabled={!ready || action === "login"} onClick={() => void run("verify")}>
+                <Button type={status?.loggedIn && !status.verified ? "primary" : "default"} size="small" loading={action === "verify"} disabled={!ready || action === "login"} onClick={() => void run("verify")}>
                     {t("agent.workbuddy.verify")}
                 </Button>
                 <Button size="small" loading={action === "refresh"} disabled={!ready || Boolean(action)} onClick={() => void run("refresh")}>
@@ -95,7 +93,7 @@ export function WorkbuddyAccount({ url, token, theme }: { url: string; token: st
                 </Button>
             </div>
             <div className="mt-2 text-xs leading-5" style={{ color: theme.node.muted, opacity: 0.75 }}>
-                {t("agent.workbuddy.loginHint")}
+                {status?.loggedIn ? "验证登录会发送一条简短测试消息，刷新状态只检查本机记录。" : t("agent.workbuddy.loginHint")}
             </div>
         </section>
     );

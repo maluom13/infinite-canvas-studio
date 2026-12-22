@@ -2,6 +2,13 @@ import { AUTH_FAILED_MESSAGE } from "./codebuddy-result.js";
 
 const WAITING = "请在 WorkBuddy 登录页完成扫码，再点「验证登录」。";
 
+// 只有第 0 项是画布独立目录里的 CLI 登录记录。CLI 请求期间会原子重写它。
+// 只允许这一项的时间戳变化，记录增删、长度变化和其他文件变化仍使请求失效。
+function sameRequestSession(before: string, after: string) {
+    const clock = /^0:[\d.]+:/;
+    return before === after || (clock.test(before) && clock.test(after) && before.replace(clock, "") === after.replace(clock, ""));
+}
+
 /** 一次登录流程只共享同一份验证。切换账号或会话更新后，忽略旧请求的结果。 */
 export function createWorkbuddyLogin(readStamp: () => string) {
     let stamp = "";
@@ -20,8 +27,12 @@ export function createWorkbuddyLogin(readStamp: () => string) {
         pending = undefined;
     }
 
-    function status() {
-        if (stamp !== readStamp()) reset(waiting);
+    function status(completing = false) {
+        const next = readStamp();
+        if (stamp !== next) {
+            if ((pending || completing) && sameRequestSession(stamp, next)) stamp = next;
+            else reset(waiting);
+        }
         const failed = failedAt > 0 && Date.now() - failedAt < 30 * 60 * 1000;
         return {
             loggedIn: verified || (Boolean(stamp) && !failed && !waiting),
@@ -59,10 +70,10 @@ export function createWorkbuddyLogin(readStamp: () => string) {
         status();
         const started = revision;
         return (success: boolean) => {
-            status();
+            status(revision === started);
             if (revision === started) record(success);
         };
     }
 
-    return { status, verify, beginRequest, startLogin: () => reset(true) };
+    return { status: () => status(), verify, beginRequest, startLogin: () => reset(true) };
 }
