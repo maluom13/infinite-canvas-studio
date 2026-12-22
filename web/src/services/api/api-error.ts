@@ -113,6 +113,12 @@ export function toChineseErrorMessage(value: unknown, fallback = "请求失败")
     if (lower === "fetch failed" || lower === "failed to fetch" || lower.includes("network request failed") || lower.includes("networkerror")) {
         return "网络请求失败，请检查 Muse 服务、反代地址和网络连接后重试。";
     }
+    if (lower.includes("reconnecting") || lower.includes("connection reset") || lower.includes("connection refused") || lower.includes("socket hang up") || lower.includes("econnreset") || lower.includes("econnrefused")) {
+        return "网络连接中断，服务重连未完成。请检查 Muse 服务、反代地址和网络连接后重试。";
+    }
+    if (lower.includes("error_during_execution") || lower.includes("error during execution")) {
+        return "外接智能体执行失败，请检查登录状态和网络连接后重试。";
+    }
     if (lower.includes("module") && lower.includes("no attribute")) {
         return "Muse 服务组件版本不一致，请重启 Muse 服务或更新画布。";
     }

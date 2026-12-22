@@ -18,7 +18,7 @@ export type CanvasTaskJob = {
     model?: string;
     error?: string;
     createdAt?: string | number;
-    segments: Array<{ state?: string; start?: number; end?: number }>;
+    segments: Array<{ state?: string; start?: number; end?: number; faceAnalysis?: unknown }>;
 };
 
 export type CanvasTaskNode = {
@@ -101,6 +101,8 @@ export function CanvasTasksModal({ onQueue, queueCount, open, onClose, jobs, nod
                             const total = job.segments.length;
                             const done = job.segments.filter((segment) => segment.state === "completed").length;
                             const hasFailed = job.segments.some((segment) => segment.state === "failed");
+                            const needsAnalysis = job.segments.some((segment) => segment.state === "pending" && !segment.faceAnalysis);
+                            const error = toChineseErrorMessage(job.error, "后台任务已暂停，可点击继续分析。");
                             const source = job.sourceId ? nodes.find((node) => node.id === job.sourceId) : undefined;
                             const percent = total ? Math.round((done / total) * 100) : 0;
                             return (
@@ -136,7 +138,7 @@ export function CanvasTasksModal({ onQueue, queueCount, open, onClose, jobs, nod
                                             ) : null}
                                             {job.state === "paused" ? (
                                                 <Button size="small" type="primary" onClick={() => onResume(job)}>
-                                                    {hasFailed ? "重试失败段" : "继续"}
+                                                    {hasFailed ? "重试失败段" : needsAnalysis ? "继续分析" : "继续生成"}
                                                 </Button>
                                             ) : null}
                                             {job.segments.length > 0 && job.segments.every((segment) => segment.state === "completed") ? (
@@ -159,12 +161,13 @@ export function CanvasTasksModal({ onQueue, queueCount, open, onClose, jobs, nod
                                             <summary className="cursor-pointer list-none text-red-500">
                                                 <span className="inline-flex items-center gap-1">
                                                     <AlertTriangle className="size-3.5" />
-                                                    {firstLine(job.error)}
+                                                    {firstLine(error)}
                                                 </span>
                                             </summary>
-                                            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-md bg-black/5 p-2 text-[11px] leading-4 opacity-80 dark:bg-white/5">{job.error}</pre>
+                                            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-md bg-black/5 p-2 text-[11px] leading-4 opacity-80 dark:bg-white/5">{error}</pre>
                                         </details>
                                     ) : null}
+                                    {job.state === "paused" && total > done && !job.error ? <div className="mt-2 text-[11px] opacity-60">已完成片段不会重复提交，继续后只处理未完成片段。</div> : null}
                                 </div>
                             );
                         })}

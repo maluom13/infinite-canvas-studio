@@ -1,6 +1,7 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { CanvasNodeType, type CanvasNodeData, type CanvasConnection } from "@/types/canvas";
 import { nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
+import { toChineseErrorMessage } from "@/services/api/api-error";
 import { REMAKE_POLL_MS, type RemakeJob } from "../../../local/remake-types";
 
 export async function remakeCommand(id: string, action: "pause" | "resume" | "retry" | "delete") {
@@ -11,6 +12,7 @@ export async function remakeCommand(id: string, action: "pause" | "resume" | "re
 export function remakeNodes(job: RemakeJob): { nodes: CanvasNodeData[]; connections: CanvasConnection[] } {
     const nodes: CanvasNodeData[] = [], connections: CanvasConnection[] = [];
     const asset = (name: string) => `/local-remake/jobs/${job.id}/asset/${name}`;
+    const firstIncompleteIndex = job.segments.findIndex((segment) => segment.state !== "completed");
     job.segments.forEach((segment, index) => {
         const prefix = `remake-${job.id}-${index}`, videoId = `${prefix}-source`, configId = `${prefix}-config`, resultId = `${prefix}-result`;
         const y = job.y + index * (Math.max(job.height, 240) + 80), fileIndex = String(index).padStart(5, "0");
@@ -20,11 +22,12 @@ export function remakeNodes(job: RemakeJob): { nodes: CanvasNodeData[]; connecti
         const prompt = `${segment.generationPrompt || job.prompt}\n@[node:${videoId}]`;
         nodes.push({ id: configId, type: CanvasNodeType.Config, title: `片段 ${index + 1} · 复刻配置`, position: { x: job.x + job.width * 2 + 192, y }, width: 340, height: 240, metadata: { backgroundRemakeId: job.id, status: "idle", generationMode: "video", videoMode: "reference", model: job.modelOption, size: job.ratio, seconds: String(segment.end - segment.start), prompt, composerContent: prompt } });
         const size = nodeSizeFromRatio(job.ratio, job.width, job.height) || { width: job.width, height: job.height };
+        const failed = segment.state === "failed" || (job.state === "paused" && index === firstIncompleteIndex);
         nodes.push({ id: resultId, type: CanvasNodeType.Video, title: `片段 ${index + 1} · 复刻结果`, position: { x: job.x + job.width * 2 + 628, y }, ...size, metadata: {
-            backgroundRemakeId: job.id, status: segment.state === "completed" ? "success" : job.state === "paused" ? "error" : "loading",
+            backgroundRemakeId: job.id, status: segment.state === "completed" ? "success" : failed ? "error" : "loading",
             content: segment.state === "completed" ? asset(`result-${index}.mp4`) : undefined,
             naturalWidth: segment.width, naturalHeight: segment.height, mimeType: "video/mp4",
-            errorDetails: segment.state !== "completed" && job.state === "paused" ? job.error || "后台任务已暂停，可在任务中心继续。" : undefined,
+            errorDetails: failed ? toChineseErrorMessage(job.error, "后台任务已暂停，可在任务中心继续分析。") : undefined,
             prompt: segment.generationPrompt || job.prompt, model: job.modelOption, size: job.ratio, seconds: String(segment.end - segment.start), videoMode: "reference", references: [video],
         } });
         // 首帧以前不连线，整理时会被当成孤立节点"抠"在一边；现在把 片段 → 首帧 → 配置 连上，

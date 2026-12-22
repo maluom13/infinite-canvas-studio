@@ -11,6 +11,7 @@ import { REMAKE_POLL_MS, type RemakeJob } from "./remake-types";
 import { analyzeRemakeFaces } from "./remake-face-analysis";
 import { buildRemakePrompt, type FaceAnalysis } from "./remake-face-prompt";
 import { dataPath, FFPROBE, PROJECT_ROOT, PYTHON } from "./runtime-paths";
+import { toChineseErrorMessage } from "../src/services/api/api-error";
 
 export const jobRoot = dataPath("remake-jobs");
 export const validId = (id: string) => /^[a-zA-Z0-9_-]+$/.test(id);
@@ -109,7 +110,8 @@ function summarizeFailure(error: unknown) {
         return `视频处理参数不被支持：${text.split(/\r?\n/)[0].slice(0, 160)}`;
     }
     const first = text.split(/\r?\n/).filter((line) => line.trim())[0] || "后台任务失败";
-    return first.length > 300 ? `${first.slice(0, 300)}…` : first;
+    const translated = toChineseErrorMessage(first, "后台任务失败");
+    return translated.length > 300 ? `${translated.slice(0, 300)}…` : translated;
 }
 
 /**
