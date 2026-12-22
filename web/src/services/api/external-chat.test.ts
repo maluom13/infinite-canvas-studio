@@ -18,7 +18,35 @@ test("导入 CLIProxyAPI 和 Sub2API 单账号，只保留本次 Codex 授权所
     assert.throws(() => readRelayAccount("invalid"), /无法解析/);
     await assert.rejects(chatModels({ url: "https://example.org", key: JSON.stringify(account), model: "" }, false, new AbortController().signal), /账号文件/);
 });
-import { replyNode, selectedCopy } from "../../lib/agent/external-turn";
+import { agentInput, canvasPlan, followUp, parseProposal, replyNode, selectedCopy } from "../../lib/agent/external-turn";
+
+test("外接 Agent 沿用上一条提示词，建配置与启动生成分开，引用素材写入编辑器", () => {
+    const snapshot = { projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [],
+        nodes: [{ id: "i", type: "image", position: { x: 0, y: 0 }, width: 340, height: 240, title: "" }] };
+    const models = { videoModel: "muse-video", imageModel: "muse-image" };
+    const prompt = "15秒，16:9横屏，2D漫画，拳手打木桩";
+    const plan = followUp("生成视频", prompt)!;
+    const { ops, add } = canvasPlan(snapshot, plan, "v", models, ["i"]);
+    assert.equal(add.metadata?.seconds, "15");
+    assert.equal(add.metadata?.size, "16:9");
+    assert.equal(add.metadata?.model, "muse-video");
+    assert.deepEqual(ops[1], { type: "connect_nodes", fromNodeId: "i", toNodeId: "v" });
+    assert.deepEqual(ops[2], { type: "run_generation", mode: "video", nodeId: "v", prompt: "@[node:i]\n" + prompt });
+    assert.equal(canvasPlan(snapshot, followUp("建视频配置", prompt)!, "c", models).ops.length, 1);
+    assert.throws(() => canvasPlan(snapshot, plan, "v", models, ["removed"]));
+    for (const line of ["不要生成视频", "如何生成视频", "生成视频提示词", "生成视频？"]) assert.equal(followUp(line, prompt), undefined);
+    assert.equal(followUp("生成视频", ""), undefined);
+});
+
+test("模型只能提议允许的画布动作，不能指定模型、节点 ID 或删除节点", () => {
+    const input = [{ role: "user" as const, content: "生成一张图" }];
+    assert.match(agentInput(input)[0].content, /canvas_action/);
+    assert.equal(input[0].content, "生成一张图");
+    assert.deepEqual(parseProposal('{"canvas_action":"generate_image","text":"蓝天","id":"a","model":"other"}'), { action: "generate_image", text: "蓝天" });
+    for (const action of ["delete_node", "constructor", "run_generation"]) {
+        assert.equal(parseProposal(JSON.stringify({ canvas_action: action, text: "x" })), undefined);
+    }
+});
 
 test("反代接受根地址、带前缀的路径和完整请求地址", () => {
     assert.equal(relayUrl("http://127.0.0.1:8080/"), "http://127.0.0.1:8080/v1/chat/completions");

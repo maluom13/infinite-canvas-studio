@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react";
-import { App, Button, Input, Segmented, Tooltip } from "antd";
+import { App, Button, Input, Tooltip } from "antd";
 import copyToClipboard from "copy-to-clipboard";
 import { Copy, KeyRound, Link2, PlugZap } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -83,24 +83,15 @@ export function AgentConnectView({
                         {t("agent.engineTitle")}
                     </div>
                     <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
-                        {t("agent.engineDesc")}
+                        选择 Agent。可写提示词、添加画布节点，也可调用画布模型生成图片或视频。
                     </div>
-                    <Segmented
-                        className="mt-2"
-                        size="small"
-                        value={engine}
-                        onChange={(value) => changeEngine(value as AgentEngine)}
-                        options={[
-                            { label: "Codex", value: "codex" },
-                            { label: "WorkBuddy", value: "workbuddy" },
-                        ]}
-                    />
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: theme.node.muted }}>
-                    外接助手
-                    <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "antigravity" })}>Google 反重力</Button>
-                    <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "magpie" })}>Magpie</Button>
-                    <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "relay" })}>反代</Button>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                        <Button size="small" type={engine === "codex" ? "primary" : "default"} onClick={() => changeEngine("codex")}>Codex</Button>
+                        <Button size="small" type={engine === "workbuddy" ? "primary" : "default"} onClick={() => changeEngine("workbuddy")}>WorkBuddy</Button>
+                        <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "antigravity" })}>Google 反重力</Button>
+                        <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "magpie" })}>Magpie</Button>
+                        <Button size="small" onClick={() => setAgentState({ activeTab: "external", externalEngine: "relay" })}>反代</Button>
+                    </div>
                 </div>
                 {engine === "codex" ? <CodexAccount theme={theme} /> : <WorkbuddyAccount url={url} token={token} theme={theme} />}
                 <div>
