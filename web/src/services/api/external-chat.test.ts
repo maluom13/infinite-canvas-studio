@@ -4,6 +4,13 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { chatModels, relayUrl, sendExternalChat } from "./external-chat";
 import { readRelayAccount } from "./relay-account";
+import { compactAgentHistory } from "../../lib/agent/external-turn";
+
+test("外接历史会压缩到最近内容", () => {
+    const history = Array.from({ length: 20 }, (_, i) => ({ role: "user" as const, content: String(i) }));
+    assert.equal(compactAgentHistory(history).length, 16);
+    assert.equal(compactAgentHistory(history)[0].content, "4");
+});
 
 test("导入 CLIProxyAPI 和 Sub2API 单账号，只保留本次 Codex 授权所需字段", async () => {
     const expected = { accessToken: "demo", chatgptAccountId: "test" };

@@ -78,7 +78,8 @@ export async function sendExternalChat(address: ChatEndpoint, local: boolean, me
     if (!local && !model) throw new Error("请先选择或填写反代模型。");
     const url = address.magpie ? "/local-magpie/v1/chat/completions" : local ? agyUrl(address.url) + "/v1/chat/completions" : relayUrl(address.url);
     const input = url.endsWith("/responses") ? { input: messages } : { messages };
-    const data = await request(url, address.key, signal, { ...input, model, stream: false }, local);
+    // 外接只需要短文本回复。限制输出可明显降低反代首字节等待时间。
+    const data = await request(url, address.key, signal, { ...input, model, stream: false, max_tokens: 900 }, local);
     const content = data.choices?.[0]?.message?.content ?? data.output_text;
     if (typeof content === "string" && content.trim()) return content.trim();
     const blocks = Array.isArray(content) ? content : Array.isArray(data.output) ? data.output.flatMap((entry: {content?: unknown}) => entry?.content || []) : [];

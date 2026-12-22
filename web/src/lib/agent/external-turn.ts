@@ -8,6 +8,14 @@ export const canvasActions = {
 };
 export type CanvasProposal = { action: keyof typeof canvasActions; text: string };
 
+/** 限制外接请求的上下文，避免历史越长每次响应越慢。保留最近 8 轮并截断超长回复。 */
+export function compactAgentHistory(lines: ChatLine[], maxLines = 16): ChatLine[] {
+    return lines.slice(-maxLines).map(line => ({
+        ...line,
+        content: line.content.length > 5000 ? line.content.slice(-5000) : line.content,
+    }));
+}
+
 // 模型只能提议操作，节点 ID、模型和连线均由画布本地决定。
 export function agentInput(lines: ChatLine[]): ChatLine[] {
     const instruction = [
@@ -16,7 +24,8 @@ export function agentInput(lines: ChatLine[]): ChatLine[] {
         "可用动作 generate_video、generate_image、add_text、video_config、image_config。只建配置时不生成。",
         "结合上文，保留用户指定的时长、比例、主体、动作与画风。text 仅写可直接使用的内容。缺少主题请追问，不能声称已经执行。",
     ].join("\n");
-    return lines.map((line, index) => index === lines.length - 1
+    const compact = compactAgentHistory(lines);
+    return compact.map((line, index) => index === compact.length - 1
         ? { ...line, content: instruction + "\n用户本轮消息：\n" + line.content } : line);
 }
 

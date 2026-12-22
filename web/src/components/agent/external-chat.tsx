@@ -3,7 +3,7 @@ import { App, AutoComplete, Button, Checkbox, Dropdown, Input, Segmented } from 
 import { nanoid } from "nanoid";
 import { ChevronDown, ChevronUp, History, Orbit, Plus } from "lucide-react";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { agentInput, canvasActions, canvasPlan, creativeText, followUp, parseProposal, selectedCopy, type CanvasProposal } from "@/lib/agent/external-turn";
+import { agentInput, canvasActions, canvasPlan, compactAgentHistory, creativeText, followUp, parseProposal, selectedCopy, type CanvasProposal } from "@/lib/agent/external-turn";
 import { antigravityAccount, chatModels, MagpieOffline, sendExternalChat, type AntigravityStatus, type ChatLine } from "@/services/api/external-chat";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useConfigStore } from "@/stores/use-config-store";
@@ -151,7 +151,7 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         if (controller.current) return;
         if (action === "send") {
             if (proposal) return;
-            setNotice("");
+            setNotice("正在请求外接智能体…");
             const direct = followUp(draft, answer);
             if (direct) {
                 setDraft("");
@@ -206,7 +206,7 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
                 return;
             }
             const lines: ChatLine[] = action === "test" ? [{ role: "user", content: "只回复 OK" }]
-                : [...history, { role: "user", content: draft.trim() }];
+                : [...compactAgentHistory(history), { role: "user", content: draft.trim() }];
             const input = action === "send" && snapshot ? agentInput(lines) : lines;
             const reply = credential ? (await accountRequest(credential, signal, { model, messages: input })).reply
                 : await sendExternalChat(address, local, input, signal);
