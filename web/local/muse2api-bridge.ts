@@ -680,9 +680,13 @@ async function startMuseService(home: string): Promise<{ ok: boolean; message: s
         if (!key) return true;
         try {
             const probe = await callAdmin(base, key, "/admin/accounts", undefined, 4000);
-            return probe.ok || probe.status === 401 || probe.status === 403;
+            // 401/403 说明端口上的实例在运行，但它使用的是另一套密钥。
+            // 以前把这种情况当成「我们的服务已启动」，后续所有请求都会继续
+            // 401，用户看到的就是“启动失败”。让启动流程继续走端口冲突分支，
+            // 在空闲端口拉起当前画布对应的实例，避免复用旧安装的服务。
+            return probe.ok;
         } catch {
-            return true;
+            return false;
         }
     };
 
