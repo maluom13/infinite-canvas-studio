@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import {
     buildViralCloneFallback,
     buildViralClonePrompt,
+    buildReferenceVideoAnalysis,
     parseViralCloneBlueprint,
     type RoleReplacementFacePolicy,
     type RoleReplacementStyle,
@@ -21,7 +22,7 @@ type Props = {
     videoNodes: CanvasNodeData[];
     imageNodes: CanvasNodeData[];
     onClose: () => void;
-    onApplyBlueprint: (payload: { targetType: ViralCloneTargetType; subjectName: string; subjectDetails: string; subjectImageNodeId: string; blueprint: ViralCloneBlueprint }) => void;
+    onApplyBlueprint: (payload: { targetType: ViralCloneTargetType; subjectName: string; subjectDetails: string; subjectImageNodeId: string; sourceVideoNodeId?: string; referenceAnalysis?: string; blueprint: ViralCloneBlueprint }) => void;
     onReplaceCharacter: (payload: { sourceVideoNodeId: string; subjectImageNodeId: string; subjectName: string; subjectDetails: string; style: RoleReplacementStyle; variation: RoleReplacementVariation; facePolicy: RoleReplacementFacePolicy }) => void;
 };
 
@@ -77,6 +78,7 @@ export function ViralCloneModal(props: Props) {
     const [analyzing, setAnalyzing] = useState(false);
     const [contactSheetUrl, setContactSheetUrl] = useState("");
     const [blueprint, setBlueprint] = useState<ViralCloneBlueprint | null>(null);
+    const [referenceAnalysis, setReferenceAnalysis] = useState("");
     const [statusNote, setStatusNote] = useState("");
     const selectedRoleImage = imageNodes.find((node) => node.id === subjectImageNodeId);
 
@@ -94,6 +96,7 @@ export function ViralCloneModal(props: Props) {
         }
         if (latestImage) setSubjectImageNodeId(latestImage.id);
         setBlueprint(null);
+        setReferenceAnalysis("");
         setContactSheetUrl("");
         setStatusNote(latestVideo || latestImage ? "已配对最近的视频和图片，请先确认下方预览" : "画布里还没有可配对的视频或图片");
     };
@@ -135,7 +138,14 @@ export function ViralCloneModal(props: Props) {
                 // 视觉通道不可用时自动降级本地爆款节奏模板
             }
             const parsed = { ...parseViralCloneBlueprint(raw, fallback), recommendedRatio: outputRatio };
+            const analysis = buildReferenceVideoAnalysis({
+                sourceDurationSec: sampled.durationSec,
+                sourceRatio: sampled.ratio,
+                outputRatio,
+                blueprint: parsed,
+            });
             setBlueprint(parsed);
+            setReferenceAnalysis(analysis);
             setStatusNote(raw ? `✨ 已完成 AI 拆镜分析（共 ${parsed.shots.length} 镜 · 输出 ${parsed.recommendedRatio}）` : `已按爆款四段黄金节奏拆出 ${parsed.shots.length} 镜分镜（输出 ${outputRatio}）`);
             return parsed;
         } catch (err) {
@@ -152,6 +162,8 @@ export function ViralCloneModal(props: Props) {
             subjectName: subjectName.trim() || nextBlueprint.title,
             subjectDetails: subjectDetails.trim(),
             subjectImageNodeId,
+            sourceVideoNodeId: sourceNodeId || undefined,
+            referenceAnalysis: referenceAnalysis || undefined,
             blueprint: nextBlueprint,
         });
     };
@@ -216,6 +228,7 @@ export function ViralCloneModal(props: Props) {
                         setSourceNodeId("");
                         setSourcePreviewUrl(URL.createObjectURL(f));
                         setBlueprint(null);
+                        setReferenceAnalysis("");
                         setContactSheetUrl("");
                         setStatusNote("");
                     }
@@ -266,6 +279,7 @@ export function ViralCloneModal(props: Props) {
                                 const hit = videoNodes.find((n) => n.id === val);
                                 setSourcePreviewUrl(hit?.metadata?.content || "");
                                 setBlueprint(null);
+                                setReferenceAnalysis("");
                                 setContactSheetUrl("");
                                 setStatusNote("");
                             }}

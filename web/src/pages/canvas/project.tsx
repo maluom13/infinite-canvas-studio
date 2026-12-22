@@ -11088,6 +11088,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }}
                 onApplyBlueprint={(payload) => {
                     setViralCloneOpen(false);
+                    if (payload.sourceVideoNodeId && payload.referenceAnalysis) {
+                        setNodes((prev) => prev.map((node) => node.id === payload.sourceVideoNodeId
+                            ? { ...node, metadata: { ...node.metadata, referenceAnalysis: payload.referenceAnalysis } }
+                            : node));
+                    }
                     const isProd = payload.targetType === "product";
                     setAutoFilmMode(isProd ? "product" : "story");
                     if (isProd) {

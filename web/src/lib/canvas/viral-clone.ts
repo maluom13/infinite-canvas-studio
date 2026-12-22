@@ -63,6 +63,29 @@ export type ViralCloneBlueprint = {
     shots: ViralCloneShot[];
 };
 
+/**
+ * 把本地抽帧和导演蓝图压缩成可长期保存的参考学习卡。
+ * 这段文字只描述可观察的节奏、镜头职责和边界，不把模型的形容词当成事实。
+ */
+export function buildReferenceVideoAnalysis(options: {
+    sourceDurationSec: number;
+    sourceRatio: ViralCloneRatio;
+    outputRatio: ViralCloneRatio;
+    blueprint: ViralCloneBlueprint;
+}): string {
+    const { sourceDurationSec, sourceRatio, outputRatio, blueprint } = options;
+    const shots = blueprint.shots
+        .map((shot) => `镜${shot.index} ${shot.durationSec}秒：${shot.beatRole}，${shot.shotScale}，${shot.cameraAngle}，${shot.cameraMove}，参考节奏=${shot.referenceBeat}`)
+        .join("；");
+    return [
+        `本地抽帧参考拆解：原片约${Math.max(1, Math.round(sourceDurationSec))}秒，原片比例${sourceRatio}，本次输出比例${outputRatio}，共${blueprint.shots.length}镜。`,
+        `整体节奏：${blueprint.pacingSummary}`,
+        `开头钩子：${blueprint.hookFormula}`,
+        `镜头职责：${shots}`,
+        "复刻边界：只学习原片已出现的动作顺序、镜头节奏、构图、机位、运镜和光线方向。新商品或新角色的外观以新参考素材为准，不新增人物、道具、字幕、文字、水印、品牌、价格、功效或场景。",
+    ].join("\n");
+}
+
 export function buildViralClonePrompt(options: { targetType: ViralCloneTargetType; subjectName: string; subjectDetails: string; durationSec: number; segmentCount: number; ratio: ViralCloneRatio }): string {
     const { targetType, subjectName, subjectDetails, durationSec, segmentCount, ratio } = options;
     const perShot = Math.max(4, Math.min(30, Math.round(durationSec / Math.max(1, segmentCount))));

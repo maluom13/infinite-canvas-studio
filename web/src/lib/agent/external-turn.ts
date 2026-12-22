@@ -87,6 +87,7 @@ export function agentInput(lines: ChatLine[], snapshot?: CanvasAgentSnapshot): C
         "商业文案只能使用用户提供或画布素材明确可见的商品事实，不得编造功效、参数、销量、价格、品牌背书或使用前后对比。把镜头写成‘看得见的证据’：展示材质、结构、使用动作和结果；缺少证据时用中性描述，并在收尾保留人工核验提示。需要适配平台时分别给出抖音/快手的前三秒钩子、小红书的体验证据、哔哩哔哩的解释性信息和视频号的完整叙事，不改变事实。",
         "film_workflow 的 shots 必须是可执行的中文 JSON。每段都写 title、seconds、prompt。prompt 按‘起势→推进→结果→收束’写清一条完整动作，不复制上一段原文，不把多个互不相关的场景塞进同一段。",
         "有选中的视频时，先把它当作原始时间线和动作参考。有选中的图片时，明确它负责人物外观、商品外观或场景光线中的哪一项。没有真实视频编辑能力时，不承诺逐帧替换或完全复刻，改用诚实的参考生视频方案。",
+        "如果素材上下文中出现‘参考素材拆解’，必须把它当作已由画布本地抽帧得到的节奏事实，优先保留其中的原片时长、比例、动作顺序、镜头职责和复刻边界。生成新提示词时逐条落实，不能只复述标题，也不能用‘大片感’等空话覆盖它。",
         "只输出 JSON 提议，不要把 JSON 放进 Markdown 代码块。canvas_action 只能是 generate_video、generate_image、add_text、video_config、image_config、film_workflow。",
         "可用动作 generate_video、generate_image、add_text、video_config、image_config、film_workflow。只建配置时不生成。",
         "结合上文，保留用户指定的时长、比例、主体、动作与画风。text 仅写可直接使用的内容。缺少主题请追问，不能声称已经执行。",

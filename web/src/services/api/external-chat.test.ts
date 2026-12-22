@@ -224,6 +224,9 @@ test("外接 Agent 会读取本地参考视频拆解和生成账号步骤", () =
     assert.match(context, /参考素材拆解=开头直接出现主播手势/);
     assert.match(context, /生成账号=Muse-02/);
     assert.match(context, /生成步骤=排队 → 生成 → 完成/);
+    const prompt = agentInput([{ role: "user", content: "按参考样片生成同款节奏视频" }], snapshot)[0].content;
+    assert.match(prompt, /参考素材拆解/);
+    assert.match(prompt, /不能只复述标题/);
 });
 
 test("分段工作流会把选中的图片和视频连接到每个视频配置", () => {
