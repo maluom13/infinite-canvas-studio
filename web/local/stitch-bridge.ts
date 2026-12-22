@@ -98,8 +98,9 @@ async function tryTranscribeMusicLyrics(input: string, dir: string): Promise<Cue
     }
 }
 
-/** 把一段归一成 720x1280@24（或保留原比例），统一 aac，方便 concat 直接 copy。 */
+/** 把一段归一到统一画布，统一帧率、像素比和音轨，方便 xfade/concat 稳定工作。 */
 type Trim = { start?: number; end?: number; speed?: number; volume?: number; filter?: string };
+type NormalizeFit = "crop" | "pad";
 
 async function probeSize(file: string) {
     try {
@@ -127,7 +128,7 @@ function targetSize(source: { width: number; height: number }, ratio: string) {
     return { width: even(height * value), height };
 }
 
-async function normalize(input: string, output: string, target: { width: number; height: number } | null, trim: Trim = {}) {
+async function normalize(input: string, output: string, target: { width: number; height: number } | null, trim: Trim = {}, fit: NormalizeFit = "crop") {
     const cut: string[] = [];
     if (typeof trim.start === "number" && trim.start > 0) cut.push("-ss", String(trim.start));
     const duration = typeof trim.end === "number" && typeof trim.start === "number" ? Math.max(0.2, trim.end - trim.start) : typeof trim.end === "number" ? trim.end : null;
@@ -141,8 +142,13 @@ async function normalize(input: string, output: string, target: { width: number;
         cool: "colorbalance=rs=-.05:gs=.02:bs=.1",
         mono: "hue=s=0",
     };
-    const vfParts = [target
-        ? `scale=${target.width}:${target.height}:flags=lanczos:force_original_aspect_ratio=increase,crop=${target.width}:${target.height},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS`
+    const targetFilter = target
+        ? fit === "pad"
+            ? `scale=${target.width}:${target.height}:flags=lanczos:force_original_aspect_ratio=decrease,pad=${target.width}:${target.height}:(ow-iw)/2:(oh-ih)/2:black`
+            : `scale=${target.width}:${target.height}:flags=lanczos:force_original_aspect_ratio=increase,crop=${target.width}:${target.height}`
+        : null;
+    const vfParts = [targetFilter
+        ? `${targetFilter},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS`
         : "scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS"];
     const preset = filterPresets[String(trim.filter || "")];
     if (preset) vfParts.push(preset);
@@ -296,7 +302,8 @@ export function stitchBridge(): Plugin {
                         if (!clips.length) throw new Error("没有收到视频文件");
                         if (clips.length > MAX_INPUTS) throw new Error(`一次最多拼 ${MAX_INPUTS} 段`);
 
-                        // 画幅：用第一段的实际尺寸算目标尺寸，后续每段都按它归一
+                        // 画幅：用第一段的实际尺寸建立统一输出画布，后续每段都先归一再进入 xfade/concat。
+                        // 「保持原比例」采用补黑边，避免混合分辨率或不同画幅时裁掉主体。
                         const ratioField = field("ratio") || "";
                         let targetCanvas: { width: number; height: number } | null = null;
                         // 时间线里每段的入点/出点（秒），和上传顺序一一对应
@@ -318,10 +325,12 @@ export function stitchBridge(): Plugin {
                             await writeFile(source, clips[index].data);
                             if (index === 0) {
                                 firstClipSize = await probeSize(source);
-                                if (ratioField) targetCanvas = targetSize(firstClipSize, ratioField);
+                                targetCanvas = ratioField
+                                    ? targetSize(firstClipSize, ratioField)
+                                    : { width: Math.max(2, Math.round(firstClipSize.width / 2) * 2), height: Math.max(2, Math.round(firstClipSize.height / 2) * 2) };
                             }
                             const segPath = path.join(dir, `seg-${String(index).padStart(3, "0")}.mp4`);
-                            await normalize(source, segPath, targetCanvas, trims[index] || {});
+                            await normalize(source, segPath, targetCanvas, trims[index] || {}, ratioField ? "crop" : "pad");
                             normalized.push(segPath);
                         }
                         let introOffsetSec = 0;

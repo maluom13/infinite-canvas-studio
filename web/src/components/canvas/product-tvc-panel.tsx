@@ -40,6 +40,7 @@ type ProductTvcPanelProps = {
     onRandomProduct: () => void;
     onClearImage: () => void;
     onMatrixGenerate?: () => void;
+    onEvidencePlan?: () => void;
 };
 
 export function ProductTvcPanel(props: ProductTvcPanelProps) {
@@ -70,6 +71,7 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
         onRandomProduct,
         onClearImage,
         onMatrixGenerate,
+        onEvidencePlan,
     } = props;
     const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -111,6 +113,17 @@ export function ProductTvcPanel(props: ProductTvcPanelProps) {
                                 title="基于当前商品图一键生成「16:9高奢 + 9:16种草 + 9:16带货」三套爆款方案与五平台文案并加入批量队列"
                             >
                                 🔥 一图三爆款矩阵
+                            </Button>
+                        ) : null}
+                        {onEvidencePlan ? (
+                            <Button
+                                size="small"
+                                type="primary"
+                                disabled={recognizing || (!productPreviewUrl && !productNodeId)}
+                                onClick={onEvidencePlan}
+                                title="只使用商品图和已确认资料生成三套视频方案，并附五平台发布文案卡"
+                            >
+                                📌 证据型投放
                             </Button>
                         ) : null}
                         {!productPreviewUrl && <Button size="small" disabled={recognizing} onClick={onRandomProduct}>随机商品</Button>}

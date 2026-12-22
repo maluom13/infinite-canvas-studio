@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, LoaderCircle, Plus, SlidersHorizontal, Sparkles, Trash2, Upload, VideoIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
-import { App, Button, Checkbox, Drawer, Empty, Input, Modal, Tag, Typography } from "antd";
+import { App, Button, Checkbox, Drawer, Empty, Input, Modal, Tag, Timeline, Typography } from "antd";
 import localforage from "localforage";
 import { nanoid } from "nanoid";
 import { saveAs } from "file-saver";
@@ -9,14 +9,14 @@ import { useTranslation } from "react-i18next";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { ModelPicker } from "@/components/model-picker";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
-import { normalizeVideoShotValue, VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoOutputLabel } from "@/components/video-settings-panel";
+import { normalizeVideoShotValue, VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoOutputLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { videoShotLabel } from "@/lib/video-shots";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { clampVideoSeconds } from "@/lib/media-size";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
-import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
+import { createVideoGenerationTask, pollVideoGenerationTask, storeGeneratedVideo, type VideoGenerationDiagnostics, type VideoGenerationStep, type VideoGenerationTask } from "@/services/api/video";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import { boolConfig, modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -40,6 +40,8 @@ type GenerationResult = {
     status: "pending" | "success" | "failed";
     video?: GeneratedVideo;
     error?: string;
+    logId?: string;
+    diagnostics?: VideoGenerationDiagnostics;
 };
 
 type GenerationLog = {
@@ -57,6 +59,7 @@ type GenerationLog = {
     seconds: string;
     status: "pending" | "success" | "failed";
     task?: VideoGenerationTask;
+    diagnostics?: VideoGenerationDiagnostics;
     video?: GeneratedVideo;
     error?: string;
 };
@@ -94,6 +97,7 @@ export default function VideoPage() {
     const [elapsedMs, setElapsedMs] = useState(0);
     const [selectedLogIds, setSelectedLogIds] = useState<string[]>([]);
     const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
+    const [stepsLog, setStepsLog] = useState<GenerationLog | null>(null);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [referenceDragTarget, setReferenceDragTarget] = useState(false);
     const [autoRunToken, setAutoRunToken] = useState(0);
@@ -188,6 +192,7 @@ export default function VideoPage() {
             const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references);
             const log = buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, durationMs: 0, status: "pending", task });
             await saveLog(log, false);
+            setResults([{ id: log.id, status: "pending", logId: log.id, diagnostics: task.diagnostics }]);
             void pollGenerationLog(log, snapshot.config, agentTaskId);
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : t("workbench.generationFailed");
@@ -295,6 +300,12 @@ export default function VideoPage() {
         await refreshLogs(resumePending);
     };
 
+    const persistLogSilently = async (log: GenerationLog) => {
+        await logStore.setItem(log.id, serializeLog(log));
+        setLogs((items) => items.map((item) => (item.id === log.id ? log : item)));
+        setPreviewLog((item) => (item?.id === log.id ? log : item));
+    };
+
     const refreshLogs = async (resumePending = true) => {
         const nextLogs = await readStoredLogs();
         setLogs(nextLogs);
@@ -311,13 +322,23 @@ export default function VideoPage() {
     const pollGenerationLog = async (log: GenerationLog, configOverride?: AiConfig, agentTaskId?: string) => {
         if (!log.task || activeLogIdsRef.current.has(log.id)) return;
         activeLogIdsRef.current.add(log.id);
+        let latestLog = log;
         setRunning(true);
         setStartedAt((value) => value || performance.now());
-        setResults((value) => (value.length ? value : [{ id: log.id, status: "pending" }]));
+        setResults((value) => (value.length ? value : [{ id: log.id, status: "pending", logId: log.id, diagnostics: log.diagnostics }]));
         const taskConfig = buildVideoConfig({ ...effectiveConfig, ...log.config }, log.task.model || log.model);
         try {
             for (let attempt = 0; attempt < 120; attempt += 1) {
                 const state = await pollVideoGenerationTask(configOverride || taskConfig, log.task);
+                if (state.diagnostics) {
+                    latestLog = {
+                        ...latestLog,
+                        diagnostics: mergeVideoDiagnostics(latestLog.diagnostics, state.diagnostics),
+                        task: { ...latestLog.task!, diagnostics: mergeVideoDiagnostics(latestLog.task!.diagnostics, state.diagnostics) },
+                    };
+                    setResults((items) => items.map((item) => item.logId === log.id ? { ...item, diagnostics: latestLog.diagnostics } : item));
+                    await persistLogSilently(latestLog);
+                }
                 if (state.status === "completed") {
                     const stored = await storeGeneratedVideo(state.result);
                     const nextVideo: GeneratedVideo = {
@@ -330,9 +351,9 @@ export default function VideoPage() {
                         bytes: stored.bytes,
                         mimeType: stored.mimeType,
                     };
-                    setResults([{ id: nextVideo.id, status: "success", video: nextVideo }]);
+                    setResults([{ id: nextVideo.id, status: "success", video: nextVideo, logId: latestLog.id, diagnostics: latestLog.diagnostics }]);
                     if (agentTaskId) updateAgentTask(agentTaskId, { status: "succeeded", successCount: 1, failCount: 0, error: undefined });
-                    await saveLog({ ...log, status: "success", durationMs: nextVideo.durationMs, video: nextVideo, error: undefined });
+                    await saveLog({ ...latestLog, status: "success", durationMs: nextVideo.durationMs, video: nextVideo, error: undefined });
                     message.success(t("videoWorkbench.generated"));
                     return;
                 }
@@ -342,9 +363,9 @@ export default function VideoPage() {
             }
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : t("workbench.generationFailed");
-            setResults([{ id: log.id, status: "failed", error: errorMessage }]);
+            setResults([{ id: log.id, status: "failed", error: errorMessage, logId: log.id, diagnostics: latestLog.diagnostics }]);
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
-            await saveLog({ ...log, status: "failed", durationMs: Date.now() - log.createdAt, error: errorMessage });
+            await saveLog({ ...latestLog, status: "failed", durationMs: Date.now() - latestLog.createdAt, error: errorMessage });
             message.error(errorMessage);
         } finally {
             activeLogIdsRef.current.delete(log.id);
@@ -367,14 +388,14 @@ export default function VideoPage() {
         if (log.config.videoGenerateAudio) updateConfig("videoGenerateAudio", log.config.videoGenerateAudio);
         if (log.config.videoWatermark) updateConfig("videoWatermark", log.config.videoWatermark);
         if (log.config.videoMode) updateConfig("videoMode", log.config.videoMode);
-        setResults(log.status === "pending" ? [{ id: log.id, status: "pending" }] : log.video ? [{ id: log.video.id, status: "success", video: log.video }] : [{ id: log.id, status: "failed", error: log.error || t("workbench.generationFailed") }]);
+        setResults(log.status === "pending" ? [{ id: log.id, status: "pending", logId: log.id, diagnostics: log.diagnostics }] : log.video ? [{ id: log.video.id, status: "success", video: log.video, logId: log.id, diagnostics: log.diagnostics }] : [{ id: log.id, status: "failed", error: log.error || t("workbench.generationFailed"), logId: log.id, diagnostics: log.diagnostics }]);
     };
 
     return (
         <div className="flex h-full flex-col overflow-hidden bg-stone-50 text-stone-900 dark:bg-stone-950 dark:text-stone-100">
             <main className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-[300px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[320px_minmax(0,1fr)]">
                 <aside className="thin-scrollbar hidden min-h-0 overflow-y-auto rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:block">
-                    <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
+                    <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} onViewSteps={setStepsLog} />
                 </aside>
 
                 <section className="grid gap-3 lg:min-h-0 lg:overflow-hidden xl:grid-cols-[420px_minmax(0,1fr)]">
@@ -445,7 +466,7 @@ export default function VideoPage() {
 
                             <div className="flex items-center justify-between rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-sm dark:border-stone-800 dark:bg-stone-900 sm:hidden">
                                 <span className="truncate text-stone-500 dark:text-stone-400">
-                                    {modelOptionLabel(effectiveConfig, model)} · {normalizeResolution(effectiveConfig.vquality)}p · {videoOutputLabel(effectiveConfig.vquality, effectiveConfig.size)} · {normalizeVideoSeconds(effectiveConfig.videoSeconds)}s · {videoModeLabel(effectiveConfig.videoMode)}{normalizeVideoShotValue(effectiveConfig.videoShot) === "auto" ? "" : ` · ${videoShotLabel(effectiveConfig.videoShot, i18n.language)}`}
+                                    {modelOptionLabel(effectiveConfig, model)} · {videoSizeLabel(effectiveConfig.size)} · {normalizeResolution(effectiveConfig.vquality)}p · {videoOutputLabel(effectiveConfig.vquality, effectiveConfig.size)} · {normalizeVideoSeconds(effectiveConfig.videoSeconds)}s · {videoModeLabel(effectiveConfig.videoMode)}{normalizeVideoShotValue(effectiveConfig.videoShot) === "auto" ? "" : ` · ${videoShotLabel(effectiveConfig.videoShot, i18n.language)}`}
                                 </span>
                                 <Button size="small" type="text" icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>
                                     {t("workbench.adjust")}
@@ -471,7 +492,7 @@ export default function VideoPage() {
                         </div>
                         {results.length ? (
                             <div className="grid gap-4">
-                                {results.map((result) => (result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={retryResult} /> : <PendingVideoCard key={result.id} />))}
+                                {results.map((result) => (result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} diagnostics={result.diagnostics} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} onViewSteps={() => result.logId && setStepsLog(logs.find((item) => item.id === result.logId) || null)} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={retryResult} diagnostics={result.diagnostics} onViewSteps={() => result.logId && setStepsLog(logs.find((item) => item.id === result.logId) || null)} /> : <PendingVideoCard key={result.id} diagnostics={result.diagnostics} onViewSteps={() => result.logId && setStepsLog(logs.find((item) => item.id === result.logId) || null)} />))}
                             </div>
                         ) : (
                             <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-stone-300 text-center dark:border-stone-700 lg:min-h-[560px]">
@@ -494,7 +515,7 @@ export default function VideoPage() {
                 }}
             />
             <Drawer title={t("workbench.logs")} placement="bottom" size="large" open={logsOpen} onClose={() => setLogsOpen(false)}>
-                <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
+                <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} onViewSteps={setStepsLog} />
             </Drawer>
             <Drawer title={t("workbench.settings")} placement="bottom" height="82vh" open={settingsOpen} onClose={() => setSettingsOpen(false)}>
                 <div className="grid grid-cols-2 gap-3 pb-4">
@@ -505,6 +526,9 @@ export default function VideoPage() {
             <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
             <Modal title={t("workbench.deleteLogs")} open={deleteConfirmOpen} onCancel={() => setDeleteConfirmOpen(false)} onOk={deleteSelectedLogs} okText={t("common.delete")} okButtonProps={{ danger: true }} cancelText={t("common.cancel")}>
                 {t("workbench.deleteLogsConfirm", { count: selectedLogIds.length })}
+            </Modal>
+            <Modal title="视频生成步骤" open={Boolean(stepsLog)} onCancel={() => setStepsLog(null)} footer={null} destroyOnHidden>
+                {stepsLog ? <GenerationSteps log={stepsLog} /> : null}
             </Modal>
         </div>
     );
@@ -527,7 +551,7 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog }: {
     );
 }
 
-function ResultVideoCard({ video, onDownload, onSaveAsset }: { video: GeneratedVideo; onDownload: (video: GeneratedVideo) => void; onSaveAsset: (video: GeneratedVideo) => void }) {
+function ResultVideoCard({ video, diagnostics, onDownload, onSaveAsset, onViewSteps }: { video: GeneratedVideo; diagnostics?: VideoGenerationDiagnostics; onDownload: (video: GeneratedVideo) => void; onSaveAsset: (video: GeneratedVideo) => void; onViewSteps?: () => void }) {
     const { t } = useTranslation();
     return (
         <div className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
@@ -539,8 +563,10 @@ function ResultVideoCard({ video, onDownload, onSaveAsset }: { video: GeneratedV
                     </span>
                     <span>{formatBytes(video.bytes)}</span>
                     <span>{formatDuration(video.durationMs)}</span>
+                    <AccountBadge diagnostics={diagnostics} />
                 </div>
                 <div className="flex shrink-0 gap-1">
+                    {onViewSteps ? <Button size="small" onClick={onViewSteps}>查看步骤</Button> : null}
                     <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onSaveAsset(video)}>
                         {t("common.addToAssets")}
                     </Button>
@@ -553,19 +579,21 @@ function ResultVideoCard({ video, onDownload, onSaveAsset }: { video: GeneratedV
     );
 }
 
-function PendingVideoCard() {
+function PendingVideoCard({ diagnostics, onViewSteps }: { diagnostics?: VideoGenerationDiagnostics; onViewSteps?: () => void }) {
     const { t } = useTranslation();
     return (
         <div className="relative aspect-video overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
                 <LoaderCircle className="size-6 animate-spin" />
                 <span>{t("workbench.generating")}</span>
+                <AccountBadge diagnostics={diagnostics} />
+                {onViewSteps ? <Button size="small" onClick={onViewSteps}>查看步骤</Button> : null}
             </div>
         </div>
     );
 }
 
-function FailedVideoCard({ error, onRetry }: { error: string; onRetry: () => void }) {
+function FailedVideoCard({ error, onRetry, diagnostics, onViewSteps }: { error: string; onRetry: () => void; diagnostics?: VideoGenerationDiagnostics; onViewSteps?: () => void }) {
     const { t } = useTranslation();
     return (
         <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
@@ -574,14 +602,68 @@ function FailedVideoCard({ error, onRetry }: { error: string; onRetry: () => voi
                 <Typography.Paragraph ellipsis={{ rows: 4 }} className="!mb-0 !text-xs !text-red-500 dark:!text-red-300">
                     {error}
                 </Typography.Paragraph>
+                <AccountBadge diagnostics={diagnostics} />
             </div>
             <div className="flex justify-end border-t border-red-200 p-3 dark:border-red-950">
+                {onViewSteps ? <Button size="small" className="mr-2" onClick={onViewSteps}>查看步骤</Button> : null}
                 <Button size="small" danger onClick={onRetry}>
                     {t("workbench.retry")}
                 </Button>
             </div>
         </div>
     );
+}
+
+function AccountBadge({ diagnostics }: { diagnostics?: VideoGenerationDiagnostics }) {
+    if (!diagnostics?.account && !diagnostics?.accountLabel) return null;
+    const account = diagnostics.accountLabel && diagnostics.account
+        ? `${diagnostics.accountLabel} · ${diagnostics.account.slice(0, 8)}`
+        : diagnostics.accountLabel || diagnostics.account;
+    return <Tag className="m-0" color="geekblue">账号：{account}</Tag>;
+}
+
+function GenerationSteps({ log }: { log: GenerationLog }) {
+    const diagnostics = log.diagnostics;
+    const steps = diagnostics?.steps?.length ? diagnostics.steps : fallbackVideoSteps(log);
+    const items = steps.map((step) => ({
+        color: step.status === "error" ? "red" : step.status === "process" ? "blue" : "green",
+        children: (
+            <div className="pb-1">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                    <span>{step.label}</span>
+                    {step.at ? <span className="text-xs font-normal text-stone-400">{new Date(step.at * 1000).toLocaleString()}</span> : null}
+                </div>
+                {step.detail ? <div className="mt-1 break-words text-xs text-stone-500 dark:text-stone-400">{step.detail}</div> : null}
+            </div>
+        ),
+    }));
+    return (
+        <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg bg-stone-50 px-3 py-2 text-sm dark:bg-stone-900">
+                <span className="font-medium">{log.title}</span>
+                <AccountBadge diagnostics={diagnostics} />
+                {diagnostics?.attempt && diagnostics.attempt > 1 ? <Tag>第 {diagnostics.attempt} 次尝试</Tag> : null}
+                {diagnostics?.progress != null && log.status === "pending" ? <Tag color="processing">{diagnostics.progress}%</Tag> : null}
+            </div>
+            <Timeline items={items} />
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-stone-200 pt-3 text-xs text-stone-500 dark:border-stone-800 dark:text-stone-400">
+                <span>任务 ID：<span className="font-mono">{log.task?.id || "—"}</span></span>
+                <span>状态：{log.status === "success" ? "已完成" : log.status === "failed" ? "失败" : "生成中"}</span>
+                {diagnostics?.queueElapsed != null ? <span>排队：{diagnostics.queueElapsed.toFixed(1)} 秒</span> : null}
+                {diagnostics?.elapsed != null ? <span>生成：{diagnostics.elapsed.toFixed(1)} 秒</span> : null}
+                {diagnostics?.totalElapsed != null ? <span>总计：{diagnostics.totalElapsed.toFixed(1)} 秒</span> : null}
+            </div>
+        </div>
+    );
+}
+
+function fallbackVideoSteps(log: GenerationLog): VideoGenerationStep[] {
+    const steps: VideoGenerationStep[] = [{ key: "submitted", label: "已提交任务", status: "done", at: Math.floor(log.createdAt / 1000) }];
+    if (log.diagnostics?.account || log.diagnostics?.accountLabel) steps.push({ key: "account", label: "已分配账号", detail: log.diagnostics.accountLabel || log.diagnostics.account, status: "done" });
+    if (log.status === "pending") steps.push({ key: "generation", label: "视频生成中", detail: log.diagnostics?.stage || "正在等待上游返回", status: "process" });
+    if (log.status === "success") steps.push({ key: "completed", label: "视频已生成", status: "done" });
+    if (log.status === "failed") steps.push({ key: "failed", label: "视频生成失败", detail: log.error, status: "error" });
+    return steps;
 }
 
 function LogPanel({
@@ -592,6 +674,7 @@ function LogPanel({
     onCreateSession,
     onDeleteSelected,
     onPreviewLog,
+    onViewSteps,
 }: {
     logs: GenerationLog[];
     selectedLogIds: string[];
@@ -600,6 +683,7 @@ function LogPanel({
     onCreateSession: () => void;
     onDeleteSelected: () => void;
     onPreviewLog: (log: GenerationLog) => void;
+    onViewSteps: (log: GenerationLog) => void;
 }) {
     const { t } = useTranslation();
     const allSelected = Boolean(logs.length) && selectedLogIds.length === logs.length;
@@ -624,7 +708,7 @@ function LogPanel({
             </div>
             <div className="space-y-3">
                 {logs.map((log) => (
-                    <LogCard key={log.id} log={log} selected={selectedLogIds.includes(log.id)} active={activeLogId === log.id} onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))} onClick={() => onPreviewLog(log)} />
+                    <LogCard key={log.id} log={log} selected={selectedLogIds.includes(log.id)} active={activeLogId === log.id} onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))} onClick={() => onPreviewLog(log)} onViewSteps={() => onViewSteps(log)} />
                 ))}
                 {!logs.length ? <div className="flex min-h-48 items-center justify-center rounded-lg border border-dashed border-stone-300 text-center text-sm text-stone-500 dark:border-stone-700">{t("workbench.noLogs")}</div> : null}
             </div>
@@ -632,18 +716,20 @@ function LogPanel({
     );
 }
 
-function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: GenerationLog; selected: boolean; active: boolean; onSelectedChange: (checked: boolean) => void; onClick: () => void }) {
+function LogCard({ log, selected, active, onSelectedChange, onClick, onViewSteps }: { log: GenerationLog; selected: boolean; active: boolean; onSelectedChange: (checked: boolean) => void; onClick: () => void; onViewSteps: () => void }) {
     const { t } = useTranslation();
     return (
-        <button type="button" className={`block w-full rounded-lg border p-2 text-left transition ${active ? "border-stone-900 bg-blue-50 dark:border-stone-100 dark:bg-blue-950/20" : "border-stone-200 bg-background hover:bg-stone-50 dark:border-stone-800 dark:hover:bg-stone-900"}`} onClick={onClick}>
+        <div role="button" tabIndex={0} className={`block w-full rounded-lg border p-2 text-left transition ${active ? "border-stone-900 bg-blue-50 dark:border-stone-100 dark:bg-blue-950/20" : "border-stone-200 bg-background hover:bg-stone-50 dark:border-stone-800 dark:hover:bg-stone-900"}`} onClick={onClick} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onClick(); } }}>
             <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2">
                 <Checkbox className="mt-0.5" checked={selected} onClick={(event) => event.stopPropagation()} onChange={(event) => onSelectedChange(event.target.checked)} />
                 <div className="min-w-0">
                     <div className="truncate text-sm font-semibold leading-5">{log.title}</div>
                     <div className="mt-2 flex flex-wrap gap-1">
                         <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.size}</Tag>
+                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{videoSizeLabel(log.size)}</Tag>
                         <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.resolution}p</Tag>
                         <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.seconds}s</Tag>
+                        <AccountBadge diagnostics={log.diagnostics} />
                     </div>
                 </div>
                 <div className="grid justify-items-end gap-2">
@@ -653,9 +739,10 @@ function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: Ge
                     <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none" color="green">
                         {formatDuration(log.durationMs)}
                     </Tag>
+                    <Button size="small" type="link" className="!h-5 !p-0 !text-xs" onClick={(event) => { event.stopPropagation(); onViewSteps(); }}>查看步骤</Button>
                 </div>
             </div>
-        </button>
+        </div>
     );
 }
 
@@ -696,6 +783,7 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
         seconds: log.seconds || config.videoSeconds || "",
         status: log.status || "success",
         task: log.task,
+        diagnostics: normalizeVideoDiagnostics(log.diagnostics || log.task?.diagnostics),
         video,
         error: log.error,
     };
@@ -766,6 +854,7 @@ function buildLog({ prompt, model, config, references, durationMs, status, task,
         seconds: logConfig.videoSeconds,
         status,
         task,
+        diagnostics: normalizeVideoDiagnostics(task?.diagnostics),
         video,
         error,
     };
@@ -783,6 +872,35 @@ function buildVideoConfig(config: AiConfig, model: string): AiConfig {
         videoWatermark: String(boolConfig(config.videoWatermark, false)),
         videoMode: config.videoMode === "reference" ? "reference" : "frames",
     };
+}
+
+function normalizeVideoDiagnostics(value: VideoGenerationDiagnostics | undefined): VideoGenerationDiagnostics | undefined {
+    if (!value) return undefined;
+    return {
+        ...value,
+        steps: Array.isArray(value.steps) ? value.steps.map((step) => ({
+            key: step.key || "step",
+            label: step.label || "任务进度",
+            detail: step.detail || "",
+            status: step.status || "done",
+            at: step.at,
+            account: step.account,
+            accountLabel: step.accountLabel,
+            attempt: step.attempt,
+        })) : undefined,
+    };
+}
+
+function mergeVideoDiagnostics(previous: VideoGenerationDiagnostics | undefined, next: VideoGenerationDiagnostics | undefined) {
+    if (!previous) return normalizeVideoDiagnostics(next);
+    if (!next) return previous;
+    return normalizeVideoDiagnostics({
+        ...previous,
+        ...next,
+        account: next.account || previous.account,
+        accountLabel: next.accountLabel || previous.accountLabel,
+        steps: next.steps?.length ? next.steps : previous.steps,
+    });
 }
 
 function normalizeVideoSeconds(value: string) {

@@ -25,6 +25,17 @@ export type CanvasNodeStatus = "idle" | "success" | "loading" | "error";
 export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
 export type CanvasImageGenerationType = "generation" | "edit";
 
+export type CanvasVideoGenerationStep = {
+    key: string;
+    label: string;
+    detail?: string;
+    status?: string;
+    at?: number;
+    account?: string;
+    accountLabel?: string;
+    attempt?: number;
+};
+
 export type CanvasNodeImage = {
     id: string;
     taskId?: string;
@@ -95,6 +106,14 @@ export type CanvasNodeMetadata = {
     videoTaskId?: string;
     videoResumeDay?: string;
     videoTaskProvider?: "openai" | "gemini";
+    videoRatio?: string;
+    generationAccountId?: string;
+    generationAccountLabel?: string;
+    generationAttempt?: number;
+    generationQueueElapsed?: number;
+    generationElapsed?: number;
+    generationTotalElapsed?: number;
+    generationSteps?: CanvasVideoGenerationStep[];
     groupId?: string;
     organizeProject?: string;
     organizeFingerprint?: string;

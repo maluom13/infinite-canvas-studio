@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { AudioLines, Captions, Download, Ellipsis, FileText, FolderPlus, Image as ImageIcon, Info, Layers, MessageSquare, Minus, Music2, Plus, RefreshCw, Settings2, Sparkles, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { AudioLines, Captions, Download, Ellipsis, FileText, FolderPlus, Image as ImageIcon, Info, Layers, ListChecks, MessageSquare, Minus, Music2, Plus, RefreshCw, Settings2, Sparkles, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -167,6 +167,9 @@ export function CanvasNodeHoverToolbar({
         { id: "delete", title: t("canvas.nodeToolbar.removeTitle"), label: t("common.delete"), icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
     ];
     const nodeToolbarTools: ToolbarTool[] = [
+        ...(isVideo && (node.metadata?.generationAccountLabel || node.metadata?.generationAccountId || node.metadata?.generationSteps?.length)
+            ? [{ id: "generationDetails", title: "查看生成账号与步骤", label: "生成详情", icon: <ListChecks className="size-4" />, onClick: () => onInfo(node) }]
+            : []),
         ...(canQueryVideoTask ? [{ id: "queryVideoTask", title: t("canvas.nodeToolbar.queryVideoTaskTitle"), label: t("canvas.nodeToolbar.queryVideoTask"), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
         ...(canRetry ? [{ id: "retry", title: t("canvas.nodeToolbar.retryTitle"), label: t("canvas.node.retry"), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
         ...(hasImage || hasVideo || isText ? [{ id: "saveAsset", title: t("common.addToAssets"), label: t("canvas.nodeToolbar.saveAsset"), icon: <FolderPlus className="size-4" />, onClick: () => onSaveAsset(node) }] : []),
@@ -311,6 +314,32 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
                             {batchCount > 1 ? <InfoRow label={t("canvas.nodeToolbar.imageGroup")} value={t("canvas.configNode.images", { count: batchCount })} /> : null}
                             {node.metadata?.prompt ? <InfoRow label={t("canvas.configNode.prompt")} value={node.metadata.prompt} /> : null}
                             {node.metadata?.videoTaskId ? <InfoRow label={t("canvas.nodeToolbar.videoTaskId")} value={node.metadata.videoTaskId} /> : null}
+                            {node.type === CanvasNodeType.Video && node.metadata?.videoRatio ? <InfoRow label="输出比例" value={node.metadata.videoRatio} /> : null}
+                            {node.type === CanvasNodeType.Video && (node.metadata?.generationAccountLabel || node.metadata?.generationAccountId) ? (
+                                <InfoRow
+                                    label="生成账号"
+                                    value={node.metadata.generationAccountLabel && node.metadata.generationAccountId
+                                        ? `${node.metadata.generationAccountLabel} · ${node.metadata.generationAccountId.slice(0, 8)}`
+                                        : node.metadata.generationAccountLabel || node.metadata.generationAccountId || "未记录"}
+                                />
+                            ) : null}
+                            {node.type === CanvasNodeType.Video && node.metadata?.generationAttempt && node.metadata.generationAttempt > 1 ? <InfoRow label="尝试次数" value={`第 ${node.metadata.generationAttempt} 次`} /> : null}
+                            {node.type === CanvasNodeType.Video && node.metadata?.generationSteps?.length ? (
+                                <div className="rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>
+                                    <div className="mb-2 font-medium">生成步骤</div>
+                                    <ol className="space-y-2">
+                                        {node.metadata.generationSteps.map((step, index) => (
+                                            <li key={`${step.key}-${step.at || index}-${index}`} className="flex gap-2 text-xs">
+                                                <span className={`mt-1 size-1.5 shrink-0 rounded-full ${step.status === "error" ? "bg-red-500" : step.status === "process" ? "bg-blue-500" : "bg-emerald-500"}`} />
+                                                <div className="min-w-0">
+                                                    <div className="font-medium">{step.label}</div>
+                                                    {step.detail ? <div className="mt-0.5 break-words opacity-70">{step.detail}</div> : null}
+                                                </div>
+                                            </li>
+                                        ))}
+                                    </ol>
+                                </div>
+                            ) : null}
                             {imageBytes ? <InfoRow label={t("canvas.nodeToolbar.imageSize")} value={formatBytes(imageBytes)} /> : null}
                             {node.metadata?.errorDetails ? (
                                 <div className="rounded-lg border p-3 text-red-400" style={{ borderColor: theme.node.stroke }}>

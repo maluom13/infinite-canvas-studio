@@ -1148,12 +1148,17 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     refs = _video_references(r)
     has_ref = bool(refs)
     kinds = kinds or ["image"] * len(refs)
-    role_replacement = "视频换角色" in user_prompt and "video" in kinds and "image" in kinds
+    role_replacement = (
+        ("视频换角色" in user_prompt or "只替换人物" in user_prompt or "逐帧视频编辑" in user_prompt)
+        and "video" in kinds
+        and "image" in kinds
+    )
     if role_replacement:
         reference_instruction = (
-            f"严格执行仅替换角色的视频编辑（{_reference_legend(kinds)}）：[视频1]是唯一的原视频和唯一时间线，"
-            "只把[图1]作为新角色的身份与外观参考。逐帧保留[视频1]的动作、走位、姿态、表演时序、镜头机位、景别、构图、运镜、背景、道具、光线、色彩、剪辑、声音节奏、时长和画幅。"
-            "忽略[图1]的背景、场景、姿势、动作、视角、构图、光线、色调、地面和道具，绝对不能用[图1]重做场景、机位或动作，不能把[图1]当成首帧或新的分镜。"
+            f"严格执行逐帧视频编辑，不要重新创作（{_reference_legend(kinds)}）：[视频1]是唯一的原视频底片和唯一时间线，"
+            "先逐帧复制[视频1]，再只修改目标人物所在区域。只把[图1]作为新角色的身份与外观参考，[图1]不能作为首帧、场景、动作或分镜参考。"
+            "镜头数量、镜头起止时间、剪辑点、动作、走位、姿态、表演时序、机位、景别、构图、运镜、背景、道具、光线、色彩、声音、时长和画幅全部锁定。"
+            "忽略[图1]的背景、场景、姿势、动作、视角、构图、光线、色调、地面和道具，绝对不能用[图1]重做场景、机位或动作。"
         )
     elif any(k != "image" for k in kinds):
         # 不再默认「第一张图作起始画面」：实测会把模型拉回图片场景、忽略参考视频
@@ -1185,7 +1190,13 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     parts = []
     if dur in (20, 30):
         parts.append(f"单条视频完整时长 {dur} 秒（{dur} seconds），原生连续生成，不要循环或定格补时。")
-    if is_vertical:
+    if role_replacement:
+        parts.append(
+            f"{reference_instruction}：编辑[视频1]并输出同一条视频的角色替换版本，保持原片每个镜头、每个动作和每个剪辑点不变，只将目标人物替换成[图1]中的人物。"
+            f"输出时长严格为 {dur} 秒，禁止新增剧情、场景、镜头、动作、人物、道具或特效。原视频已有的文字、字幕、水印、直播角标、弹幕、贴纸和界面元素必须原样保留，只禁止新增、删除或修改原有元素。"
+            f"角色外观要求（只作用于[图1]，不得改变底片内容）：{user_prompt}"
+        )
+    elif is_vertical:
         if has_ref:
             parts.append(f"{reference_instruction}：生成一个严格9:16竖屏手机满屏的动态{gen_word}（9:16 vertical portrait video，高大于宽的手机全屏竖版画面，严禁生成横屏或黑边，时长严格为 {dur} 秒）：{user_prompt}")
         else:
@@ -1210,11 +1221,11 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
     result = "，".join(parts)
     if role_replacement:
         result += (
-            "。仅允许改变目标人物的身份与外观，原视频中其他人物、背景、物品、声音和画面语义保持不变。"
+            "。这是底片编辑任务，不是全新视频生成。仅允许改变目标人物的身份与外观，原视频中其他人物、背景、物品、声音和画面语义保持不变。"
             "禁止新场景、换背景、改地点、改光线、改色调、改镜头、改景别、改运镜、改剪辑、改速度、改动作、改表演、"
-            "添加或删除人物道具、添加特写、转场、文字、字幕、水印或额外特效。"
+            "添加或删除人物道具、添加特写、转场或额外特效。原视频已有的文字、字幕、水印、直播角标、弹幕、贴纸和界面元素必须原样保留，禁止新增、删除或修改。"
             "如果原人物戴头套、面罩、帽子、打码或处于背面，保持原遮挡状态，不主动展示被遮挡的人脸。"
-            "输出与[视频1]同长度、同画幅、同时间线的成片视频。"
+            "输出与[视频1]同长度、同画幅、同镜头数、同剪辑点、同动作和同声音的成片视频。无法只替换人物时请返回失败，不要生成新的剧情视频。"
         )
     return result
 
@@ -1330,7 +1341,7 @@ def _run_generation(prompt: str, kind: str, timeout: int,
                     account_id: str | None = None, on_progress=None,
                     reference_image: str | None = None,
                     reference_images: list[str] | None = None,
-                    on_acquired=None, on_account=None, on_queue=None, on_error=None,
+                    on_acquired=None, on_account=None, on_queue=None, on_error=None, on_step=None,
                     prefer_ids: set[str] | None = None) -> tuple[dict, str | None]:
     if not any(a.get("enabled", True) and a.get("cookies") for a in store.accounts):
         raise MuseGenerationError("没有可用的生成账号，请检查账号池")
@@ -1346,12 +1357,12 @@ def _run_generation(prompt: str, kind: str, timeout: int,
         # Both slots now belong to the two parallel attempts, which release them.
         return _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image,
                                       reference_images, on_acquired, on_account, on_queue,
-                                      on_error, queued, queue_timeout, prefer_ids=prefer_ids)
+                                      on_error, on_step, queued, queue_timeout, prefer_ids=prefer_ids)
     try:
         return _run_generation_locked(prompt, kind, timeout, account_id,
                                       on_progress, reference_image, reference_images,
                                       on_acquired=on_acquired, on_account=on_account,
-                                      on_queue=on_queue, on_error=on_error,
+                                      on_queue=on_queue, on_error=on_error, on_step=on_step,
                                       queued=queued, queue_timeout=queue_timeout,
                                       prefer_ids=prefer_ids)
     finally:
@@ -1376,7 +1387,7 @@ def _hedge_error(errors: list[BaseException]) -> BaseException:
 
 
 def _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image, reference_images,
-                           on_acquired, on_account, on_queue, on_error, queued, queue_timeout,
+                           on_acquired, on_account, on_queue, on_error, on_step, queued, queue_timeout,
                            prefer_ids=None):
     """Run one video on two accounts at once; the first delivered video wins.
 
@@ -1408,7 +1419,7 @@ def _run_generation_hedged(prompt, kind, timeout, on_progress, reference_image, 
                 prompt, kind, timeout, None, progress_max, reference_image, reference_images,
                 on_acquired=acquired_once, on_account=on_account,
                 on_queue=on_queue if index == 0 else None,
-                on_error=on_error, queued=queued if index == 0 else 0.0,
+                on_error=on_error, on_step=on_step, queued=queued if index == 0 else 0.0,
                 queue_timeout=queue_timeout if index == 0 else VIDEO_HEDGE_LEASE_TIMEOUT,
                 stop_event=stops[index], prefer_ids=prefer_ids)
             results.put((index, True, res))
@@ -1530,7 +1541,7 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     reference_image: str | None = None,
                     reference_images: list[str] | None = None,
                     deadline=None, on_acquired=None, on_account=None,
-                    on_queue=None, on_error=None, queued=0.0, queue_timeout=None,
+                    on_queue=None, on_error=None, on_step=None, queued=0.0, queue_timeout=None,
                     stop_event: threading.Event | None = None,
                     prefer_ids: set[str] | None = None) -> tuple[dict, str | None]:
     def cancelled() -> bool:
@@ -1630,11 +1641,13 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
             _generation_callback(on_account, cur_acc["id"], attempt + 1)
             try:
                 attempt_started = time.monotonic()
+                _generation_callback(on_step, "prepare", "准备账号会话", "正在唤醒并校验 Muse 工作区", "process", cur_acc["id"], attempt + 1)
                 _bind_account_proxy(cur_acc)
                 refreshed = _renew_and_persist(cur_acc["id"], wake_vm=True, force=(attempt > 0), require_workspace=(kind == "video"))
                 if refreshed:
                     cur_acc = refreshed
                 engine.start()
+                _generation_callback(on_step, "prepare", "账号会话已就绪", "Muse 工作区已准备完成", "done", cur_acc["id"], attempt + 1)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise MuseGenerationError("生成准备超时（不含排队时间），尚未发送本次提示词")
@@ -1646,11 +1659,13 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     engine_kwargs["reference_images"] = refs
                 if stop_event is not None:
                     engine_kwargs["stop_event"] = stop_event
+                _generation_callback(on_step, "submit", "已提交 Muse 生成", "正在等待媒体生成", "process", cur_acc["id"], attempt + 1)
                 res = engine.generate(cur_acc["cookies"], prompt, expect=kind,
                                       timeout=remaining, expires=cur_acc.get("cookies_exp"),
                                       account_id=cur_acc["id"], on_progress=on_progress,
                                       reference_image=reference_image, **engine_kwargs)
                 if kind == "video" and res.get("kind") == "video" and res.get("filename"):
+                    _generation_callback(on_step, "submit", "Muse 生成完成", "已返回可播放视频", "done", cur_acc["id"], attempt + 1)
                     _record_video_outcome(cur_acc["id"])
                     _record_video_capability(cur_acc["id"], prompt, True, attempt_started, res)
                 store.mark(cur_acc["id"], True, "")
@@ -2183,17 +2198,20 @@ def _start_video_worker(task, prompt, ref_images, timeout, duration):
         timing = TaskTiming(store, task["id"])
         def _on_acquired():
             timing.acquired()
-            store.update_task(task["id"], progress=15)
+            timing.progress(15)
         try:
             def prog_cb(p):
-                store.update_task(task["id"], progress=p)
+                timing.progress(p)
             # 15 秒视频目前只有部分 Muse 账号能出（2026-12-15 实测）；duration >= 15 优先派给能出的账号
             prefer_ids = _video_prefer_account_ids(duration)
             res, acc_id = _run_generation(prompt, "video", timeout, on_progress=prog_cb,
                                           reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
-                on_queue=timing.queued, on_error=timing.error, prefer_ids=prefer_ids)
+                on_queue=timing.queued, on_error=timing.error, on_step=timing.step, prefer_ids=prefer_ids)
             vurl = media_url(res["filename"])
+            timing.step("completed", "视频已生成", "Muse 已返回可播放视频", "done", acc_id)
+            account_label = (store.get_account(acc_id) or {}).get("label") if acc_id else ""
             store.update_task(task["id"], status="completed", progress=100, account=acc_id,
+                              account_label=account_label or "",
                               **timing.finish(),
                               url=vurl,
                               video={"url": vurl},
@@ -2208,9 +2226,11 @@ def _start_video_worker(task, prompt, ref_images, timeout, duration):
                               else "周额度与赠送额度都已用完，等待额度恢复后自动继续")
                     with _video_wait_lock:
                         video_daily.defer(store, CFG.data_dir, task["id"], ref_images, timeout, duration, reason)
+                    timing.step("waiting_quota", "等待额度恢复", reason, "wait")
                     return
                 except Exception:
                     log.exception("无法保存待恢复视频任务")
+            timing.step("failed", "视频生成失败", str(exc), "error")
             store.update_task(task["id"], status="failed",
                               **timing.finish(), error=str(exc))
 

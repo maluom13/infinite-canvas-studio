@@ -123,7 +123,7 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         try {
             const id = nanoid();
             const result = plan.action === "film_workflow"
-                ? filmWorkflowPlan(canvas.snapshot, plan, id, useConfigStore.getState().config)
+                ? filmWorkflowPlan(canvas.snapshot, plan, id, useConfigStore.getState().config, refs)
                 : canvasPlan(canvas.snapshot, plan, id, useConfigStore.getState().config, refs);
             const { ops, add } = result;
             canvas.applyOps(ops);
@@ -210,7 +210,7 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
             }
             const lines: ChatLine[] = action === "test" ? [{ role: "user", content: "只回复 OK" }]
                 : [...compactAgentHistory(history), { role: "user", content: draft.trim() }];
-            const input = action === "send" && snapshot ? agentInput(lines) : lines;
+            const input = action === "send" && snapshot ? agentInput(lines, snapshot) : lines;
             const reply = credential ? (await accountRequest(credential, signal, { model, messages: input })).reply
                 : await sendExternalChat(address, local, input, signal);
             if (signal.aborted) return;

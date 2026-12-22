@@ -10,6 +10,7 @@ import {
     type RoleReplacementStyle,
     type RoleReplacementVariation,
     type ViralCloneBlueprint,
+    type ViralCloneRatio,
     type ViralCloneTargetType,
 } from "@/lib/canvas/viral-clone";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -72,6 +73,7 @@ export function ViralCloneModal(props: Props) {
     const [subjectImageNodeId, setSubjectImageNodeId] = useState("");
     const [roleFacePolicy, setRoleFacePolicy] = useState<RoleReplacementFacePolicy>("follow-original");
     const [segmentCount, setSegmentCount] = useState(4);
+    const [outputRatio, setOutputRatio] = useState<ViralCloneRatio>("16:9");
     const [analyzing, setAnalyzing] = useState(false);
     const [contactSheetUrl, setContactSheetUrl] = useState("");
     const [blueprint, setBlueprint] = useState<ViralCloneBlueprint | null>(null);
@@ -111,7 +113,7 @@ export function ViralCloneModal(props: Props) {
                 subjectName,
                 subjectDetails,
                 segmentCount,
-                ratio: sampled.ratio,
+                ratio: outputRatio,
             });
             const prompt = buildViralClonePrompt({
                 targetType,
@@ -119,7 +121,7 @@ export function ViralCloneModal(props: Props) {
                 subjectDetails,
                 durationSec: sampled.durationSec,
                 segmentCount,
-                ratio: sampled.ratio,
+                ratio: outputRatio,
             });
             let raw = "";
             try {
@@ -132,9 +134,9 @@ export function ViralCloneModal(props: Props) {
             } catch {
                 // 视觉通道不可用时自动降级本地爆款节奏模板
             }
-            const parsed = parseViralCloneBlueprint(raw, fallback);
+            const parsed = { ...parseViralCloneBlueprint(raw, fallback), recommendedRatio: outputRatio };
             setBlueprint(parsed);
-            setStatusNote(raw ? `✨ 已完成 AI 拆镜分析（共 ${parsed.shots.length} 镜 · ${parsed.recommendedRatio}）` : `已按爆款四段黄金节奏拆出 ${parsed.shots.length} 镜分镜`);
+            setStatusNote(raw ? `✨ 已完成 AI 拆镜分析（共 ${parsed.shots.length} 镜 · 输出 ${parsed.recommendedRatio}）` : `已按爆款四段黄金节奏拆出 ${parsed.shots.length} 镜分镜（输出 ${outputRatio}）`);
             return parsed;
         } catch (err) {
             setStatusNote(err instanceof Error ? `拆镜失败：${err.message}` : "拆镜失败，请重试");
@@ -226,12 +228,26 @@ export function ViralCloneModal(props: Props) {
                 <div className="space-y-2 rounded-lg border border-orange-500/30 bg-orange-500/[0.04] p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-medium text-orange-500">① 选择参考爆款视频</span>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                             <Button size="small" onClick={pickRecentAssets} disabled={!videoNodes.length && !imageNodes.length}>
                                 ✨ 自动配对最近素材
                             </Button>
                             <span className="text-xs text-stone-500">拆镜数</span>
                             <InputNumber size="small" min={1} max={8} value={segmentCount} onChange={(v) => setSegmentCount(Number(v) || 4)} className="!w-16" />
+                            <span className="text-xs text-stone-500">输出比例</span>
+                            <Select
+                                size="small"
+                                value={outputRatio}
+                                onChange={(value) => {
+                                    setOutputRatio(value as ViralCloneRatio);
+                                    setBlueprint(null);
+                                }}
+                                options={[
+                                    { value: "16:9", label: "16:9 横屏" },
+                                    { value: "9:16", label: "9:16 竖屏" },
+                                    { value: "1:1", label: "1:1 方形" },
+                                ]}
+                            />
                         </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -329,12 +345,12 @@ export function ViralCloneModal(props: Props) {
                                     ]}
                                 />
                             </div>
-                            <div className="text-[11px] leading-5 text-stone-400">角色参考图只提供人物身份与外观。它的背景、姿势、动作、光线和构图不会作为生成依据。</div>
+                            <div className="text-[11px] leading-5 text-stone-400">角色参考图只提供人物身份与外观。它的背景、姿势、动作、光线和构图不会作为生成依据。输出比例、时长和清晰度会自动沿用原视频。</div>
                         </div>
                     ) : null}
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                         {targetType === "character" ? (
-                            <span className="text-xs text-stone-400">请选择画布中的原视频和角色图。生成时原视频负责全部场景、动作与镜头，角色图只负责身份和外观。</span>
+                            <span className="text-xs text-stone-400">请选择画布中的原视频和角色图。生成时原视频负责全部场景、动作与镜头，角色图只负责身份和外观，不能把原片改成新的画幅或时长。</span>
                         ) : (
                             <span className="text-xs text-stone-400">点底部主按钮后，AI 会分析原视频并直接载入导演台。上传或选图不会自动识别。</span>
                         )}

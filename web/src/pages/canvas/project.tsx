@@ -14,7 +14,7 @@ import { VideoTimelineEditor, type TimelineClip, type TimelineExportOptions, typ
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
 import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
-import { computeMediaSize, inferMediaScale, computeVideoSize, inferVideoRatio } from "@/lib/media-size";
+import { computeMediaSize, inferMediaScale, computeVideoSize, inferVideoRatio, videoRatioOptions } from "@/lib/media-size";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -23,8 +23,9 @@ import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
 import { requestEdit, requestGeneration, requestImageQuestion, resumeImageTask } from "@/services/api/image";
+import { toChineseErrorMessage } from "@/services/api/api-error";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
-import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
+import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask, type StoredVideoFile } from "@/services/api/video";
 import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig, modelCapabilityOf } from "@/stores/use-config-store";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { resolveMediaUrl, getMediaBlob, setMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
@@ -100,7 +101,7 @@ import { FilmRemixModal, type FilmRemixResult } from "@/components/canvas/film-r
 import { ViralCloneModal } from "@/components/canvas/viral-clone-modal";
 import { buildRoleReplacementPrompt, type RoleReplacementFacePolicy, type RoleReplacementStyle, type RoleReplacementVariation, type ViralCloneTargetType } from "@/lib/canvas/viral-clone";
 import { BatchFilmQueueModal } from "@/components/canvas/batch-film-queue-modal";
-import { buildProductMatrixVariants, formatMatrixSocialDoc } from "@/lib/canvas/product-matrix";
+import { buildEvidenceProductVariants, buildProductMatrixVariants, formatEvidenceSocialDoc, formatMatrixSocialDoc } from "@/lib/canvas/product-matrix";
 import {
     buildNextEpisodePremise,
     loadSeriesSnapshots,
@@ -284,12 +285,26 @@ async function readProductReference(file: File | null, node?: CanvasNodeData) {
 
 function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: CanvasNodeData["metadata"] = {}): CanvasNodeData {
     const videoSize = fitNodeSize(video.width || item.width, video.height || item.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+    const traced = video as StoredVideoFile;
+    const diagnostics = traced.generationDiagnostics;
+    const traceMetadata: CanvasNodeData["metadata"] = diagnostics
+        ? {
+              ...(traced.videoTaskId ? { videoTaskId: traced.videoTaskId } : {}),
+              ...(diagnostics.account ? { generationAccountId: diagnostics.account } : {}),
+              ...(diagnostics.accountLabel ? { generationAccountLabel: diagnostics.accountLabel } : {}),
+              ...(diagnostics.attempt != null ? { generationAttempt: diagnostics.attempt } : {}),
+              ...(diagnostics.queueElapsed != null ? { generationQueueElapsed: diagnostics.queueElapsed } : {}),
+              ...(diagnostics.elapsed != null ? { generationElapsed: diagnostics.elapsed } : {}),
+              ...(diagnostics.totalElapsed != null ? { generationTotalElapsed: diagnostics.totalElapsed } : {}),
+              ...(diagnostics.steps?.length ? { generationSteps: diagnostics.steps } : {}),
+          }
+        : {};
     return {
         ...item,
         width: videoSize.width,
         height: videoSize.height,
         position: { x: item.position.x + item.width / 2 - videoSize.width / 2, y: item.position.y + item.height / 2 - videoSize.height / 2 },
-        metadata: { ...item.metadata, ...videoMetadata(video), ...extra },
+        metadata: { ...item.metadata, ...videoMetadata(video), ...traceMetadata, ...extra },
     };
 }
 
@@ -469,12 +484,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [tvcImageNodeId, setTvcImageNodeId] = useState("");
     const [tvcPreviewUrl, setTvcPreviewUrl] = useState("");
     const [ugc, setUgc] = useState(false);
+    const [liveCut, setLiveCut] = useState(false);
     const [showStudio,setShowStudio]=useState(true);
     const [inspectProduct,setInspectProduct]=useState(false);
     const [autoReview, setAutoReview] = useState(false);
     const [creatorMemory, setCreatorMemory] = useState(() => localStorage.getItem(creatorMemoryKey) || "");
     const [memoryDraft, setMemoryDraft] = useState(creatorMemory);
-    const creatorNotes = creatorBrief(ugc, creatorMemory);
+    const creatorNotes = creatorBrief(ugc, creatorMemory, liveCut);
     const [showProductAudio, setShowProductAudio] = useState(false);
     function editProductBrief<T>(setter: (value: T) => void, value: T) {
         setter(value);
@@ -904,7 +920,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setNodes((prev) => prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoResumeDay: undefined, videoTaskId: task.id, videoTaskProvider: task.provider === "gemini" ? "gemini" : "openai", model: config.model } } : item)));
             }
             const video = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task, { signal, onQuotaWait:quotaWaitFor(nodeId) }));
-            setNodes((prev) => prev.map((item) => (item.id === nodeId ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra }) : item)));
+            setNodes((prev) => prev.map((item) => (item.id === nodeId ? applyGeneratedVideo(item, video, {
+                prompt,
+                model: config.model,
+                size: config.size,
+                seconds: config.videoSeconds,
+                vquality: config.vquality,
+                generateAudio: config.videoGenerateAudio,
+                watermark: config.videoWatermark,
+                videoMode: config.videoMode,
+                videoRatio: inferVideoRatio(config.size || "auto"),
+                ...extra,
+            }) : item)));
             return video;
         },
         [],
@@ -942,6 +969,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                   generateAudio: generationConfig.videoGenerateAudio,
                                   watermark: generationConfig.videoWatermark,
                                   videoMode: generationConfig.videoMode,
+                                  videoRatio: inferVideoRatio(generationConfig.size || "auto"),
                               })
                             : item,
                     ),
@@ -1959,7 +1987,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setNodes((prev) => [...prev, fitVideoNode({ ...node, title: `成片 · ${videos.length} 段` })]);
             message.success(`成片已生成：${videos.length} 段拼成一条`);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "拼片失败");
+            message.error(toChineseErrorMessage(error, "拼片失败"));
         } finally {
             hide();
         }
@@ -2100,7 +2128,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return created;
             } catch (error) {
                 setTimeline((prev) => ({ ...prev, exporting: false }));
-                const errMsg = error instanceof Error ? error.message : "合成失败";
+                const errMsg = toChineseErrorMessage(error, "合成失败");
                 useCanvasJobsStore.getState().failJob(jobId, errMsg);
                 message.error(errMsg);
             } finally {
@@ -4607,6 +4635,76 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoFilmOpen(false);
         setBatchQueueOpen(true);
         message.success("🔥 已生成「16:9 高奢 + 9:16 种草 + 9:16 转化」3 套矩阵任务与五平台文案卡，点「开始批量出片」即可依次自动生成！");
+    }, [tvcImageFile, tvcImageNodeId, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, autoShotSeconds, message]);
+
+    // 证据型商品投放：与普通矩阵分开，明确禁止补写未确认的功效、参数和背书。
+    const handleEvidenceProductPlan = useCallback(async () => {
+        if (!tvcImageFile && !tvcImageNodeId) {
+            message.warning("请先上传一张商品原图，或从画布选择已有商品图");
+            return;
+        }
+        let sharedNodeId = tvcImageNodeId;
+        if (!sharedNodeId && tvcImageFile) {
+            const uploaded = await uploadImage(tvcImageFile);
+            const imgSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+            const pos = { x: nodesRef.current.reduce((acc, n) => Math.max(acc, n.position.x + (n.width || 240)), 80) + 80, y: 160 };
+            const prodNode: CanvasNodeData = {
+                id: nanoid(),
+                type: CanvasNodeType.Image,
+                title: `📌 ${tvcProductName.trim() || "证据型商品原图"}`,
+                position: pos,
+                ...fitNodeSize(uploaded.width, uploaded.height, imgSpec.width, imgSpec.height),
+                metadata: imageMetadata(uploaded),
+            };
+            setNodes((prev) => [...prev, prodNode]);
+            sharedNodeId = prodNode.id;
+            setTvcImageNodeId(prodNode.id);
+            setTvcImageFile(null);
+        }
+        const variants = buildEvidenceProductVariants({
+            productName: tvcProductName.trim() || "精选单品",
+            sellingPoints: tvcSellingPoints,
+            scene: tvcScene,
+            audience: tvcAudience,
+            slogan: tvcSlogan,
+            appearance: tvcAppearance,
+            category: tvcCategory,
+            shotSeconds: autoShotSeconds,
+        });
+        const socialDoc = formatEvidenceSocialDoc(tvcProductName.trim() || "精选单品", variants);
+        const textPos = { x: nodesRef.current.reduce((acc, n) => Math.max(acc, n.position.x + (n.width || 240)), 80) + 80, y: 520 };
+        const docNode = createCanvasNode(CanvasNodeType.Text, textPos, { content: socialDoc });
+        docNode.title = `📌 ${tvcProductName.trim() || "商品"}·证据型投放卡`;
+        setNodes((prev) => [...prev, docNode]);
+
+        useBatchFilmStore.getState().enqueue(
+            variants.map((v) => ({
+                mode: "product",
+                title: `📌 ${v.productName} · ${v.label}`,
+                productName: v.productName,
+                sellingPoints: v.sellingPoints,
+                scene: v.scene,
+                audience: v.audience,
+                slogan: v.slogan,
+                appearance: v.appearance,
+                category: v.category,
+                tone: v.tone,
+                productNodeId: sharedNodeId,
+                visualStyle: v.visualStyle,
+                ratio: v.ratio,
+                segments: v.segments,
+                shotSeconds: v.shotSeconds,
+                transition: v.transition,
+                subtitleStyle: v.subtitleStyle,
+                letterbox: v.letterbox,
+                introTitle: v.introTitle,
+                narration: v.narration,
+                socialDoc,
+            })),
+        );
+        setAutoFilmOpen(false);
+        setBatchQueueOpen(true);
+        message.success("📌 已建立证据型投放任务。视频只按商品图和已确认资料出片，五平台文案卡已放入画布，点「开始批量出片」后执行。");
     }, [tvcImageFile, tvcImageNodeId, tvcProductName, tvcSellingPoints, tvcScene, tvcAudience, tvcSlogan, tvcAppearance, tvcCategory, autoShotSeconds, message]);
 
     // 2. 漫剧/短剧「多集连载 · 续拍下一集」
@@ -9409,7 +9507,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     <div className="mb-2">生成模型</div>
                     <div style={remakeVideoBusy ? { pointerEvents: "none", opacity: 0.6 } : undefined}><ModelPicker config={effectiveConfig} value={remakeVideoModel || buildGenerationConfig(effectiveConfig, undefined, "video").model} onChange={setRemakeVideoModel} capability="video" onMissingConfig={() => openConfigDialog(true)} fullWidth /></div>
                     <div className="mb-2 mt-3">输出比例</div>
-                    <Select className="w-full" disabled={remakeVideoBusy} value={remakeVideoRatio} onChange={setRemakeVideoRatio} options={["16:9", "9:16", "1:1", "4:3", "3:4"].map((value) => ({ value, label: value }))} />
+                    <Select className="w-full" disabled={remakeVideoBusy} value={remakeVideoRatio} onChange={setRemakeVideoRatio} options={videoRatioOptions.filter((item) => item.value !== "auto").map((item) => ({ value: item.value, label: item.value }))} />
                     {remakeVideoProgress ? <p className="mt-3 text-sm">{remakeVideoProgress}</p> : null}
                     
                     <p className="mt-3 text-xs opacity-60">参考视频按 10 秒切片提交（Muse 单条参考视频上限 120 秒）；Muse 对参考视频的复刻效果尚未充分验证，建议先跑 1 段确认。不足 4 秒的尾段会受模型最小时长限制，输出可能比原片长。</p>
@@ -9735,12 +9833,21 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 </div>
                                 <p className="text-xs opacity-80">选图仅预览。点「AI 自动填写」后，所选 Agent 才会看图并更新文案和生成设置，不会自动提交 Muse 任务。</p>
                                 <div className="flex flex-wrap items-center gap-3">
-                                    <Segmented disabled={tvcRecognizing} value={ugc ? "ugc" : "tvc"} options={[{ label:"品牌广告", value:"tvc" },{ label:"真人带货 UGC", value:"ugc" }]} onChange={v => {
-                                        editProductBrief(setUgc, v === "ugc");
-                                        if (v === "ugc") {
+                                    <Segmented disabled={tvcRecognizing} value={liveCut ? "live" : ugc ? "ugc" : "tvc"} options={[{ label:"品牌广告", value:"tvc" },{ label:"真人带货 UGC", value:"ugc" },{ label:"直播切片", value:"live" }]} onChange={v => {
+                                        const mode = String(v);
+                                        const isLive = mode === "live";
+                                        const isUgc = mode === "ugc" || isLive;
+                                        editProductBrief(setUgc, isUgc);
+                                        setLiveCut(isLive);
+                                        if (isUgc) {
                                             setAutoRatio("9:16");
                                             setAutoVoiceMode("ai");
                                             setShowProductAudio(true);
+                                        }
+                                        if (isLive) {
+                                            setAutoRatio("1:1");
+                                            setAutoSegments(1);
+                                            setAutoShotSeconds(10);
                                         }
                                     }} />
                                 </div>
@@ -9751,6 +9858,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                     <p className="w-full text-xs opacity-75">生成前可在「预览分镜」中点「AI 分镜预审」，先检查重复镜头和商品一致性。Muse 自动分镜按候选变化运镜节奏；开启审图后，按画面可见特征约束商品。勾选后将商品图和对应画面交给所选 Agent，消耗模型额度。</p>
                                 </div>
                                 {ugc && <p className="text-xs opacity-75">竖屏生活演示 · 第一人称旁白。已有台词会保留，可在配音区点击 AI 重写。</p>}
+                                {liveCut && <p className="text-xs opacity-75">直播切片 · 1:1 近景优先。只保留参考素材里已有的直播界面和互动，不凭空生成礼物、评论或平台标志。</p>}
                                 {autoReview && <p className="text-xs opacity-75">按商品一致性、构图和画面完整度评分，优先选中通过审片且得分最高的候选。抽帧无法判断声音和连续运动，合成前请预览。</p>}
                                 <details>
                                     <summary className="cursor-pointer">商品创作偏好 · {creatorMemory ? "已记住" : "未设置"}</summary>
@@ -9865,6 +9973,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 setBoardCards([]);
                             }}
                             onMatrixGenerate={() => void handleProductMatrix()}
+                            onEvidencePlan={() => void handleEvidenceProductPlan()}
                         />
                         </div>
                     ) : null}
@@ -10918,6 +11027,18 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         variation: payload.variation as RoleReplacementVariation,
                         facePolicy: payload.facePolicy as RoleReplacementFacePolicy,
                     });
+                    // 角色替换沿用原视频参数，避免全局设置把竖屏原片覆盖成方形或错误时长。
+                    const sourceWidth = Number(sourceVideo.metadata?.naturalWidth || sourceVideo.width || 0);
+                    const sourceHeight = Number(sourceVideo.metadata?.naturalHeight || sourceVideo.height || 0);
+                    const sourceRatio = sourceWidth > 0 && sourceHeight > 0
+                        ? inferVideoRatio(`${Math.round(sourceWidth)}x${Math.round(sourceHeight)}`)
+                        : inferVideoRatio(effectiveConfig.size || "auto");
+                    const sourceDurationMs = Number(sourceVideo.metadata?.durationMs || 0);
+                    const sourceSeconds = sourceDurationMs > 0
+                        ? String(Math.max(1, Math.min(15, Math.round(sourceDurationMs / 1000))))
+                        : buildGenerationConfig(effectiveConfig, undefined, "video").videoSeconds;
+                    const sourceMaxSide = Math.max(sourceWidth, sourceHeight);
+                    const sourceQuality = sourceMaxSide >= 1920 ? "1080p" : "720p";
                     const textId = nanoid();
                     const x = Math.max(...nodesRef.current.map((item) => item.position.x + item.width), sourceVideo.position.x + sourceVideo.width, roleImage.position.x + roleImage.width) + 96;
                     const y = Math.min(sourceVideo.position.y, roleImage.position.y);
@@ -10944,7 +11065,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             roleReplacementStyle: payload.style,
                             roleReplacementVariation: payload.variation,
                             roleReplacementFacePolicy: payload.facePolicy,
-                            seconds: buildGenerationConfig(effectiveConfig, undefined, "video").videoSeconds,
+                            size: sourceRatio,
+                            videoRatio: sourceRatio,
+                            seconds: sourceSeconds,
+                            vquality: sourceVideo.metadata?.vquality || sourceQuality,
                             composerContent: `@[node:${sourceVideo.id}]\n@[node:${roleImage.id}]\n@[node:${textId}]`,
                             prompt: `@[node:${sourceVideo.id}]\n@[node:${roleImage.id}]\n@[node:${textId}]`,
                         },

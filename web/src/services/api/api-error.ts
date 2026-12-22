@@ -122,6 +122,15 @@ export function toChineseErrorMessage(value: unknown, fallback = "请求失败")
     if (lower.includes("module") && lower.includes("no attribute")) {
         return "Muse 服务组件版本不一致，请重启 Muse 服务或更新画布。";
     }
+    if (lower.includes("first input link") || lower.includes("could not configure output pad") || (lower.includes("invalid argument") && lower.includes("xfade"))) {
+        return "时间线片段的分辨率或画幅不一致，统一画布失败。请重试，系统会先按首段画面归一后再合成。";
+    }
+    if (lower.includes("could not open encoder") || lower.includes("error reinitializing filters")) {
+        return "视频编码器启动失败，请重试。系统会重新统一帧率、画幅和编码参数。";
+    }
+    if (lower.includes("nothing was written into output file")) {
+        return "视频没有生成有效输出，请检查片段是否可播放后重试。";
+    }
     if (lower.includes("unauthorized") || lower.includes("forbidden")) return "账号授权失效或没有权限，请重新登录并检查账号状态。";
     if (lower.includes("timeout") || lower.includes("timed out")) return "服务响应超时，请稍后重试或换一个账号。";
     return message;

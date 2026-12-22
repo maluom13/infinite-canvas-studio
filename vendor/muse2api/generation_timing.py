@@ -40,20 +40,66 @@ class TaskTiming:
         self.created = time.monotonic()
         self.queue_elapsed = 0.0
         self.started = False
+        self._last_progress = None
+
+    def step(self, key, label, detail="", status="done", account_id=None, attempt=None):
+        """Append a user-visible lifecycle event to the task record.
+
+        The API intentionally keeps these events small and non-sensitive. They make it
+        possible for clients to explain where a video is without exposing prompts,
+        cookies, browser URLs or raw account data.
+        """
+        task = self.store.get_task(self.task_id) or {}
+        steps = list(task.get("steps") or [])
+        item = {
+            "key": str(key),
+            "label": str(label),
+            "detail": str(detail) if detail else "",
+            "status": str(status),
+            "at": int(time.time()),
+        }
+        if account_id:
+            account = self.store.get_account(str(account_id)) or {}
+            item["account"] = str(account_id)
+            item["account_label"] = str(account.get("label") or account_id)
+        if attempt is not None:
+            item["attempt"] = int(attempt)
+        steps.append(item)
+        # Keep the task file bounded even when a provider reports many progress ticks.
+        if len(steps) > 80:
+            steps = steps[-80:]
+        self.store.update_task(self.task_id, steps=steps)
 
     def queued(self, seconds):
         self.queue_elapsed = seconds
         self.store.update_task(self.task_id, queue_elapsed=round(seconds, 1))
+        self.step("queue", "排队完成", f"等待 {seconds:.1f} 秒")
 
     def acquired(self):
         self.started = True
         self.store.update_task(self.task_id, status="processing", started_at=time.time())
+        self.step("session", "已获得生成槽位", "正在准备 Muse 会话")
 
     def account(self, aid, attempt):
-        self.store.update_task(self.task_id, account=aid, attempt=attempt)
+        account = self.store.get_account(aid) or {}
+        label = account.get("label") if isinstance(account, dict) else ""
+        self.store.update_task(self.task_id, account=aid, account_label=label or "", attempt=attempt)
+        detail = label or aid
+        if attempt > 1:
+            detail += f" · 第 {attempt} 次尝试"
+        self.step("account", "已分配账号", detail, "done", aid, attempt)
 
     def error(self, message):
         self.store.update_task(self.task_id, last_error=message)
+        self.step("retry", "账号尝试失败", message, "error")
+
+    def progress(self, value):
+        value = int(value or 0)
+        if value == self._last_progress:
+            return
+        self._last_progress = value
+        self.store.update_task(self.task_id, progress=value, stage=f"生成中 {value}%")
+        self.step("generation", "视频生成中", f"进度 {value}%", "process")
 
     def finish(self):
         total = time.monotonic() - self.created

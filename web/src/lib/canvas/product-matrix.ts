@@ -203,3 +203,83 @@ export function formatMatrixSocialDoc(productName: string, variants: ProductMatr
         ]),
     ].join("\n");
 }
+
+/**
+ * 证据型投放使用同一份商品事实生成视频和发布文案。
+ * 重点是把可核对的形态、材质、使用关系放进每个镜头，避免为了“爆款”补写无法确认的功效和参数。
+ */
+export function buildEvidenceProductVariants(
+    input: Omit<Partial<ProductBrief>, "category" | "shotSeconds"> & {
+        productName?: string;
+        category?: ProductCategory;
+        shotSeconds?: 5 | 6 | 8 | 10 | 15 | 20 | 30;
+    },
+): ProductMatrixVariant[] {
+    const variants = buildProductMatrixVariants(input);
+    const facts = (input.sellingPoints || "商品外观、材质与使用关系").trim();
+    const evidenceRule = `证据型拍摄约束：只使用商品原图与已填写资料可确认的事实（${facts}），不新增功效、参数、销量、评价或品牌背书；每镜只展示一个可核对细节，商品外观、颜色、比例、配件和标识保持一致。`;
+    const platformCopy: Record<MatrixVariantId, { title: string; caption: string }> = {
+        "luxury-brand": {
+            title: `${input.productName?.trim() || "精选单品"}｜先看轮廓，再看细节`,
+            caption: `把镜头交给实物。先看${facts.split(/[、，,；;]+/).slice(0, 2).join("、")}，再看它在${input.scene?.trim() || "真实空间"}里的使用关系。发布前请按实物核对画面。`,
+        },
+        "vertical-lifestyle": {
+            title: `${input.productName?.trim() || "精选单品"}实拍细节｜放回日常看质感`,
+            caption: `不堆参数，只把商品放回日常。镜头依次展示${facts.split(/[、，,；;]+/).slice(0, 2).join("、")}和实际摆放关系，适合收藏后再慢慢对照。`,
+        },
+        "kinetic-conversion": {
+            title: `${input.productName?.trim() || "精选单品"}值不值得看｜先给你看实物`,
+            caption: `先看清楚再决定。开场给出整体轮廓，中段放大可见细节，结尾回到使用场景。所有信息以商品图和资料为准。`,
+        },
+    };
+    return variants.map((variant) => {
+        const copy = platformCopy[variant.id];
+        const narration = variant.narration
+            .split("\n")
+            .map((line, index) => {
+                const clean = line.replace(/^旁白（[^）]+）：/, "").trim();
+                const prefix = index === 0 ? "先看整体轮廓" : index === 1 ? "再看可见细节" : index === 2 ? "放回实际场景" : "最后回到实物";
+                return `旁白（克制清晰）：${prefix}，${clean.replace(/真正|大家|用过就回不去|幸福感直接拉满|这次真的选对了/g, "")}`;
+            })
+            .join("\n");
+        return {
+            ...variant,
+            sellingPoints: `${facts}；${evidenceRule}`,
+            socialTitle: copy.title,
+            socialCaption: copy.caption,
+            narration,
+        };
+    });
+}
+
+/** 生成证据型投放文案卡，明确五个平台的改写边界，避免跨平台改写成另一件商品。 */
+export function formatEvidenceSocialDoc(productName: string, variants: ProductMatrixVariant[]): string {
+    const platformRules = [
+        "抖音：前3秒先给整体轮廓或一个可见细节，正文只保留一个行动引导。",
+        "小红书：先写真实使用场景，再写材质与外观细节，标签控制在3至5个。",
+        "视频号：标题说清商品和观看收益，正文补充使用关系，不使用夸张功效词。",
+        "哔哩哔哩：保留拍摄过程和细节对照，标题与正文都不新增商品资料。",
+        "快手：使用真实口吻讲清看到的细节和使用动作，发布前核对商品图。",
+    ];
+    return [
+        `# 📌 ${productName} · 证据型投放卡`,
+        "",
+        "## 发布前核对",
+        "- 只发布商品图和已确认资料能证明的内容。",
+        "- 不补写功效、参数、销量、评价、折扣或品牌背书。",
+        "- 画面先展示事实，再给购买或收藏引导。",
+        "",
+        "## 五平台改写边界",
+        ...platformRules.map((rule) => `- ${rule}`),
+        "",
+        ...variants.flatMap((variant, index) => [
+            `## ${index + 1}. ${variant.label}`,
+            `- **建议标题**：${variant.socialTitle}`,
+            `- **建议正文**：${variant.socialCaption}`,
+            `- **推荐标签**：${variant.hashtags.slice(0, 5).join(" ")}`,
+            "- **旁白与镜头对应**：",
+            ...variant.narration.split("\n").map((line) => `  - ${line}`),
+            "",
+        ]),
+    ].join("\n");
+}

@@ -759,6 +759,7 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const [paused, setPaused] = useState(true);
     const stop = (event: React.PointerEvent | React.MouseEvent) => event.stopPropagation();
+    const accountLabel = node.metadata?.generationAccountLabel || node.metadata?.generationAccountId;
     return (
         <div className="relative h-full w-full" data-canvas-no-zoom>
             <video
@@ -775,6 +776,16 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 data-canvas-video={node.id}
                 data-canvas-no-zoom
             />
+            {accountLabel ? (
+                <div className="pointer-events-none absolute left-2 top-2 max-w-[70%] truncate rounded-md bg-black/65 px-2 py-1 text-[10px] text-white shadow-sm backdrop-blur" title={`生成账号：${accountLabel}`}>
+                    账号：{accountLabel}
+                </div>
+            ) : null}
+            {node.metadata?.videoRatio ? (
+                <div className="pointer-events-none absolute right-2 top-2 rounded-md bg-black/65 px-2 py-1 text-[10px] text-white shadow-sm backdrop-blur">
+                    {node.metadata.videoRatio}
+                </div>
+            ) : null}
             {paused ? (
                 <button
                     type="button"

@@ -5,6 +5,16 @@ description: Implemented changes that still need manual verification
 
 # Pending Tests
 
+## Unreleased
+
+- 在商品创作台选择商品原图和已确认资料，点击「证据型投放」，确认画布出现证据型发布文案卡和三条不同画幅的商品任务；核对文案卡包含五个平台改写边界，且没有凭空增加功效、参数、销量、评价或品牌背书。
+- 选择「真人带货 UGC」并生成一次，核对提示词包含前 1～2 秒具体判断、固定中近景、一个真实商品动作、结尾回扣开场、白字黑描边字幕和“不能凭空增加人物”的约束。
+- 选择「直播切片」并生成一次，确认自动切换为 1:1、10 秒、1 段，提示词保留参考素材中已有的互动和直播界面，不凭空添加礼物数、评论、平台标志或销售话术。
+- 在视频创作台分别选择 `16:9`、`9:16`、`1:1` 和 `21:9` 生成视频，确认请求尺寸和结果比例与设置一致，竖屏选择不会继续使用横屏模型变体。
+- 使用至少两个可用 Muse 账号生成视频，确认视频历史卡片显示实际账号短 ID，点「查看步骤」能看到提交、排队、账号分配、生成进度和完成或失败事件。
+- 视频换角色使用画布中的竖屏原视频和角色参考图生成一次，确认配置自动沿用原视频比例、四舍五入后的 1–15 秒时长和清晰度，不被全局设置覆盖。
+- 打开配置 → Muse，展开「Muse 调度」中的视频任务，确认同一账号、进度和可展开步骤与视频历史一致，等待额度恢复的任务显示等待步骤。
+
 ## v0.24.18
 
 - 外接视频选择 1 秒、6 秒、15 秒并分别生成，确认按所选时长提交。
@@ -14,6 +24,7 @@ description: Implemented changes that still need manual verification
 ## v0.24.17
 
 - 让模型返回非 JSON 长视频内容，确认四个兜底分镜的提示词分别包含开场、推进、高潮和收束职责。
+- 直接让外接 Agent 生成一条 10 秒视频，检查画布配置的提示词自动包含时间轴、一个连续动作、机位、主光、声音、收束状态和画面边界，不再只出现“大片、电影感”等空泛形容词。输入 60 秒时检查各段均不超过 15 秒，分段总时长仍为 60 秒。
 
 ## v0.24.16
 
@@ -364,6 +375,8 @@ The current release needs manual verification in these areas:
 - URL credential import: opening the app with a new valid `baseUrl` and `apiKey` should append a provider without changing existing providers; importing the same Base URL again, including trailing-slash or `/v1` variants, should update only that provider and remain idempotent; an API key without a Base URL or an invalid Base URL should leave all settings unchanged.
 - Documentation navigation and page contents: at phone width, opening the documentation sidebar should show the current section and its description at the top. Expanding it should allow switching among Overview, Canvas Guide, Development, Progress, Business, and Support; the selected section and page list should update together while the desktop top tabs remain unchanged. At widths of 960px and above, a table of contents with hierarchical track lines should appear to the right of the article, support heading navigation, and highlight the current heading while scrolling; narrower layouts should keep the top collapsible contents control.
 - Canvas Agent generation-flow references: when a generation prompt contains only `@[node:...]` references already passed through `referenceNodeIds`, the existing text, image, video, audio, or group nodes should connect directly to the generated config node without creating a duplicate prompt text node; prompts containing ordinary prose should continue creating their own prompt text node.
+- External Agent director context: after selecting canvas images or videos, the external Agent should receive node type, reference duty, dimensions, duration, status and a prompt summary without local addresses; commercial or product tasks should produce an executable hook, continuous action, shot, lighting, sound feedback and ending, and requests longer than 15 seconds should create script and storyboard nodes before segment videos inherit the selected references.
+- External Agent storyboard deduplication: when a relay returns a non-JSON long-video draft, fallback shots should have distinct hook, action, result and closing duties with continuity constraints instead of copying one prompt into every segment.
 - Video frame capture: right-clicking a video node with content should show Capture first frame, Capture last frame, and Capture current frame. Each action should create and select a proportional image node to the right, connect the video to the image, use the player's visible position for the current frame, and leave the original playback position unchanged.
 - Text nodes: the Generate button should no longer appear in the upper-right corner of the node body, and text should use the full content area. The image-generation action in the hover toolbar should continue to create a generation configuration.
 - Multi-text generation: requesting more than one result should create one text-result node and one source connection. Its upper-right count should expand all successful alternatives like a multi-image node; setting an alternative as primary should immediately replace the body while retaining the previous primary, and edits to any primary text should remain when switching away and back.

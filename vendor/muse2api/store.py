@@ -443,7 +443,8 @@ class Store:
             tid = "task_" + uuid.uuid4().hex[:20]
             t = {"id": tid, "object": "task", "kind": kind, "prompt": prompt,
                  "status": "queued", "created_at": int(time.time()),
-                 "updated_at": int(time.time()), "result": None, "error": None}
+                 "updated_at": int(time.time()), "result": None, "error": None,
+                 "steps": [{"key": "submitted", "label": "已提交任务", "detail": "", "status": "done", "at": int(time.time())}]}
             self.tasks[tid] = t
             _write(self.cfg.tasks_file, self.tasks)
             return t

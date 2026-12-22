@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { chatModels, relayUrl, sendExternalChat } from "./external-chat";
 import { readRelayAccount } from "./relay-account";
-import { compactAgentHistory, filmWorkflowPlan, parseFilmWorkflow } from "../../lib/agent/external-turn";
+import { compactAgentHistory, externalCanvasContext, filmWorkflowPlan, parseFilmWorkflow, polishVideoPrompt } from "../../lib/agent/external-turn";
 
 test("外接历史会压缩到最近内容", () => {
     const history = Array.from({ length: 20 }, (_, i) => ({ role: "user" as const, content: String(i) }));
@@ -28,6 +28,89 @@ test("一分钟视频拆成剧本、分镜和 Muse 可接受的分段任务", ()
     assert.equal(result.ops.filter(op => op.type === "add_node" && op.nodeType === "text").length, 2);
     assert.equal(result.ops.filter(op => op.type === "add_node" && op.nodeType === "config")
         .every(op => op.type === "add_node" && op.metadata?.seconds !== "60"), true);
+});
+
+test("单段视频会补齐可执行导演卡，避免只提交大片形容词", () => {
+    const polished = polishVideoPrompt("商品在桌上展示", 10, "9:16");
+    assert.match(polished, /时间轴/);
+    assert.match(polished, /一个连续动作/);
+    assert.match(polished, /不新增未提供/);
+    assert.match(polished, /0-2秒/);
+    assert.match(polished, /严格 9:16 竖屏/);
+    assert.match(polished, /环境压迫细节/);
+    assert.match(polished, /角色图只负责身份/);
+});
+
+test("直播切片提示词会补齐真实互动节奏并拒绝虚构带货信息", () => {
+    const polished = polishVideoPrompt("主播拿起杯子介绍材质，抖音直播切片", 10, "1:1");
+    assert.match(polished, /直播切片节奏/);
+    assert.match(polished, /真实互动/);
+    assert.match(polished, /不新增价格、销量、功效/);
+    assert.match(polished, /严格 1:1 方形/);
+});
+
+test("长视频会补齐 Muse 分段直到覆盖剧本总时长", () => {
+    const text = JSON.stringify({ totalSeconds: 60, script: "一个人展示商品", shots: [
+        { title: "一", seconds: 20, prompt: "先抬手" },
+        { title: "二", seconds: 20, prompt: "再转身" },
+    ] });
+    const result = filmWorkflowPlan(
+        { projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [], nodes: [] },
+        { action: "film_workflow", text }, "fit", { videoModel: "muse-video", vquality: "1080" },
+    );
+    const configs = result.ops.filter(op => op.type === "add_node" && op.nodeType === "config");
+    const seconds = configs.map(op => op.type === "add_node" ? Number(op.metadata?.seconds) : 0);
+    assert.equal(seconds.reduce((sum, value) => sum + value, 0), 60);
+    assert.ok(seconds.every(value => value >= 1 && value <= 15));
+});
+
+test("外接模型未返回 JSON 时，后备分镜不会重复同一条提示词", () => {
+    const result = filmWorkflowPlan(
+        { projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [], nodes: [] },
+        { action: "film_workflow", text: "一名创作者展示一件手作商品" }, "fallback", { videoModel: "muse-video", vquality: "1080", size: "16:9" },
+    );
+    const configs = result.ops.filter(op => op.type === "add_node" && op.nodeType === "config");
+    assert.equal(configs.length, 4);
+    const prompts = configs.map(op => op.type === "add_node" ? String(op.metadata?.prompt || "") : "");
+    assert.equal(new Set(prompts).size, 4);
+    const titles = configs.map(op => op.type === "add_node" ? op.title : "");
+    assert.deepEqual(titles, ["1. 开场钩子 · 15秒", "2. 动作推进 · 15秒", "3. 结果揭示 · 15秒", "4. 记忆点收束 · 15秒"]);
+    assert.match(prompts[0], /起势动作/);
+    assert.match(prompts[1], /连续动作/);
+    assert.match(prompts[2], /细节特写/);
+    assert.match(prompts[3], /最终姿态/);
+});
+
+test("外接模型返回分镜时，会补上每镜职责和连续性约束", () => {
+    const text = JSON.stringify({ totalSeconds: 12, script: "展示杯子", shots: [
+        { title: "镜头一", seconds: 6, prompt: "手拿起杯子" },
+        { title: "镜头二", seconds: 6, prompt: "杯子放在桌上" },
+    ] });
+    const result = filmWorkflowPlan(
+        { projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [], nodes: [] },
+        { action: "film_workflow", text }, "normalize", { videoModel: "muse-video", vquality: "1080" },
+    );
+    const prompts = result.ops.filter(op => op.type === "add_node" && op.nodeType === "config")
+        .map(op => op.type === "add_node" ? String(op.metadata?.prompt || "") : "");
+    assert.equal(prompts.length, 2);
+    assert.ok(prompts.every(prompt => /本段职责/.test(prompt) && /连续性要求/.test(prompt)));
+});
+
+test("外接模型重复返回同一镜头时，会按镜头职责重写重复段", () => {
+    const text = JSON.stringify({ totalSeconds: 30, script: "展示一件商品", shots: [
+        { title: "一", seconds: 10, prompt: "人物拿起商品" },
+        { title: "二", seconds: 10, prompt: "人物拿起商品" },
+        { title: "三", seconds: 10, prompt: "人物拿起商品" },
+    ] });
+    const result = filmWorkflowPlan(
+        { projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [], nodes: [] },
+        { action: "film_workflow", text }, "dedupe", { videoModel: "muse-video", vquality: "1080" },
+    );
+    const prompts = result.ops.filter(op => op.type === "add_node" && op.nodeType === "config")
+        .map(op => op.type === "add_node" ? String(op.metadata?.prompt || "") : "");
+    assert.equal(new Set(prompts).size, 3);
+    assert.match(prompts[1], /主体利益点或核心动作/);
+    assert.match(prompts[2], /前面动作带来的变化/);
 });
 
 test("短视频时长允许 1 到 15 秒，超长会走拆段流程", () => {
@@ -82,7 +165,14 @@ test("外接 Agent 沿用上一条提示词，建配置与启动生成分开，�
     assert.equal(add.metadata?.size, "16:9");
     assert.equal(add.metadata?.model, "muse-video");
     assert.deepEqual(ops[1], { type: "connect_nodes", fromNodeId: "i", toNodeId: "v" });
-    assert.deepEqual(ops[2], { type: "run_generation", mode: "video", nodeId: "v", prompt: "@[node:i]\n" + prompt });
+    assert.equal(ops[2].type, "run_generation");
+    if (ops[2].type === "run_generation") {
+        assert.equal(ops[2].mode, "video");
+        assert.equal(ops[2].nodeId, "v");
+        assert.ok(ops[2].prompt);
+        assert.match(ops[2].prompt!, /^@\[node:i\]\n15秒，16:9横屏/);
+        assert.match(ops[2].prompt!, /导演执行卡/);
+    }
     assert.equal(canvasPlan(snapshot, followUp("建视频配置", prompt)!, "c", models).ops.length, 1);
     assert.throws(() => canvasPlan(snapshot, plan, "v", models, ["removed"]));
     for (const line of ["不要生成视频", "如何生成视频", "生成视频提示词", "生成视频？"]) assert.equal(followUp(line, prompt), undefined);
@@ -97,6 +187,44 @@ test("模型只能提议允许的画布动作，不能指定模型、节点 ID �
     for (const action of ["delete_node", "constructor", "run_generation"]) {
         assert.equal(parseProposal(JSON.stringify({ canvas_action: action, text: "x" })), undefined);
     }
+});
+
+test("外接 Agent 会收到选中素材的可验证元数据，并被约束为可执行镜头", () => {
+    const snapshot = {
+        projectId: "p", title: "测试画布", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: ["video", "role"], connections: [],
+        nodes: [
+            { id: "video", type: "video" as const, position: { x: 0, y: 0 }, width: 420, height: 236, title: "原始视频", metadata: { naturalWidth: 1080, naturalHeight: 1080, durationMs: 10000, mimeType: "video/mp4", status: "success", content: "blob:http://127.0.0.1/secret" } },
+            { id: "role", type: "image" as const, position: { x: 0, y: 300 }, width: 340, height: 340, title: "角色参考", metadata: { naturalWidth: 1024, naturalHeight: 1536, storageKey: "image:secret", status: "success" } },
+        ],
+    } as Parameters<typeof externalCanvasContext>[0];
+    const context = externalCanvasContext(snapshot);
+    assert.match(context, /已选参考/);
+    assert.match(context, /1080×1080/);
+    assert.match(context, /10\.0秒/);
+    assert.match(context, /参考职责=原视频时间线/);
+    assert.match(context, /参考职责=角色身份/);
+    assert.doesNotMatch(context, /blob:http/);
+    assert.doesNotMatch(context, /storageKey/);
+    const prompt = agentInput([{ role: "user", content: "做一个商品宣传视频" }], snapshot)[0].content;
+    assert.match(prompt, /一个连续动作/);
+    assert.match(prompt, /film_workflow/);
+    assert.match(prompt, /原始视频/);
+});
+
+test("分段工作流会把选中的图片和视频连接到每个视频配置", () => {
+    const snapshot = {
+        projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [],
+        nodes: [
+            { id: "video", type: "video" as const, position: { x: 0, y: 0 }, width: 420, height: 236, title: "原片" },
+            { id: "image", type: "image" as const, position: { x: 0, y: 300 }, width: 340, height: 340, title: "人物" },
+        ],
+    };
+    const text = JSON.stringify({ title: "测试", script: "脚本", shots: [{ title: "第一镜", seconds: 6, prompt: "人物抬手并停住" }] });
+    const result = filmWorkflowPlan(snapshot, { action: "film_workflow", text }, "flow", { videoModel: "muse-video", size: "1:1" }, ["video", "image"]);
+    const config = result.ops.find(op => op.type === "add_node" && op.nodeType === "config");
+    assert.ok(config && config.type === "add_node");
+    assert.equal(config.metadata?.videoMode, "reference");
+    assert.equal(result.ops.filter(op => op.type === "connect_nodes" && (op.fromNodeId === "video" || op.fromNodeId === "image")).length, 2);
 });
 
 test("反代接受根地址、带前缀的路径和完整请求地址", () => {

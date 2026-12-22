@@ -15,15 +15,67 @@ import { runModelPlugin } from "./model-plugin";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
-type VideoResponse = { id: string; resume_day?: string; status?: string; error?: { message?: string }; url?: string; result_url?: string; video_url?: string; content?: { video_url?: string; url?: string } | null };
+export type VideoGenerationStep = {
+    key: string;
+    label: string;
+    detail?: string;
+    status?: string;
+    at?: number;
+    account?: string;
+    accountLabel?: string;
+    attempt?: number;
+};
+export type VideoGenerationDiagnostics = {
+    account?: string;
+    accountLabel?: string;
+    attempt?: number;
+    progress?: number;
+    stage?: string;
+    status?: string;
+    createdAt?: number;
+    updatedAt?: number;
+    startedAt?: number;
+    queueElapsed?: number;
+    elapsed?: number;
+    totalElapsed?: number;
+    lastError?: string;
+    steps?: VideoGenerationStep[];
+};
+type VideoResponse = {
+    id: string;
+    resume_day?: string;
+    status?: string;
+    error?: { message?: string };
+    url?: string;
+    result_url?: string;
+    video_url?: string;
+    content?: { video_url?: string; url?: string } | null;
+    account?: string;
+    account_label?: string;
+    attempt?: number;
+    progress?: number;
+    stage?: string;
+    created_at?: number;
+    updated_at?: number;
+    started_at?: number;
+    queue_elapsed?: number;
+    elapsed?: number;
+    total_elapsed?: number;
+    last_error?: string;
+    steps?: unknown;
+};
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
 type RequestOptions = { signal?: AbortSignal; onQuotaWait?: (day?:string)=>void };
 type VideoMediaOptions = RequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
-export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string };
-export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "plugin"; model: string };
+export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; taskId?: string; diagnostics?: VideoGenerationDiagnostics };
+export type StoredVideoFile = UploadedFile & {
+    videoTaskId?: string;
+    generationDiagnostics?: VideoGenerationDiagnostics;
+};
+export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "plugin"; model: string; diagnostics?: VideoGenerationDiagnostics };
 type GeminiInlineData = { bytesBase64Encoded: string; mimeType: string };
 type GeminiVideoOperation = {
     name?: string;
@@ -31,7 +83,10 @@ type GeminiVideoOperation = {
     error?: { message?: string };
     response?: { generateVideoResponse?: { generatedSamples?: Array<{ video?: { uri?: string } }> } };
 };
-export type VideoGenerationTaskState = { status: "pending"; resumeDay?:string } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
+export type VideoGenerationTaskState =
+    | { status: "pending"; resumeDay?: string; diagnostics?: VideoGenerationDiagnostics }
+    | { status: "completed"; result: VideoGenerationResult; diagnostics?: VideoGenerationDiagnostics }
+    | { status: "failed"; error: string; diagnostics?: VideoGenerationDiagnostics };
 
 /** Results for scripted (plugin) video models, which run their own create+poll in one shot at task creation. */
 const pluginVideoResults = new Map<string, VideoGenerationResult>();
@@ -161,13 +216,18 @@ function videoPluginResult(result: unknown): VideoGenerationResult {
     throw new Error(apiText("scriptNoVideo"));
 }
 
-export async function storeGeneratedVideo(result: VideoGenerationResult): Promise<UploadedFile> {
-    if (result.blob) return uploadMediaFile(result.blob, "video");
+export async function storeGeneratedVideo(result: VideoGenerationResult): Promise<StoredVideoFile> {
+    const attachTrace = (file: UploadedFile): StoredVideoFile => ({
+        ...file,
+        ...(result.taskId ? { videoTaskId: result.taskId } : {}),
+        ...(result.diagnostics ? { generationDiagnostics: result.diagnostics } : {}),
+    });
+    if (result.blob) return attachTrace(await uploadMediaFile(result.blob, "video"));
     if (result.url) {
         try {
-            return await uploadMediaFile(result.url, "video");
+            return attachTrace(await uploadMediaFile(result.url, "video"));
         } catch {
-            return { url: result.url, storageKey: "", bytes: 0, mimeType: result.mimeType || "video/mp4" };
+            return attachTrace({ url: result.url, storageKey: "", bytes: 0, mimeType: result.mimeType || "video/mp4" });
         }
     }
     throw new Error(apiText("noPlayableVideo"));
@@ -211,7 +271,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     try {
         const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal })).data);
         if (!created.id) throw new Error(apiText("noVideoTaskId"));
-        return { id: created.id, provider: "openai", model };
+        return { id: created.id, provider: "openai", model, diagnostics: videoDiagnostics(created) };
     } catch (error) {
         throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
     }
@@ -220,24 +280,25 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
 async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
     try {
         const video = unwrapVideoResponse((await axios.get<ApiVideoResponse>(aiApiUrl(config, `/videos/${task.id}`), { headers: aiHeaders(config), signal: options?.signal })).data);
+        const diagnostics = videoDiagnostics(video);
         if (video.status === "waiting_quota" && video.resume_day && /muse/i.test(task.model))
-            return {status:"pending",resumeDay:video.resume_day};
+            return { status: "pending", resumeDay: video.resume_day, diagnostics };
         const url = videoResultUrl(video);
-        if (url) return { status: "completed", result: await videoResultFromUrl(url, options) };
+        if (url) return { status: "completed", result: { ...(await videoResultFromUrl(url, options)), taskId: task.id, diagnostics }, diagnostics };
         if (video.status === "completed") {
             const content = await axios.get<Blob>(aiApiUrl(config, `/videos/${task.id}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });
             await assertVideoBlob(content.data);
-            return { status: "completed", result: { blob: content.data } };
+            return { status: "completed", result: { blob: content.data, taskId: task.id, diagnostics }, diagnostics };
         }
         if (video.status === "failed" || video.status === "cancelled") {
             const error = formatApiError(undefined, video.error, apiText("videoGenerationFailed"));
-            if (/muse/i.test(task.model) && museWeeklyVideoLimit(error)) return { status: "failed", error: weeklyVideoMessage };
+            if (/muse/i.test(task.model) && museWeeklyVideoLimit(error)) return { status: "failed", error: weeklyVideoMessage, diagnostics };
             if (/muse/i.test(task.model) && /每日视频生成数量上限|daily video generation limit|周额度与赠送额度都已用完|weekly quota/i.test(error)) {
-                return { status: "failed", error: "Muse 视频额度暂不可用。首帧无需重做，请等待额度恢复后继续。" };
+                return { status: "failed", error: "Muse 视频额度暂不可用。首帧无需重做，请等待额度恢复后继续。", diagnostics };
             }
-            return { status: "failed", error };
+            return { status: "failed", error, diagnostics };
         }
-        return { status: "pending" };
+        return { status: "pending", diagnostics };
     } catch (error) {
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
@@ -399,6 +460,38 @@ function videoResultUrl(payload: VideoResponse) {
     return [payload.video_url, payload.result_url, payload.url, payload.content?.video_url, payload.content?.url].find((url) => typeof url === "string" && (isPublicMediaUrl(url) || /\.mp4(\?|#|$)/i.test(url)));
 }
 
+function videoDiagnostics(payload: VideoResponse): VideoGenerationDiagnostics | undefined {
+    const steps = Array.isArray(payload.steps)
+        ? payload.steps.filter((step): step is Record<string, unknown> => Boolean(step && typeof step === "object")).map((step) => ({
+            key: typeof step.key === "string" ? step.key : "step",
+            label: typeof step.label === "string" ? step.label : "任务进度",
+            detail: typeof step.detail === "string" ? step.detail : "",
+            status: typeof step.status === "string" ? step.status : "done",
+            at: typeof step.at === "number" ? step.at : undefined,
+            account: typeof step.account === "string" ? step.account : undefined,
+            accountLabel: typeof step.account_label === "string" ? step.account_label : undefined,
+            attempt: typeof step.attempt === "number" ? step.attempt : undefined,
+        }))
+        : undefined;
+    const diagnostics: VideoGenerationDiagnostics = {
+        account: typeof payload.account === "string" ? payload.account : undefined,
+        accountLabel: typeof payload.account_label === "string" ? payload.account_label : undefined,
+        attempt: typeof payload.attempt === "number" ? payload.attempt : undefined,
+        progress: typeof payload.progress === "number" ? payload.progress : undefined,
+        stage: typeof payload.stage === "string" ? payload.stage : undefined,
+        status: typeof payload.status === "string" ? payload.status : undefined,
+        createdAt: typeof payload.created_at === "number" ? payload.created_at : undefined,
+        updatedAt: typeof payload.updated_at === "number" ? payload.updated_at : undefined,
+        startedAt: typeof payload.started_at === "number" ? payload.started_at : undefined,
+        queueElapsed: typeof payload.queue_elapsed === "number" ? payload.queue_elapsed : undefined,
+        elapsed: typeof payload.elapsed === "number" ? payload.elapsed : undefined,
+        totalElapsed: typeof payload.total_elapsed === "number" ? payload.total_elapsed : undefined,
+        lastError: typeof payload.last_error === "string" ? payload.last_error : undefined,
+        steps,
+    };
+    return Object.values(diagnostics).some((value) => value !== undefined && value !== null && (!Array.isArray(value) || value.length)) ? diagnostics : undefined;
+}
+
 function readApiErrorMessage(value: unknown): string {
     if (!value) return "";
     if (typeof value === "string") {
@@ -431,7 +524,7 @@ function readApiErrorMessage(value: unknown): string {
 function readAxiosError(error: unknown, fallback: string) {
     if (axios.isCancel(error)) return apiText("requestCanceled");
     if (axios.isAxiosError(error)) {
-        if (!error.response && error.code === "ERR_NETWORK") return apiText("requestFailed");
+        if (!error.response && error.code === "ERR_NETWORK") return apiText("videoServiceUnavailable");
         // 把服务端返回的原因和错误码一起带出来，不要只显示「视频任务创建失败（404）」。
         return formatApiError(error.response?.status, error.response?.data, fallback);
     }

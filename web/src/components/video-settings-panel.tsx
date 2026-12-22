@@ -43,7 +43,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         onConfigChange("vquality", nextResolution);
         onConfigChange("size", computeVideoSize(nextResolution, ratio));
     };
-    /** 比例变了也要换模型（16:9↔9:16 对应 landscape/portrait） */
+    /** 比例变了也要换模型（横屏与竖屏对应不同的视频模型变体）。 */
     const applyRatio = (ratio: string) => {
         applySize(`${parseVideoResolution(config.vquality)}p`, ratio);
         syncModel(config.videoSeconds || "6", ratio);
@@ -53,17 +53,16 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
      * 选中「Veo 3.1 Lite · 4s · 横屏」就把秒数设 4、比例设 16:9；
      * 反过来改秒数/比例，也会把模型换成对应的变体，避免胶囊和参数对不上。
      */
-    const variantOf = (model: string) => {
-        const match = /-(\d+)s-(landscape|portrait)$/.exec(model);
-        return match ? { seconds: match[1], ratio: match[2] === "portrait" ? "portrait" : "landscape" } : null;
-    };
-
     /** 参数变了：把当前模型换成同一族里匹配的新变体（找不到就保持原样，交给生成时换算） */
     const syncModel = (nextSeconds: string, nextRatio: string) => {
         const current = config.videoModel || "";
         const family = /^(.*?)-\d+s-(?:landscape|portrait)$/.exec(current)?.[1];
         if (!family) return;
-        const wanted = `${family}-${nextSeconds}s-${nextRatio === "portrait" ? "portrait" : "landscape"}`;
+        // 只有明确的竖屏比例才选择 portrait。1:1、4:3、21:9 等比例属于横向模型
+        // 变体，auto 则保留当前模型，交给渠道按参考图决定。
+        const orientation = videoRatioOrientation(nextRatio);
+        if (!orientation) return;
+        const wanted = `${family}-${nextSeconds}s-${orientation}`;
         if (selectableModelsByCapability(config, "video").includes(wanted)) onConfigChange("videoModel", wanted);
     };
 
@@ -334,4 +333,9 @@ function SizePreview({ width, height, color }: { width: number; height: number; 
     const previewWidth = Math.max(10, Math.round((width / longSide) * 26));
     const previewHeight = Math.max(10, Math.round((height / longSide) * 26));
     return <span className="rounded-[3px] border-2" style={{ width: previewWidth, height: previewHeight, borderColor: color }} />;
+}
+
+function videoRatioOrientation(ratio: string) {
+    if (ratio === "auto") return null;
+    return ratio === "9:16" || ratio === "3:4" ? "portrait" : "landscape";
 }

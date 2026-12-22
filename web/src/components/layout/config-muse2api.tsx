@@ -50,7 +50,8 @@ type Account = {
 };
 type Stats = { total?: number; ready?: number; expired?: number; error?: number; disabled?: number; healthy?: number; expiring?: number };
 type DispatchTask = {
-    id: string; account: string; kind: string; attempt: number; created: number; progress?: number;
+    id: string; account: string; accountLabel?: string; kind: string; attempt: number; created: number; progress?: number; stage?: string;
+    steps?: Array<{ key: string; label: string; detail?: string; status?: string; at?: number }>;
     status: "processing" | "queued" | "waiting_quota" | "completed" | "failed" | "cancelled";
     resumeDay?: string; waitReason?: string;
 };
@@ -68,15 +69,26 @@ function MuseDispatch({ accounts, tasks }: { accounts: Account[]; tasks: Dispatc
         <p className="my-2 opacity-70">视频次数与词元分开计算。限额后跳过该账号，全部受限时等待恢复。请保持 Muse 服务运行。下方仅显示本机最近任务，时间为提交时间。</p>
         {tasks && !tasks.length && <p>暂无生成任务</p>}
         <div className="max-h-60 divide-y divide-current/10 overflow-auto">
-            {tasks?.map(task => <div key={task.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
-                <span className="opacity-65">{task.created ? new Date(task.created * 1000).toLocaleString() : "—"}</span>
-                <span title={task.id} className="font-mono">{task.kind === "video" ? "视频" : "图片"} · {task.id.slice(-8)}</span>
-                <span>{task.account ? (task.status === "waiting_quota" ? "上次 " : "") + (labels.get(task.account) || task.account.slice(0,8)) : "未分配账号"}</span>
-                {task.attempt > 1 && <span>第 {task.attempt} 次尝试</span>}
-                <span className="ml-auto">{task.waitReason || states[task.status]}
-                    {task.status === "processing" && task.progress != null && ` ${task.progress}%`}
-                    {task.status === "waiting_quota" && task.resumeDay && ` · ${task.resumeDay} 起重试`}
-                </span>
+            {tasks?.map(task => <div key={task.id} className="border-b border-current/10 py-2 last:border-b-0">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="opacity-65">{task.created ? new Date(task.created * 1000).toLocaleString() : "—"}</span>
+                    <span title={task.id} className="font-mono">{task.kind === "video" ? "视频" : "图片"} · {task.id.slice(-8)}</span>
+                    <span>{task.account ? (task.status === "waiting_quota" ? "上次 " : "") + (task.accountLabel ? `${task.accountLabel} · ${task.account.slice(0, 8)}` : labels.get(task.account) || task.account.slice(0,8)) : "未分配账号"}</span>
+                    {task.attempt > 1 && <span>第 {task.attempt} 次尝试</span>}
+                    <span className="ml-auto">{task.waitReason || states[task.status]}
+                        {task.status === "processing" && task.progress != null && ` ${task.progress}%`}
+                        {task.status === "waiting_quota" && task.resumeDay && ` · ${task.resumeDay} 起重试`}
+                    </span>
+                </div>
+                {task.kind === "video" && (task.stage || task.steps?.length) ? <details className="mt-1 rounded bg-current/5 px-2 py-1 text-[11px]">
+                    <summary className="cursor-pointer opacity-75">查看生成步骤{task.stage ? ` · ${task.stage}` : ""}</summary>
+                    <ol className="mt-1 space-y-1 pl-4">
+                        {(task.steps || []).map((step, index) => <li key={`${task.id}-${step.key}-${index}`} className={step.status === "error" ? "text-red-500" : ""}>
+                            <span className="font-medium">{step.label}</span>{step.detail ? ` · ${step.detail}` : ""}
+                            {step.at ? <span className="ml-1 opacity-50">{new Date(step.at * 1000).toLocaleTimeString()}</span> : null}
+                        </li>)}
+                    </ol>
+                </details> : null}
             </div>)}
         </div>
     </details>;

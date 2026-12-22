@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildProductMatrixVariants, formatMatrixSocialDoc } from "./product-matrix";
+import { buildEvidenceProductVariants, buildProductMatrixVariants, formatEvidenceSocialDoc, formatMatrixSocialDoc } from "./product-matrix";
 import { buildNextEpisodePremise, type SeriesEpisodeSnapshot } from "./series-continuation";
 import { buildRoleReplacementPrompt, buildViralCloneFallback, buildViralClonePrompt, parseViralCloneBlueprint } from "./viral-clone";
 
@@ -25,6 +25,26 @@ test("一图三爆款矩阵：生成 16:9 高奢 + 9:16 种草 + 9:16 转化三�
     const doc = formatMatrixSocialDoc("鼠尾草绿木纹柄陶瓷马克杯", variants);
     assert.match(doc, /一图三爆款矩阵投放文案/);
     assert.match(doc, /爆款标题/);
+});
+
+test("证据型投放：沿用三种画幅并把事实约束写入视频提示与五平台文案卡", () => {
+    const variants = buildEvidenceProductVariants({
+        productName: "青釉胡桃木马克杯",
+        sellingPoints: "哑光釉面、胡桃木防烫手柄",
+        scene: "晨光原木咖啡桌",
+        audience: "都市白领",
+        slogan: "把清晨握在手里",
+        category: "drinkware",
+        shotSeconds: 10,
+    });
+    assert.equal(variants.length, 3);
+    assert.ok(variants.every((v) => v.sellingPoints.includes("证据型拍摄约束")));
+    assert.ok(variants.every((v) => !/用过就回不去|幸福感直接拉满|大家都换成/.test(v.narration + v.socialCaption)));
+    const doc = formatEvidenceSocialDoc("青釉胡桃木马克杯", variants);
+    assert.match(doc, /证据型投放卡/);
+    assert.match(doc, /抖音/);
+    assert.match(doc, /小红书/);
+    assert.match(doc, /不补写功效、参数、销量/);
 });
 
 test("多集连载工作台：自动递增集数、继承角色名并生成前情承接主题", () => {
@@ -76,6 +96,8 @@ test("爆款视频拆镜仿拍：提示词构造、JSON 解析与离线兜底完
     });
     assert.equal(fb.shots.length, 4);
     assert.match(fb.shots[0].prompt, /商品外观锁/);
+    assert.match(fb.pacingSummary, /开头动作钩子/);
+    assert.doesNotMatch(fb.shots[1].prompt, /85mm f\/1\.8|海报级收尾/);
 
     const parsed = parseViralCloneBlueprint(
         '```json\n{"title":"云朵被爆款仿拍","pacingSummary":"快节奏3秒钩子","hookFormula":"慢镜落床","recommendedRatio":"9:16","recommendedTransition":"dissolve","shots":[{"index":1,"title":"镜1·云朵落床","beatRole":"开场钩子","durationSec":6,"shotScale":"中景","cameraAngle":"侧45°","cameraMove":"稳态缓推","referenceBeat":"开场吸睛","prompt":"【商品外观锁】锁死云朵白鹅绒被，慢动作落床呈现空气蓬松感。"}]}\n```',
@@ -97,6 +119,9 @@ test("视频换角色：锁定原片动作镜头，并遵循头套打码等遮�
     assert.match(prompt, /忽略\[图1\]的背景、场景、姿势、动作/);
     assert.match(prompt, /只允许改变人物/);
     assert.match(prompt, /禁止新场景、换背景/);
+    assert.match(prompt, /逐帧编辑/);
+    assert.match(prompt, /同镜头数、同剪辑点/);
+    assert.match(prompt, /无法只换人物，请停止并返回失败/);
 });
 
 test("Muse 30 秒长镜头：商品矩阵自动收敛为 1 段×30s，拆镜仿拍支持单镜 30s", () => {
@@ -117,4 +142,18 @@ test("Muse 30 秒长镜头：商品矩阵自动收敛为 1 段×30s，拆镜仿�
         ratio: "16:9",
     });
     assert.match(prompt30, /"durationSec":30/);
+});
+
+test("爆款拆镜仿拍：手动选择方形比例会写入提示词和蓝图", () => {
+    const prompt = buildViralClonePrompt({
+        targetType: "product",
+        subjectName: "青釉马克杯",
+        subjectDetails: "哑光釉面与木柄",
+        durationSec: 12,
+        segmentCount: 2,
+        ratio: "1:1",
+    });
+    assert.match(prompt, /"recommendedRatio":"1:1"/);
+    const blueprint = buildViralCloneFallback({ targetType: "product", subjectName: "青釉马克杯", subjectDetails: "哑光釉面与木柄", segmentCount: 2, ratio: "1:1" });
+    assert.equal(blueprint.recommendedRatio, "1:1");
 });
