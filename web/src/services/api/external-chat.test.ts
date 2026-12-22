@@ -4,12 +4,30 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { chatModels, relayUrl, sendExternalChat } from "./external-chat";
 import { readRelayAccount } from "./relay-account";
-import { compactAgentHistory } from "../../lib/agent/external-turn";
+import { compactAgentHistory, filmWorkflowPlan, parseFilmWorkflow } from "../../lib/agent/external-turn";
 
 test("外接历史会压缩到最近内容", () => {
     const history = Array.from({ length: 20 }, (_, i) => ({ role: "user" as const, content: String(i) }));
     assert.equal(compactAgentHistory(history).length, 16);
     assert.equal(compactAgentHistory(history)[0].content, "4");
+});
+
+test("一分钟视频拆成剧本、分镜和 Muse 可接受的分段任务", () => {
+    const workflow = JSON.stringify({ totalSeconds: 60, title: "练功", script: "完整剧本", shots: [
+        { title: "开场", seconds: 15, prompt: "拳手走到木桩前" },
+        { title: "推进", seconds: 15, prompt: "拳手连续出拳" },
+        { title: "收束", seconds: 15, prompt: "拳手停下并保持姿态" },
+        { title: "尾声", seconds: 15, prompt: "镜头缓慢后拉" },
+    ] });
+    const result = filmWorkflowPlan(
+        { projectId: "p", title: "", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [], nodes: [] },
+        { action: "film_workflow", text: workflow }, "long", { videoModel: "muse-video", vquality: "1080" },
+    );
+    assert.equal(parseFilmWorkflow(workflow).shots?.length, 4);
+    assert.equal(result.ops.filter(op => op.type === "run_generation").length, 4);
+    assert.equal(result.ops.filter(op => op.type === "add_node" && op.nodeType === "text").length, 2);
+    assert.equal(result.ops.filter(op => op.type === "add_node" && op.nodeType === "config")
+        .every(op => op.type === "add_node" && op.metadata?.seconds !== "60"), true);
 });
 
 test("导入 CLIProxyAPI 和 Sub2API 单账号，只保留本次 Codex 授权所需字段", async () => {

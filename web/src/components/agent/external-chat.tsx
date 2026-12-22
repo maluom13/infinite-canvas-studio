@@ -3,7 +3,7 @@ import { App, AutoComplete, Button, Checkbox, Dropdown, Input, Segmented } from 
 import { nanoid } from "nanoid";
 import { ChevronDown, ChevronUp, History, Orbit, Plus } from "lucide-react";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { agentInput, canvasActions, canvasPlan, compactAgentHistory, creativeText, followUp, parseProposal, selectedCopy, type CanvasProposal } from "@/lib/agent/external-turn";
+import { agentInput, canvasActions, canvasPlan, compactAgentHistory, creativeText, filmWorkflowPlan, followUp, parseProposal, selectedCopy, type CanvasProposal } from "@/lib/agent/external-turn";
 import { antigravityAccount, chatModels, MagpieOffline, sendExternalChat, type AntigravityStatus, type ChatLine } from "@/services/api/external-chat";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useConfigStore } from "@/stores/use-config-store";
@@ -122,10 +122,13 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         if (!canvas || canvas.snapshot.projectId !== snapshot?.projectId) return setError("请先打开原画布。");
         try {
             const id = nanoid();
-            const { ops, add } = canvasPlan(canvas.snapshot, plan, id, useConfigStore.getState().config, refs);
+            const result = plan.action === "film_workflow"
+                ? filmWorkflowPlan(canvas.snapshot, plan, id, useConfigStore.getState().config)
+                : canvasPlan(canvas.snapshot, plan, id, useConfigStore.getState().config, refs);
+            const { ops, add } = result;
             canvas.applyOps(ops);
-            setTaskId(plan.action.startsWith("generate_") ? id : "");
-            const meta = add.metadata;
+            setTaskId(plan.action.startsWith("generate_") || plan.action === "film_workflow" ? id : "");
+            const meta = add.metadata as { model?: string; seconds?: string; size?: string } | undefined;
             const summary = [canvasActions[plan.action], meta?.model?.split("::").pop(), meta?.seconds && meta.seconds + " 秒", meta?.size].filter(Boolean).join(" · ");
             setNotice(summary + (plan.action.startsWith("generate_") ? " · 已交给画布" : " · 已放入画布"));
             setProposal(undefined);

@@ -713,6 +713,10 @@ async function startMuseService(home: string): Promise<{ ok: boolean; message: s
     if (existsSync(resolve(vendorDir, "engine.py")) && resolve(home).toLowerCase() === resolve(projectRoot, "muse2api").toLowerCase()) {
         try {
             copyMuseSource(vendorDir, home);
+            // 旧安装可能曾残留同名模块。显式覆盖额度模块，避免 app.py 已更新但
+            // video_daily.py 仍没有 weekly_video_limit，导致长视频直接报模块错误。
+            const quotaModule = resolve(vendorDir, "video_daily.py");
+            if (existsSync(quotaModule)) cpSync(quotaModule, resolve(home, "video_daily.py"), { force: true });
         } catch {
             // 同步失败不阻塞启动
         }
