@@ -10,6 +10,7 @@ import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { AgentChatTimeline } from "./agent-chat";
 import { accountRequest, readRelayAccount, type RelayAccount } from "@/services/api/relay-account";
+import { chooseHandle, loadHandle, saveHandle, supportsAccountHandle, type AccountHandle } from "@/lib/agent/relay-file";
 
 const quickPrompts = {
     video: "请为以下内容写一段可直接用于视频生成的提示词。写清主体、连续动作、机位、光线和收尾，不添加未提供的卖点。",
@@ -56,9 +57,18 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
     const [key, setKey] = useState("");
     const fileMode = relay?.value === "file";
     const [account, setAccount] = useState<RelayAccount>();
+    const [savedFile, setSavedFile] = useState<AccountHandle | null>(null);
+    const [remember, setRemember] = useState(false);
+    const [choosing, setChoosing] = useState(false);
+    useEffect(() => {
+        if (!fileMode || !supportsAccountHandle) return;
+        let live = true;
+        loadHandle().then(handle => { if (live) setSavedFile(handle); }).catch(() => {});
+        return () => { live = false; };
+    }, [fileMode]);
     const picker = useRef<HTMLInputElement>(null);
     const storage = prefix + "-model";
-    const [model, setModel] = useState(() => localStorage.getItem(storage) || "");
+    const [model, setModel] = useState(() => fileMode ? "" : localStorage.getItem(storage) || "");
     const [models, setModels] = useState<string[]>([]);
     const [offline, setOffline] = useState(false);
     const [history, setHistory] = useState<ChatLine[]>([]);
@@ -119,7 +129,7 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         setBusy("");
     }
 
-    async function run(action: "refresh" | "login" | "models" | "test" | "send", file?: File) {
+    async function run(action: "refresh" | "login" | "models" | "test" | "send", file?: File, handle?: AccountHandle) {
         if (controller.current) return;
         if (action === "send") {
             if (proposal) return;
@@ -140,13 +150,23 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         try {
             let credential = account;
             if (file) {
-                setAccount(undefined);
+                const raw = await file.text();
+                if (signal.aborted) return;
+                credential = readRelayAccount(raw);
+                if (handle !== savedFile && (handle || savedFile)) {
+                    try {
+                        await saveHandle(handle || null);
+                        if (signal.aborted) return;
+                        setSavedFile(handle || null);
+                    } catch {
+                        if (savedFile) throw new Error("无法清除原文件引用，请检查浏览器存储权限。");
+                        message.warning("浏览器无法记住文件，本次仍可使用。");
+                    }
+                }
+                setAccount(credential);
                 setModels([]);
                 setModel("");
                 clearChat();
-                credential = readRelayAccount(await file.text());
-                if (signal.aborted) return;
-                setAccount(credential);
             }
             if (fileMode && !credential) throw new Error("请先选择账号文件。");
             if (action === "refresh" || action === "login") {
@@ -160,7 +180,8 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
                     setModels(list);
                     setOffline(false);
                     if (!local && (file || !list.includes(model))) {
-                        setModel(magpie && list.includes("group/never-stuck") ? "group/never-stuck" : list[0]);
+                        const preferred = fileMode ? localStorage.getItem(storage) : magpie ? "group/never-stuck" : "";
+                        setModel(preferred && list.includes(preferred) ? preferred : list[0]);
                     }
                     if (!magpie) message.success("已读取 " + list.length + " 个模型，请确认对话模型");
                 }
@@ -232,14 +253,44 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         editor.current?.focus();
     }
 
+    async function pickAccount(restore = false) {
+        if (!restore && (!remember || account)) return picker.current?.click();
+        setChoosing(true);
+        try {
+            const handle = restore ? savedFile : await chooseHandle();
+            if (!handle || (restore && await handle.requestPermission({ mode: "read" }) !== "granted")) {
+                setError("未获得文件读取权限，请重新选择账号 JSON。");
+                return;
+            }
+            await run("models", await handle.getFile(), handle);
+        } catch (err) {
+            if (!(err instanceof DOMException && err.name === "AbortError")) setError("无法读取账号文件，请取消勾选「记住文件」并重新导入。");
+        } finally { setChoosing(false); }
+    }
+
+    async function removeAccount() {
+        setAccount(undefined); setModel(""); setModels([]); clearChat(); setError("");
+        setRemember(false);
+        if (savedFile) {
+            try { await saveHandle(null); setSavedFile(null); }
+            catch { setError("账号已移除，但未能清除文件引用，请检查浏览器存储权限。"); }
+        }
+    }
+
     if (!active) return null;
     const muted = { color: theme.node.muted };
     const canRead = fileMode ? Boolean(account) : Boolean(url.trim() && (relay?.value === "relay" || key.trim()));
     const ready = local ? connected && status?.loggedIn : Boolean((magpie ? models.length : canRead) && model.trim());
     const description = magpie ? "本机 Magpie · 127.0.0.1:3425 · " + (models.length ? models.length + " 个模型，按 Magpie 路由发送" : "请启动网关后读取模型") : local ? !connected ? "请先连接本地 Agent" : status?.loggedIn ? "Google 已登录" : status?.error || "等待验证 CLI 登录"
         : (relay?.value === "cliproxyapi" ? "使用客户端 API Key，远程服务请改填服务商地址。" : relay?.value === "sub2api" ? "使用 Sub2API 的接口地址和 API Key，勿填登录密码。" : "支持 OpenAI 兼容接口。") + "密钥仅本页使用。";
-    const disabled = Boolean(busy);
+    const disabled = choosing || Boolean(busy);
+    const needsFile = fileMode && !account;
     return <>
+        {fileMode && <input type="file" hidden accept=".json,application/json" ref={picker} onChange={event => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void run("models", file);
+        }} />}
         {offline ? <div className="shrink-0 space-y-2 rounded-xl border p-3 text-xs leading-5" role="status" style={{ borderColor: theme.node.stroke, background: theme.toolbar.panel }}>
             <strong className="text-sm">未连接到本机 Magpie</strong>
             <p style={muted}>使用 Sub2API 或 CLIProxyAPI 可直接接入反代，无需安装 Magpie。</p>
@@ -250,39 +301,34 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         </div> : <div className="shrink-0 rounded-xl border px-3 py-2 text-xs" style={{ borderColor: theme.node.stroke, background: theme.toolbar.panel }}>
             <button type="button" className="flex w-full items-center gap-2 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
                 <Orbit className="size-4" />
-                <span className="min-w-0 flex-1 truncate font-medium">{magpie ? "Magpie" : local ? "Antigravity CLI" : "反代接口"} · {model || (local ? "默认模型" : "选择模型")}</span>
+                <span className="min-w-0 flex-1 truncate font-medium">{magpie ? "Magpie" : local ? "Antigravity CLI" : fileMode ? "Codex 账号文件" : "反代接口"} · {needsFile ? savedFile ? "待恢复" : "未导入" : model || (local ? "默认模型" : "选择模型")}</span>
                 {open ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
             </button>
             {open && <div className="mt-2 flex flex-col gap-2">
-                <span style={muted}>{fileMode ? "选择本人授权的 CLIProxyAPI 或 Sub2API 单账号 JSON（仅 Codex）。本机处理，刷新后需重选。读取模型后请测试连接。" : description}</span>
+                <span style={muted}>{fileMode ? needsFile ? "请选择本人授权的 CLIProxyAPI 或 Sub2API 单账号 JSON。导入后自动读取模型，保留当前草稿。" : "已导入账号。测试连接会发送一条简短消息。" : description}</span>
                 {local ? <div className="flex flex-wrap items-center gap-2">
                     {status?.installed === false ? <a href="https://antigravity.google/docs/install/?tab=cli" target="_blank" rel="noopener noreferrer" className="underline">安装官方 CLI</a>
                         : !status?.loggedIn && <Button size="small" type="primary" loading={busy === "login"} disabled={disabled || !connected} onClick={() => void run("login")}>登录 Google</Button>}
                     <Button size="small" disabled={disabled || !connected} loading={busy === "refresh"} onClick={() => void run("refresh")}>刷新状态</Button>
                     {busy === "login" && <span>请在浏览器完成 Google 授权</span>}
-                </div> : magpie ? null : fileMode ? <div className="flex items-center gap-2">
-                    <input type="file" hidden accept=".json,application/json" ref={picker} onChange={event => {
-                        const file = event.target.files?.[0];
-                        event.target.value = "";
-                        if (file) void run("models", file);
-                    }} />
-                    <Button size="small" type="primary" disabled={disabled} onClick={() => picker.current?.click()}>{account ? "更换账号文件" : "导入账号 JSON"}</Button>
-                    {account && <Button size="small" disabled={disabled} onClick={() => {
-                        setAccount(undefined); setModel(""); setModels([]); clearChat(); setError("");
-                    }}>移除账号</Button>}
+                </div> : magpie ? null : fileMode ? <div className="flex flex-wrap items-center gap-2">
+                    {savedFile && needsFile && <Button size="small" type="primary" disabled={disabled} onClick={() => void pickAccount(true)}>恢复上次账号</Button>}
+                    <Button size="small" type={needsFile && !savedFile ? "primary" : "default"} disabled={disabled} onClick={() => void pickAccount()}>{account ? "更换账号文件" : "导入账号 JSON"}</Button>
+                    {(account || savedFile) && <Button size="small" disabled={disabled} onClick={() => void removeAccount()}>{account ? "移除账号" : "忘记文件"}</Button>}
+                    {supportsAccountHandle && needsFile && <Checkbox disabled={disabled} checked={remember} onChange={e => setRemember(e.target.checked)}>导入时记住文件（仅保存引用）</Checkbox>}
                 </div> : <>
                     <Input aria-label="反代地址" placeholder="https://你的域名/v1 或完整接口地址" value={url} disabled={disabled} autoComplete="off"
                         onChange={(event) => { setUrl(event.target.value); setKey(""); setModel(""); setModels([]); clearChat(); setError(""); }} />
                     <Input.Password aria-label="反代 Key" placeholder={relay?.value === "relay" ? "API Key（本地免密可留空）" : "API Key · 填写后点击读取模型"} value={key} disabled={disabled} autoComplete="off"
                         onChange={(event) => { setKey(event.target.value); setModels([]); clearChat(); setError(""); }} />
                 </>}
-                <div className="flex min-w-0 items-center gap-2">
+                {!needsFile && <div className="flex min-w-0 items-center gap-2">
                     <AutoComplete className="min-w-0 flex-1" value={model} disabled={disabled} options={models.map((value) => ({ value }))}
                         onChange={(value) => { setModel(value); setError(""); }} placeholder={local ? "模型 ID，留空用默认模型" : "选择或输入模型 ID"} />
                     <Button size="small" loading={busy === "models"} disabled={disabled || (local ? !ready : !magpie && !canRead)} onClick={() => void run("models")}>读取模型</Button>
                     <Button size="small" loading={busy === "test"} disabled={!ready || disabled} onClick={() => void run("test")}>测试连接</Button>
-                </div>
-                <span style={muted}>测试会发一条简短消息。{magpie || fileMode ? "仅保存模型选择。" : local ? "使用本机 Google 登录。" : "仅在成功后保存地址和模型。"}图片和视频由画布配置的模型生成，会消耗额度。</span>
+                </div>}
+                {!needsFile && <span style={muted}>{!fileMode && "测试会发一条简短消息。"}图片和视频由画布配置的模型生成，会消耗额度。</span>}
             </div>}
         </div>}
         {history.length ? <>
@@ -318,7 +364,9 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
             <Button size="small" onClick={() => { setProposal(undefined); setError(""); }}>取消</Button>
         </div>}
         {error && <div role="alert" className="text-xs text-red-500">{error}</div>}
-        {missingSubject && <div role="status" className="text-xs" style={muted}>请在下方补充画面内容，或点击「引用选中文字」。例如：练功场上，一名拳手连续击打木桩。</div>}
+        {missingSubject && <div role="status" className="text-xs" style={muted}>请在下方补充画面内容，或点击「引用选中文字」。
+            <Button size="small" type="link" onClick={() => { setDraft(draft.trim() + "\n\n练功场上，一名拳手连续击打木桩。15 秒，16:9 横屏，2D 漫画风格。"); editor.current?.focus(); }}>填入练功场示例</Button>
+        </div>}
         <Input.TextArea ref={editor} value={draft} onChange={(event) => { setDraft(event.target.value); setError(""); }} autoSize={{ minRows: 2, maxRows: 6 }}
             placeholder="输入文字，Shift + Enter 换行" disabled={busy === "send"} onPressEnter={(event) => {
                 if (event.shiftKey || event.nativeEvent.isComposing) return;
@@ -328,7 +376,8 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         <div className="flex items-center justify-between gap-1">
             <Button size="small" type="text" disabled={disabled} onClick={attachText}>引用选中文字</Button>
             {busy ? <Button size="small" icon={<Square className="size-3" />} onClick={cancel}>{busy === "send" ? "回复中 · 停止" : "取消"}</Button>
-                : <Button size="small" type="primary" disabled={!draft.trim() || missingSubject || !ready || Boolean(proposal)} icon={<ArrowUp className="size-4" />} onClick={() => void run("send")}>发送</Button>}
+                : needsFile ? <Button size="small" type="primary" disabled={disabled} onClick={() => { setOpen(true); void pickAccount(Boolean(savedFile)); }}>{savedFile ? "恢复账号后继续" : "选择账号后继续"}</Button>
+                : <Button size="small" type="primary" disabled={!draft.trim() || missingSubject || !ready || disabled || Boolean(proposal)} icon={<ArrowUp className="size-4" />} onClick={() => void run("send")}>发送</Button>}
         </div>
     </>;
 }

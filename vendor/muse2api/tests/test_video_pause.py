@@ -14,6 +14,13 @@ import video_daily
 
 
 class VideoPauseTests(unittest.TestCase):
+    def test_weekly_video_cap_does_not_resume_tomorrow(self):
+        for error in ("Muse：你已达到每周视频生成数量上限。立即升级", "weekly video generation limit",
+                      "weekly limit for video generation", "Muse 该账号本周视频次数已用完"):
+            self.assertTrue(video_daily.weekly_video_limit(error))
+            self.assertFalse(video_daily.recoverable_limit(error))
+        self.assertFalse(video_daily.weekly_video_limit("weekly quota"))
+
     def test_long_video_timeout(self):
         self.assertEqual(app._video_timeout(15), app.CFG.video_timeout)
         for seconds in (20, 30):
@@ -38,6 +45,18 @@ class VideoPauseTests(unittest.TestCase):
         app.store.tasks = {}
         self.a, self.b = [app.store.add_account({"hatch_sess": n}, n)["id"] for n in ["a", "b"]]
         self.pool = app.AccountPoolManager(app.store)
+
+    def test_weekly_cap_stops_attempts_without_marking_duration_unsupported(self):
+        error = app.MuseGenerationError("模型未生成媒体，仅返回文本: Muse：你已达到每周视频生成数量上限。")
+        with patch.object(app, "ACCOUNT_POOL", self.pool), patch.object(app, "_renew_and_persist"), \
+                patch.object(app.engine, "start"), patch.object(app.engine, "close_current_page"), \
+                patch.object(app.engine, "generate", side_effect=error) as generate, \
+                patch.object(app, "_record_video_capability") as capability:
+            with self.assertRaisesRegex(app.MuseGenerationError, "本周视频次数已用完"):
+                app._run_generation_locked("test", "video", 60)
+            generate.assert_called_once()
+            capability.assert_not_called()
+            self.assertFalse(video_daily.blocked_ids(app.store.accounts))
 
     def test_live_limit_switches_and_does_not_block_image(self):
         seen = []

@@ -12,10 +12,16 @@ def daily_limit(error):
         "今日视频次数已用完", "每日视频生成数量上限", "daily video generation limit"))
 
 
+def weekly_video_limit(error):
+    return any(term in str(error).lower() for term in (
+        "每周视频生成数量上限", "本周视频次数已用完", "weekly video generation limit",
+        "weekly limit for video generation", "weekly video quota"))
+
+
 def quota_limit(error):
     """周额度和赠送额度都耗尽时也进入可恢复等待队列。"""
     text = str(error).lower()
-    return any(term in text for term in (
+    return not weekly_video_limit(text) and any(term in text for term in (
         "周额度与赠送额度都已用完", "weekly quota", "weekly limit", "extra quota"))
 
 

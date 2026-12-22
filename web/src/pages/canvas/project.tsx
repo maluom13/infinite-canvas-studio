@@ -109,7 +109,7 @@ import {
     type SeriesEpisodeSnapshot,
 } from "@/lib/canvas/series-continuation";
 import { allMuseVideoLimited, createBatchFilmStore, type BatchFilmQueueItem } from "@/stores/use-batch-film-store";
-import { museDailyLimit, takeRounds } from "@/lib/canvas/muse-rounds";
+import { museDailyLimit, museWeeklyVideoLimit, takeRounds } from "@/lib/canvas/muse-rounds";
 import { productBatches, resumeState } from "@/lib/canvas/product-resume";
 import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
@@ -4207,10 +4207,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
             const roundRobin = isProductRun && museRun;
             let limited = false;
+            let limitLabel = "今日视频限额";
             const onVideoError = (detail:string) => {
-                if (!roundRobin || !museDailyLimit(detail)) return;
+                if (!roundRobin || !(museDailyLimit(detail) || museWeeklyVideoLimit(detail))) return;
+                if (museWeeklyVideoLimit(detail)) limitLabel = "本周视频限额";
                 limited = true;
-                jobsStore.updateJob(jobId,{detail:"Muse 返回今日视频限额，已暂停新提交，等待在途视频…"});
+                jobsStore.updateJob(jobId,{detail:"Muse 返回"+limitLabel+"，已暂停新提交，等待在途视频…"});
             };
             if (allHaveOwnKeyframe && (videoConcurrency > 1 || roundRobin)) {
                 const rounds = takeRounds(configs,targetTakes,roundRobin);
@@ -4251,7 +4253,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         if (continueRequested) return;
                         finishedJobs += 1;
                         jobsStore.updateJob(jobId, {
-                            detail: limited ? "Muse 返回今日视频限额，已暂停新提交，等待在途视频…" : `⚡ 并发出片中：已处理 ${finishedJobs}/${flatJobs.length}，已出片 ${configs.reduce((sum,c)=>sum+candidatesOf(c.id).length,0)} 条…`,
+                            detail: limited ? "Muse 返回"+limitLabel+"，已暂停新提交，等待在途视频…" : `⚡ 并发出片中：已处理 ${finishedJobs}/${flatJobs.length}，已出片 ${configs.reduce((sum,c)=>sum+candidatesOf(c.id).length,0)} 条…`,
                             progress: Math.round(28 + (finishedJobs / Math.max(1, flatJobs.length)) * 57),
                         });
                     },
@@ -4433,9 +4435,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.updateJob(jobId, { onContinue: undefined, continueLabel: undefined });
             if (limited && !continueRequested) {
                 if (segmentTakes.length < configs.length) {
-                    throw Error("Muse 今日视频限额，已保留 "+segmentTakes.length+"/"+configs.length+" 镜视频和首帧。次数恢复后点继续生成，仅补缺镜。");
+                    throw Error("Muse "+limitLabel+"，已保留 "+segmentTakes.length+"/"+configs.length+" 镜视频和首帧。次数恢复后点继续生成，仅补缺镜。");
                 }
-                message.info("Muse 今日视频限额，已停止追加候选。每镜都有视频，继续使用已有片段。");
+                message.info("Muse "+limitLabel+"，已停止追加候选。每镜都有视频，继续使用已有片段。");
             }
             if (continueRequested) {
                 // 跳过等待后重新兜底扫一遍所有分段，确保被中断前刚出片的视频也被收入成片/挑片列表

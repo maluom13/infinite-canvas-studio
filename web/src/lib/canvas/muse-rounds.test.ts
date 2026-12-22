@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { museDailyLimit, takeRounds } from "./muse-rounds";
+import { museDailyLimit, museWeeklyVideoLimit, weeklyVideoMessage, takeRounds } from "./muse-rounds";
+
+test("区分每周视频次数、每日次数和词元额度", () => {
+    for (const detail of ["模型未生成媒体，仅返回文本: Muse：你已达到每周视频生成数量上限。立即升级", weeklyVideoMessage, "weekly video generation limit"]) {
+        assert.ok(museWeeklyVideoLimit(detail));
+        assert.ok(!museDailyLimit(detail));
+    }
+    for (const detail of ["周额度已满", "今日视频次数已用完", "weekly quota"]) assert.ok(!museWeeklyVideoLimit(detail));
+});
 
 test("六镜三候选优先每镜一条", () => {
     const cfg = [1,2,3,4,5,6];

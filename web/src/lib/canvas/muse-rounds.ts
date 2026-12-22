@@ -1,3 +1,9 @@
+export const weeklyVideoMessage = "Muse 该账号本周视频次数已用完。请在 Muse 查看恢复时间，次数恢复后再重试。";
+
+export function museWeeklyVideoLimit(detail: string) {
+    return /每周视频生成数量上限|本周视频次数已用完|weekly video generation limit|weekly limit for video generation|weekly video quota/i.test(detail);
+}
+
 export function museDailyLimit(detail: string) {
     return /今日视频次数已用完|每日视频生成数量上限|daily video generation limit/i.test(detail);
 }

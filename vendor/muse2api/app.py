@@ -1651,6 +1651,9 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     # Stopped on purpose: not an account fault and never retried.
                     raise MuseCancelledError("另一路并行生成已先出片，本路已取消") from exc
                 if kind == "video":
+                    if video_daily.weekly_video_limit(exc):
+                        # 账号的每周次数限制不代表模型不支持此时长，也不能按日恢复。
+                        raise MuseGenerationError("Muse 该账号本周视频次数已用完，请在视频次数恢复后重试。") from exc
                     _record_video_outcome(cur_acc["id"], exc)
                     if not video_daily.daily_limit(exc):
                         _record_video_capability(cur_acc["id"], prompt, False, attempt_started)

@@ -2,6 +2,7 @@ import axios from "axios";
 import { nanoid } from "nanoid";
 
 import { formatApiError } from "./api-error";
+import { museWeeklyVideoLimit, weeklyVideoMessage } from "@/lib/canvas/muse-rounds";
 
 import i18n from "@/i18n";
 import { dataUrlToFile, readFileAsDataUrl } from "@/lib/image-utils";
@@ -230,6 +231,7 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         }
         if (video.status === "failed" || video.status === "cancelled") {
             const error = formatApiError(undefined, video.error, apiText("videoGenerationFailed"));
+            if (/muse/i.test(task.model) && museWeeklyVideoLimit(error)) return { status: "failed", error: weeklyVideoMessage };
             if (/muse/i.test(task.model) && /每日视频生成数量上限|daily video generation limit|周额度与赠送额度都已用完|weekly quota/i.test(error)) {
                 return { status: "failed", error: "Muse 视频额度暂不可用。首帧无需重做，请等待额度恢复后继续。" };
             }
