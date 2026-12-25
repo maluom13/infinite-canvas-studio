@@ -2,6 +2,32 @@ import { randomUUID } from "node:crypto";
 import type { Writable } from "node:stream";
 import { removeAgentAttachments, writeAgentAttachments, type WrittenAgentAttachment } from "./attachment-files.js";
 import type { AgentAttachment } from "./types.js";
+import type { CanvasSnapshot } from "../canvas/types.js";
+
+/** 只处理明确的连续分镜请求，不把时长、问句或仅修改文案的要求误当成开拍。 */
+export function shotContinuation(text: string) {
+    if (!/^\s*继续(?:生成|制作|做|拍摄|拍)\s*(?:分镜|第)?\s*[\d一二三四五六七八九十百]+\s*(?:镜)?\s*[-—~～至到、]\s*第?\s*[\d一二三四五六七八九十百]+\s*(?:镜|的节点|节点|分镜)?[。！!\s]*$/u.test(text)) return text;
+    return text + "\n\n【画布续拍】优先处理刚指定的镜号，不要等待上一镜渲染。核对当前画布和已确认的分镜稿，复用已有节点和角色。资料齐全时第一批写入就用 canvas_apply_ops 一起建立缺少的分镜文案、配置和连线，再按用户要求提交。只要求建节点就不要启动生成。已有成片或在途任务不要重复提交。缺剧本时说明缺项，不要编造。提交后告知镜号和状态，除非用户要求等待，否则交给画布后台跟踪，不要反复读取全图等出片。";
+}
+
+/** 保留所有节点与连线，未选中节点的素材明细和任务历史按需从快照读取。 */
+export function workbuddyCanvasResult(tool: string, result: unknown) {
+    if (tool !== "canvas_get_state" && tool !== "canvas_apply_ops") return result;
+    const state = result as CanvasSnapshot | null;
+    if (!Array.isArray(state?.nodes) || !Array.isArray(state.connections)) return result;
+    const selected = new Set(state.selectedNodeIds);
+    return {
+        ...state,
+        detailHint: "此为节点索引。需要未选中节点的文案、参考素材、生成步骤时用 canvas_export_snapshot，查进度用 generation_get_status。",
+        nodes: state.nodes.map((node) => {
+            if (selected.has(node.id)) return node;
+            const m = node.metadata || {};
+            const { status, generationMode, model, size, seconds, videoTaskId, generationAccountLabel } = m;
+            return { ...node, metadata: { status, generationMode, model, size, seconds, videoTaskId, generationAccountLabel,
+                hasContent: Boolean(m.content || m.storageKey), ...(node.type === "text" && { content: m.content }) } };
+        }),
+    };
+}
 
 export type WorkbuddyScope = {
     clientId?: string;

@@ -13,7 +13,7 @@ import { logger } from "../utils/logger.js";
 import { errorMessage } from "../utils/value.js";
 import type { AgentEmit } from "./types.js";
 import { createWorkbuddyLogin } from "./codebuddy-login.js";
-import { WorkbuddyInput, workbuddyFiles, type WorkbuddyScope, type Delivery } from "./workbuddy-input.js";
+import { WorkbuddyInput, workbuddyFiles, shotContinuation, type WorkbuddyScope, type Delivery } from "./workbuddy-input.js";
 import { AUTH_FAILED_MESSAGE, PROBE_FAILED_MESSAGE, isLoginError, isLoginReply, parseLoginProbe, resultLoginFailed } from "./codebuddy-result.js";
 import { removeAgentAttachments, writeAgentAttachments } from "./attachment-files.js";
 import type { AgentAttachment } from "./types.js";
@@ -161,6 +161,7 @@ function defaultModel() {
 /** 同一网页、画布、会话和模型的补充直接进入本轮。未被接收时才使用串行续接。 */
 export function submitCodebuddyTurn(prompt: string, emit: AgentEmit, options: CodebuddyRunOptions) {
     const { threadId, messageId, clientId } = options;
+    if (!options.attachments?.length) prompt = shotContinuation(prompt);
     const queueTurn = () => {
         void runCodebuddyTurn(prompt, emit, options).catch((error) => {
             logger.error("WorkBuddy turn failed", { error });

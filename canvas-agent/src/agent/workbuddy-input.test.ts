@@ -2,7 +2,30 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { WorkbuddyInput, type Delivery } from "./workbuddy-input.js";
+import { WorkbuddyInput, shotContinuation, workbuddyCanvasResult, type Delivery } from "./workbuddy-input.js";
+
+test("续拍请求先建镜头，不改问句、时长或其他指令", () => {
+    for (const text of ["继续生成17-18", "继续生成第十七至十八镜", "继续生成17到18的节点"]) {
+        assert.match(shotContinuation(text), /canvas_apply_ops/);
+    }
+    for (const text of ["继续生成17-18秒", "继续生成17-18？", "改写17-18", "继续生成17-18，不要开拍"]) {
+        assert.equal(shotContinuation(text), text);
+    }
+});
+
+test("画布索引保留镜头和连线，导出与选区保留详情", () => {
+    const metadata = { generationSteps: ["历史"], status: "loading", videoTaskId: "task" };
+    const state = { nodes: [{ id: "a", metadata }, { id: "b", metadata }], connections: [{ fromNodeId: "a", toNodeId: "b" }], selectedNodeIds: ["b"] };
+    for (const name of ["canvas_get_state", "canvas_apply_ops"]) {
+        const view = JSON.parse(JSON.stringify(workbuddyCanvasResult(name, state)));
+        assert.deepEqual(view.connections, state.connections);
+        assert.equal(view.nodes[0].metadata.generationSteps, undefined);
+        assert.equal(view.nodes[0].metadata.videoTaskId, "task");
+        assert.deepEqual(view.nodes[1], state.nodes[1]);
+    }
+    assert.equal(workbuddyCanvasResult("canvas_export_snapshot", state), state);
+    assert.deepEqual(metadata.generationSteps, ["历史"]);
+});
 
 const scope = { clientId: "web", threadId: "chat", model: "one", permissionMode: "request", isCurrentCanvas: () => true };
 

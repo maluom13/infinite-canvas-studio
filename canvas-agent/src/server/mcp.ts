@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { workbuddyCanvasResult } from "../agent/workbuddy-input.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import { toolDescriptions, toolInputSchemas, toolNames, type ToolName } from "../canvas/schemas.js";
@@ -20,7 +21,8 @@ function registerCanvasTool(server: McpServer, config: CanvasAgentConfig, name: 
     const schema = toolInputSchemas[name];
     server.registerTool(name, { description: toolDescriptions[name], inputSchema: schema.shape }, async (input: unknown) => {
         const result = await postCanvasAgentTool(config, name, schema.parse(input));
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, process.env.CANVAS_WORKBUDDY_MCP === "1" ? 0 : 2) }] };
+        const workbuddy = process.env.CANVAS_WORKBUDDY_MCP === "1";
+        return { content: [{ type: "text" as const, text: JSON.stringify(workbuddy ? workbuddyCanvasResult(name, result) : result, null, workbuddy ? 0 : 2) }] };
     });
 }
 
