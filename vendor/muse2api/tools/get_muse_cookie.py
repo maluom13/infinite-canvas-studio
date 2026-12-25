@@ -315,7 +315,59 @@ def fmt_ts(ts: int) -> str:
 
 
 # ---------------------------------------------------------------- 主流程
+EMAIL_FORM = r"""(async email => {
+    if (location.origin !== "https://muse.ai" || window !== top) return "skip";
+    if (document.querySelector('input[autocomplete="one-time-code"]')) return "skip";
+    const candidates = Array.from(document.querySelectorAll('input')).filter(el =>
+        ['email', 'text', 'tel'].includes(el.type) && !el.disabled && !el.readOnly &&
+        el.getClientRects().length && !el.autocomplete.includes("one-time-code") &&
+        /邮箱|电子邮件|e-?mail/i.test(el.placeholder || el.getAttribute('aria-label') || "")
+    );
+    if (!candidates.length) return "wait";
+    if (candidates.length !== 1) return "skip";
+    const field = candidates[0];
+    if (field.value) return "occupied";
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, email);
+    field.dispatchEvent(new Event("input", {bubbles: true}));
+    field.dispatchEvent(new Event("change", {bubbles: true}));
+    await new Promise(resolve => requestAnimationFrame(() => resolve()));
+    if (!field.isConnected || field.value !== email || location.origin !== "https://muse.ai") return "skip";
+    const buttons = Array.from(document.querySelectorAll('button,[role=button]')).filter(b =>
+        b.getClientRects().length && ['继续', 'Continue'].includes(b.innerText.trim()) &&
+        !b.disabled && b.getAttribute('aria-disabled') !== 'true'
+    );
+    if (buttons.length !== 1) return "filled";
+    buttons[0].click();
+    return "continued";
+})"""
+
+
+def fill_login_email(port: int, email: str) -> str:
+    """只处理独立浏览器中的官网邮箱页。仅未出现表单时继续等待。"""
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
+        tabs = [tab for tab in json.load(response)
+                if tab.get("type") == "page" and tab.get("url", "").startswith(SITE)]
+    if not tabs:
+        return "wait"
+    if len(tabs) != 1:
+        return "skip"
+    endpoint = tabs[0].get("webSocketDebuggerUrl", "")
+    if not endpoint.startswith(f"ws://127.0.0.1:{port}/devtools/page/"):
+        return "skip"
+    page = WS(endpoint)
+    try:
+        result = page.call("Runtime.evaluate", {
+            "expression": EMAIL_FORM + "(" + json.dumps(email) + ")",
+            "awaitPromise": True, "returnByValue": True,
+        })
+        return result.get("result", {}).get("value", "skip")
+    finally:
+        page.close()
+
+
 def main() -> int:
+    login_email = os.environ.pop("CANVAS_MUSE_LOGIN_EMAIL", "")
+    login_size = os.environ.pop("CANVAS_MUSE_LOGIN_SIZE", "")
     init_console()
     ap = argparse.ArgumentParser(
         description="把 muse.ai 的登录 cookie 一键导入 muse2api 账号池")
@@ -363,14 +415,11 @@ def main() -> int:
         f"--remote-debugging-port={args.port}",
         f"--user-data-dir={profile}",
         "--no-first-run", "--no-default-browser-check",
-        # 受限环境（容器 / 沙箱 / CI）里 Chrome 自带的沙箱会初始化失败：
-        #   "sandbox initialization failed: Operation not permitted"
-        # → GPU/网络子进程崩掉 → Chrome 直接退出，调试端口从未监听起来，
-        #   表现是 WebSocket 一握手就 "连接已关闭 / Broken pipe"。
-        # 加下面两个开关可绕过。日常桌面环境无副作用（只是不启用 Chrome 自带沙箱）。
-        "--no-sandbox", "--disable-gpu",
+        "--disable-gpu",
         "--new-window", SITE,
     ]
+    if login_email and login_size:
+        args_cmd[1:1] = ["--window-position=0,0", f"--window-size={login_size}"]
     say("正在打开一个独立的浏览器窗口（不会动你日常用的浏览器）…")
     proc = subprocess.Popen(args_cmd, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
@@ -397,6 +446,15 @@ def main() -> int:
         got: dict[str, dict] = {}
         last_note = 0.0
         while time.time() < deadline:
+            if login_email:
+                try:
+                    step = fill_login_email(args.port, login_email)
+                except Exception:
+                    step = "skip"
+                if step != "wait":
+                    login_email = ""
+                    say("已点击继续，请在官网完成验证。" if step == "continued"
+                        else "请在官网核对邮箱并手动继续登录。")
             try:
                 got = read_cookies(ws)
             except Exception as exc:                    # noqa: BLE001

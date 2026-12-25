@@ -1294,9 +1294,18 @@ export function muse2apiBridge(): Plugin {
                 return reply(res,503,{error:status==="missing"?"未找到该账号的会话，请重新登录":status==="network"?"已打开窗口，Muse 加载失败，请检查该账号网络或代理":"打开失败，请检查 Edge 和画布浏览器组件"});
             });
 
-            server.middlewares.use("/muse2api/login", (req, res) => {
+            server.middlewares.use("/muse2api/login", async (req, res) => {
                 if (req.method !== "POST") return reply(res, 405, { error: "method not allowed" });
                 if (!isLocalRequest(req)) return reply(res, 403, { error: "只允许本机画布访问" });
+                let email = "";
+                try {
+                    for await (const chunk of req) email += chunk.toString();
+                } catch {
+                    return reply(res, 400, { error: "未收到完整邮箱，请重新填写。" });
+                }
+                if (email && !/^[a-z\d._%+-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i.test(email)) {
+                    return reply(res, 400, { error: "请核对登录邮箱。" });
+                }
                 const params = new URL(req.url || "/", "http://localhost").searchParams;
                 const home = findMuse2apiHome();
                 const base = safeBase(params.get("base")) || resolveMuse2apiBase(home);
@@ -1313,7 +1322,9 @@ export function muse2apiBridge(): Plugin {
 
                 const python = resolve(home, "venv", "Scripts", "python.exe");
                 const exe = existsSync(python) ? python : "python";
-                const script = resolve(home, "tools", "get_muse_cookie.py");
+                const script = resolve(email ? resolve(projectRoot, "vendor", "muse2api") : home, "tools", "get_muse_cookie.py");
+                const size = req.headers["x-canvas-login-size"];
+                if (!existsSync(script)) return reply(res, 400, { error: "缺少登录助手，请更新画布或使用普通登录。" });
                 const args = [script, "--base", base, "--key", key];
                 if (label) args.push("--label", label);
 
@@ -1323,7 +1334,10 @@ export function muse2apiBridge(): Plugin {
                         detached: true,
                         stdio: "ignore",
                         windowsHide: false,
-                        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+                        env: {
+                            ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", CANVAS_MUSE_LOGIN_EMAIL: email,
+                            CANVAS_MUSE_LOGIN_SIZE: typeof size === "string" && /^\d+,\d+$/.test(size) ? size : "",
+                        },
                     });
                     child.unref();
                     return reply(res, 200, { ok: true, message: "已打开登录窗口，登录完成后账号会自动出现", home });

@@ -16,7 +16,6 @@ import {
 } from "@/lib/muse-account-health";
 import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 import { addedMuseAccount, parseMuseLogin } from "@/lib/muse-login";
-import { MuseLoginCopy } from "./muse-login-copy";
 
 /**
  * Muse 账号区。
@@ -317,6 +316,13 @@ export function ConfigMuse2api() {
         return () => window.clearInterval(timer);
     }, [env.setupRunning, refreshProbe]);
 
+    const openInbox = () => {
+        if (!login.url) return;
+        const left = Math.floor(screen.availWidth / 2);
+        window.open(login.url.href, "_blank",
+            `popup,noopener,noreferrer,left=${left},top=0,width=${screen.availWidth - left},height=${screen.availHeight}`);
+    };
+
     const startLogin = async (email?: string) => {
         if (busy || polling) return;
         if (!email) {
@@ -331,22 +337,19 @@ export function ConfigMuse2api() {
         setBusy("login");
         setMessage("");
         try {
-            let copied = false;
-            if (email) {
-                try {
-                    await navigator.clipboard.writeText(email);
-                    copied = true;
-                } catch { /* 浏览器未授权时仍可手动复制邮箱。 */ }
-            }
-            if (run !== loginRun.current) return;
+            // 必须在本人点击时打开，不能等异步登录请求返回后再弹窗。
+            if (email) openInbox();
             const params = new URLSearchParams({ base });
             const loginLabel = label.trim() || (email ? "快捷-" + Date.now().toString(36) : "");
             if (loginLabel) params.set("label", loginLabel);
-            const response = await fetch(`/muse2api/login?${params.toString()}`, { method: "POST" });
+            const response = await fetch(`/muse2api/login?${params.toString()}`, {
+                method: "POST", body: email,
+                headers: email && login.url ? { "X-Canvas-Login-Size": `${Math.floor(screen.availWidth / 2)},${screen.availHeight}` } : undefined,
+            });
             const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
             if (run !== loginRun.current) return;
             setMessage(!data.ok ? data.error || "启动失败" : email
-                ? (copied ? "邮箱已复制，请在登录窗口粘贴邮箱并请求验证码。" : "自动复制未成功，请手动复制下方邮箱，在登录窗口请求验证码。")
+                ? "若官网停在邮箱页，请核对邮箱后点「继续」。"
                 : data.message || "已打开登录窗口");
             if (!data.ok) return;
             const before = new Set(accounts.map(a => a.id));
@@ -813,9 +816,9 @@ export function ConfigMuse2api() {
                     value={label}
                     onChange={(event) => setLabel(event.target.value)}
                 />
-                <Button type="primary" icon={<LogIn className="size-4" />} disabled={!!busy || polling} onClick={() => void startLogin()}>
+                {!quickOpen && <Button type="primary" icon={<LogIn className="size-4" />} disabled={!!busy || polling} onClick={() => void startLogin()}>
                     登录 Muse 账号
-                </Button>
+                </Button>}
                 <Button disabled={!!busy || polling} aria-expanded={quickOpen} onClick={() => { setQuickOpen(!quickOpen); setLoginText(""); }}>
                     {quickOpen ? "收起快捷登录" : "快捷登录"}
                 </Button>
@@ -848,25 +851,26 @@ export function ConfigMuse2api() {
                     <strong>快捷登录</strong>
                     <span className="text-xs opacity-70">仅限本人或已获授权的账号</span>
                 </div>
-                <textarea aria-label="快捷登录邮箱和收件网址" rows={2} autoComplete="off" spellCheck={false}
+                {!polling && <textarea aria-label="快捷登录邮箱和收件网址" rows={2} autoComplete="off" spellCheck={false}
                     onPaste={event => event.stopPropagation()}
                     className="block w-full resize-y rounded-lg border border-current/20 bg-transparent p-2 text-sm focus:border-cyan-500 focus:outline-none"
                     placeholder="邮箱----验证码网址（也可以只填邮箱）"
-                    value={loginText} readOnly={polling || !!busy} onChange={event => setLoginText(event.target.value)} />
+                    value={loginText} readOnly={!!busy} onChange={event => setLoginText(event.target.value)} />}
                 {loginText && login.error && <p role="alert" className="text-xs text-amber-500">{login.error}</p>}
                 {login.email && <p className="select-text break-all text-sm">登录邮箱　{login.email}</p>}
                 {repeated && <p className="text-xs text-amber-500">本次打开面板后已用此邮箱添加过账号，请核对下方列表，避免重复登录。</p>}
+                {login.url && <p className="break-all text-sm">收件网站　{login.url.hostname}</p>}
+                {polling && <p className="text-sm leading-6" role="status">
+                    {login.url ? "在收件页复制最新验证码，" : "在邮箱里复制最新验证码，"}
+                    回到 Muse 登录窗口，点验证码框并按 Ctrl + V 粘贴。
+                </p>}
                 <div className="flex flex-wrap items-center gap-2">
                     {!polling && <Button type="primary" disabled={!login.email || !!busy} onClick={() => void startLogin(login.email)}>
-                        复制邮箱并打开登录窗口
+                        {login.url ? "同时打开 Muse 和收件页" : "自动填邮箱并请求验证码"}
                     </Button>}
-                    {login.url && <button type="button" className="break-all rounded-lg border border-current/25 px-3 py-1 text-sm hover:underline"
-                        onClick={() => window.open(login.url!.href, "_blank", "noopener,noreferrer")}>
-                        打开收件页 · {login.url.hostname}
-                    </button>}
+                    {polling && login.url && <Button onClick={openInbox}>没看到收件页？点此打开</Button>}
                 </div>
-                {polling && <MuseLoginCopy />}
-                <p className="text-xs leading-5 opacity-70">在官网粘贴邮箱并请求验证码。核对收件网站域名后再打开。画布不读取收件页，也不保存收件链接。</p>
+                {!polling && <p className="text-xs leading-5 opacity-70">{login.url && "请先核对收件网站域名。"}本机助手会在 Muse 官网填写邮箱并点击一次「继续」。验证码由本人复制到官网，画布不读取验证码。</p>}
             </section>}
             {polling && <div role="status" className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 正在等待登录，完成后自动查询新账号额度。
