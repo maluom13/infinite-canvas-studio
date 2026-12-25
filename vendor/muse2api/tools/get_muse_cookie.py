@@ -315,9 +315,11 @@ def fmt_ts(ts: int) -> str:
 
 
 # ---------------------------------------------------------------- 主流程
-EMAIL_FORM = r"""(async email => {
+EMAIL_FORM = r"""(email => {
     if (location.origin !== "https://muse.ai" || window !== top) return "skip";
-    if (document.querySelector('input[autocomplete="one-time-code"]')) return "skip";
+    // 官网会在初始化结束时替换首屏的邮箱框，过早填写会被清空。
+    if (document.readyState !== "complete") return "wait";
+    if (document.querySelector('input[autocomplete~="one-time-code"]')) return "skip";
     const candidates = Array.from(document.querySelectorAll('input')).filter(el =>
         ['email', 'text', 'tel'].includes(el.type) && !el.disabled && !el.readOnly &&
         el.getClientRects().length && !el.autocomplete.includes("one-time-code") &&
@@ -330,15 +332,27 @@ EMAIL_FORM = r"""(async email => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, email);
     field.dispatchEvent(new Event("input", {bubbles: true}));
     field.dispatchEvent(new Event("change", {bubbles: true}));
-    await new Promise(resolve => requestAnimationFrame(() => resolve()));
-    if (!field.isConnected || field.value !== email || location.origin !== "https://muse.ai") return "skip";
     const buttons = Array.from(document.querySelectorAll('button,[role=button]')).filter(b =>
-        b.getClientRects().length && ['继续', 'Continue'].includes(b.innerText.trim()) &&
-        !b.disabled && b.getAttribute('aria-disabled') !== 'true'
+        b.getClientRects().length && ['继续', 'Continue'].includes(b.innerText.trim())
     );
     if (buttons.length !== 1) return "filled";
-    buttons[0].click();
-    return "continued";
+    const button = buttons[0];
+    // 邮箱校验结束后按钮才会启用。只监听当前按钮，用户改动或手动点击时取消。
+    const observer = new MutationObserver(advance);
+    const cancel = () => observer.disconnect();
+    function advance() {
+        if (button.disabled || button.getAttribute('aria-disabled') === 'true') return "pending";
+        cancel();
+        if (!field.isConnected || field.value !== email || location.origin !== "https://muse.ai" ||
+            !button.getClientRects().length || !['继续', 'Continue'].includes(button.innerText.trim()) ||
+            document.querySelector('input[autocomplete~="one-time-code"]')) return "skip";
+        button.click();
+        return "continued";
+    }
+    observer.observe(button, {attributes: true, attributeFilter: ['disabled', 'aria-disabled']});
+    field.addEventListener('input', cancel, {once: true});
+    button.addEventListener('click', cancel, {once: true, capture: true});
+    return advance();
 })"""
 
 
@@ -356,6 +370,18 @@ def fill_login_email(port: int, email: str) -> str:
         return "skip"
     page = WS(endpoint)
     try:
+        # 新标签的地址可能已经是 Muse，实际文档仍为 about:blank。
+        # 先只检查当前文档，沿用登录等待循环，确认官网已加载才传入邮箱。
+        try:
+            probe = page.call("Runtime.evaluate", {"expression": "location.origin"})
+        except (RuntimeError, ConnectionError):
+            # 导航切换过程中旧文档可能已销毁，此时还未填表或点继续。
+            return "wait"
+        origin = probe.get("result", {}).get("value")
+        if origin in (None, "null"):
+            return "wait"
+        if origin != SITE.rstrip("/"):
+            return "skip"
         result = page.call("Runtime.evaluate", {
             "expression": EMAIL_FORM + "(" + json.dumps(email) + ")",
             "awaitPromise": True, "returnByValue": True,
@@ -453,8 +479,12 @@ def main() -> int:
                     step = "skip"
                 if step != "wait":
                     login_email = ""
-                    say("已点击继续，请在官网完成验证。" if step == "continued"
-                        else "请在官网核对邮箱并手动继续登录。")
+                    if step == "pending":
+                        say("已填入邮箱，等待官网启用「继续」。")
+                    elif step == "continued":
+                        say("已点击继续，请在官网完成验证。")
+                    else:
+                        say("请在官网核对邮箱并手动继续登录。")
             try:
                 got = read_cookies(ws)
             except Exception as exc:                    # noqa: BLE001

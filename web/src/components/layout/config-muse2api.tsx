@@ -349,7 +349,7 @@ export function ConfigMuse2api() {
             const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
             if (run !== loginRun.current) return;
             setMessage(!data.ok ? data.error || "启动失败" : email
-                ? "若官网停在邮箱页，请核对邮箱后点「继续」。"
+                ? "请等官网加载完成，助手会填写邮箱并点一次「继续」。若已手动修改邮箱，请自行点「继续」。"
                 : data.message || "已打开登录窗口");
             if (!data.ok) return;
             const before = new Set(accounts.map(a => a.id));
