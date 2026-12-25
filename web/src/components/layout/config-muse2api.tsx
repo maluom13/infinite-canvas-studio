@@ -15,6 +15,7 @@ import {
     videoLimitReason,
 } from "@/lib/muse-account-health";
 import { syncMuse2apiChannel } from "@/services/muse2api-sync";
+import { addedMuseAccount, parseMuseLogin } from "@/lib/muse-login";
 
 /**
  * Muse 账号区。
@@ -224,6 +225,12 @@ export function ConfigMuse2api() {
 
     const [checkProgress, setCheckProgress] = useState("");
     const [label, setLabel] = useState("");
+    const [quickOpen, setQuickOpen] = useState(false);
+    const [loginText, setLoginText] = useState("");
+    const login = parseMuseLogin(loginText);
+    const loginRun = useRef(0);
+    const recentLogins = useRef(new Map<string, string>());
+    const repeated = login.email && accounts.some(a => a.id && recentLogins.current.get(login.email!.toLowerCase()) === a.id);
     // 登录窗口开着的时候别去抢浏览器读额度，两件事会打架
     const [polling, setPolling] = useState(false);
     const pollTimer = useRef<number | null>(null);
@@ -254,6 +261,7 @@ export function ConfigMuse2api() {
     useEffect(() => {
         void refreshProbe();
         return () => {
+            loginRun.current++;
             if (pollTimer.current) window.clearTimeout(pollTimer.current);
         };
     }, [refreshProbe]);
@@ -308,30 +316,63 @@ export function ConfigMuse2api() {
         return () => window.clearInterval(timer);
     }, [env.setupRunning, refreshProbe]);
 
-    const startLogin = async () => {
+    const startLogin = async (email?: string) => {
+        if (busy || polling) return;
+        if (/https?:\/\/|----/i.test(label)) {
+            setMessage("请将邮箱和收件网址粘贴到「快捷登录」，备注中请勿填写网址。");
+            return;
+        }
+        const run = ++loginRun.current;
         setBusy("login");
         setMessage("");
         try {
+            let copied = false;
+            if (email) {
+                try {
+                    await navigator.clipboard.writeText(email);
+                    copied = true;
+                } catch { /* 浏览器未授权时仍可手动复制邮箱。 */ }
+            }
+            if (run !== loginRun.current) return;
             const params = new URLSearchParams({ base });
-            if (label.trim()) params.set("label", label.trim());
+            const loginLabel = label.trim() || (email ? "快捷-" + Date.now().toString(36) : "");
+            if (loginLabel) params.set("label", loginLabel);
             const response = await fetch(`/muse2api/login?${params.toString()}`, { method: "POST" });
             const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
-            setMessage(data.ok ? data.message || "已打开登录窗口" : data.error || "启动失败");
+            if (run !== loginRun.current) return;
+            setMessage(!data.ok ? data.error || "启动失败" : email
+                ? (copied ? "邮箱已复制，请在登录窗口粘贴邮箱并请求验证码。" : "自动复制未成功，请手动复制下方邮箱，在登录窗口请求验证码。")
+                : data.message || "已打开登录窗口");
             if (!data.ok) return;
-            // 登录要人操作，轮询把新账号接出来；账号数变多就停，最多等 5 分钟
-            // （不能只看「有没有账号」——已经有一个账号的机器会立刻停）
-            const before = accounts.length;
+            const before = new Set(accounts.map(a => a.id));
             let attempts = 0;
             setPolling(true);
             const poll = async () => {
+                if (run !== loginRun.current) return;
                 attempts += 1;
                 const list = await loadAccounts(true);
-                if (list.length > before) {
+                if (run !== loginRun.current) return;
+                const added = addedMuseAccount(before, list, loginLabel);
+                if (added) {
                     setPolling(false);
+                    if (email && added.id) recentLogins.current.set(email.toLowerCase(), added.id);
+                    setLoginText("");
+                    setQuickOpen(false);
+                    setLabel("");
+                    setAccountGroup("all");
+                    setMessage("已添加账号 " + added.label);
+                    if (added.ready && added.enabled !== false) {
+                        autoQuota.current = true;
+                        await readQuota(added, true);
+                    }
                     return;
                 }
                 if (attempts < 60) pollTimer.current = window.setTimeout(() => void poll(), 5000);
-                else setPolling(false);
+                else {
+                    setPolling(false);
+                    setLoginText("");
+                    setMessage("未检测到新增账号，请检查登录窗口并刷新账号列表。");
+                }
             };
             pollTimer.current = window.setTimeout(() => void poll(), 8000);
         } catch (error) {
@@ -341,22 +382,23 @@ export function ConfigMuse2api() {
         }
     };
 
-    const readQuota = async (account: Account) => {
+    const readQuota = async (account: Account, afterLogin = false) => {
         if (!account.id) return;
         setBusy(`quota:${account.id}`);
-        setMessage("");
+        const prefix = afterLogin ? `账号 ${account.label || account.id} 已接入。` : "";
+        setMessage(afterLogin ? prefix + "正在查询额度…" : "");
         try {
             const params = new URLSearchParams({ base, id: account.id });
             const response = await fetch(`/muse2api/quota?${params.toString()}`, { method: "POST" });
             const data = (await response.json()) as { ok?: boolean; quota?: Quota; error?: string };
             if (!data.ok || !data.quota) {
-                setMessage(data.error || "没读到额度，请稍后再试。");
+                setMessage(prefix + (data.error || "没读到额度，请稍后再试。"));
                 return;
             }
             setAccounts((current) => current.map((item) => (item.id === account.id ? { ...item, quota: data.quota } : item)));
-            setMessage("额度已更新。");
+            setMessage(prefix + "额度已更新。");
         } catch (error) {
-            setMessage(`读额度失败：${error instanceof Error ? error.message : String(error)}`);
+            setMessage(prefix + `读额度失败：${error instanceof Error ? error.message : String(error)}`);
         } finally {
             setBusy("");
         }
@@ -766,8 +808,11 @@ export function ConfigMuse2api() {
                     value={label}
                     onChange={(event) => setLabel(event.target.value)}
                 />
-                <Button type="primary" icon={<LogIn className="size-4" />} loading={busy === "login"} onClick={() => void startLogin()}>
+                <Button type="primary" icon={<LogIn className="size-4" />} disabled={!!busy || polling} onClick={() => void startLogin()}>
                     登录 Muse 账号
+                </Button>
+                <Button disabled={!!busy || polling} aria-expanded={quickOpen} onClick={() => { setQuickOpen(!quickOpen); setLoginText(""); }}>
+                    {quickOpen ? "收起快捷登录" : "快捷登录"}
                 </Button>
                 {accounts.length ? (
                     <Button
@@ -793,6 +838,40 @@ export function ConfigMuse2api() {
                     刷新
                 </Button>
             </div>
+            {quickOpen && <section className="space-y-3 rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong>快捷登录</strong>
+                    <span className="text-xs opacity-70">仅限本人或已获授权的账号</span>
+                </div>
+                <textarea aria-label="快捷登录邮箱和收件网址" rows={2} autoComplete="off" spellCheck={false}
+                    onPaste={event => event.stopPropagation()}
+                    className="block w-full resize-y rounded-lg border border-current/20 bg-transparent p-2 text-sm focus:border-cyan-500 focus:outline-none"
+                    placeholder="邮箱----验证码网址（也可以只填邮箱）"
+                    value={loginText} readOnly={polling || !!busy} onChange={event => setLoginText(event.target.value)} />
+                {loginText && login.error && <p role="alert" className="text-xs text-amber-500">{login.error}</p>}
+                {login.email && <p className="select-text break-all text-sm">登录邮箱　{login.email}</p>}
+                {repeated && <p className="text-xs text-amber-500">本次打开面板后已用此邮箱添加过账号，请核对下方列表，避免重复登录。</p>}
+                <div className="flex flex-wrap items-center gap-2">
+                    <Button type="primary" disabled={!login.email || !!busy || polling} onClick={() => void startLogin(login.email)}>
+                        复制邮箱并打开登录窗口
+                    </Button>
+                    {login.url && <button type="button" className="break-all rounded-lg border border-current/25 px-3 py-1 text-sm hover:underline"
+                        onClick={() => window.open(login.url!.href, "_blank", "noopener,noreferrer")}>
+                        打开收件页 · {login.url.hostname}
+                    </button>}
+                </div>
+                <p className="text-xs leading-5 opacity-70">在官网粘贴邮箱并请求验证码。核对收件网站域名后再打开，验证码只在官网登录窗口填写。画布不读取收件页，也不保存收件链接。</p>
+            </section>}
+            {polling && <div role="status" className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                正在等待登录，完成后自动查询新账号额度。
+                <button type="button" className="underline" onClick={() => {
+                    loginRun.current++;
+                    if (pollTimer.current) window.clearTimeout(pollTimer.current);
+                    setPolling(false);
+                    setLoginText("");
+                    setMessage("已停止检查。若要取消登录，请关闭独立登录窗口。");
+                }}>停止等待</button>
+            </div>}
             {checkProgress ? <Alert showIcon type="info" title={checkProgress} /> : null}
 
             <p className="text-xs opacity-55">点了会弹出一个独立浏览器窗口，在里面登录 muse.ai；登录完账号自动出现在下面，窗口可以关掉。</p>
