@@ -1,6 +1,14 @@
 /** 仅供当前窗口预览，不把收件链接交给登录助手。 */
 export function parseMuseLogin(input: string) {
-    const parts = input.trim().split(/\s*(?:----|\r?\n)\s*/);
+    // 聊天软件可能将收件网址拆成相邻的网址链接和邮箱链接。仅还原显示内容与目标一致的链接。
+    let mismatch = false;
+    const plain = input.replace(/\[([^\[\]\r\n]+)\]\(([^\s()]+)(?:[ \t]+"[^"\r\n]*")?\)/g,
+        (_, visible: string, target: string) => {
+            if (target !== visible && target !== "mailto:" + visible) mismatch = true;
+            return visible;
+        });
+    if (mismatch) return { error: "链接显示内容与实际地址不一致，请核对后粘贴纯文本。" };
+    const parts = plain.trim().split(/\s*(?:----|\r?\n)\s*/);
     const email = parts[0].replace(/^(?:账号|邮箱)\s*[:：]\s*/, "").trim();
     const address = (parts[1] ?? "").replace(/^(?:验证码网址|收件网址)\s*[:：]\s*/, "").trim();
     if (parts.length > 2 || !/^[a-z\d._%+-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i.test(email)) {
