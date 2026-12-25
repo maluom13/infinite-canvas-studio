@@ -425,3 +425,35 @@ test("旧商品组按镜号恢复顺序，保留组和外部节点",()=>{
     expect(result[1]).toEqual(nodes[1]);
     expect(result.slice(2).every(n=>n.metadata?.groupId==="group")).toBe(true);
 });
+
+test("单张主素材挂载多条配置时自动分列，避免横向长线", () => {
+    const T = CanvasNodeType;
+    const source = node("source-image", T.Image, 0, 0, 640, 360);
+    const nodes: CanvasNodeData[] = [source];
+    const links: CanvasConnection[] = [];
+    for (let i = 0; i < 13; i++) {
+        const cfg = node(`cfg-${i}`, T.Config, 800, i * 300, 340, 180);
+        const out = node(`out-${i}`, T.Video, 1200, i * 300, 420, 236);
+        nodes.push(cfg, out);
+        links.push(link(source.id, cfg.id), link(cfg.id, out.id));
+    }
+    const result = organizeLayout(nodes, links, new Set())!;
+    const at = (id: string) => result.find((item) => item.id === id)!;
+    // 13 条分支会拆成 3 列，同一列的配置保持严格对齐。
+    expect(at("cfg-0").position.x).toBe(at("cfg-3").position.x);
+    expect(at("cfg-3").position.x).toBe(at("cfg-6").position.x);
+    expect(at("cfg-0").position.x).toBeLessThan(at("cfg-1").position.x);
+    expect(at("cfg-1").position.x).toBeLessThan(at("cfg-2").position.x);
+    // 结果跟在对应配置右侧，主素材仍在最左侧。
+    expect(at("source-image").position.x).toBeLessThan(at("cfg-0").position.x);
+    expect(at("out-0").position.x).toBeGreaterThan(at("cfg-0").position.x + at("cfg-0").width);
+    // 分列后的主块明显小于把 13 条分支全部横铺的宽度，并且没有节点重叠。
+    const right = Math.max(...result.map((n) => n.position.x + n.width));
+    const left = Math.min(...result.map((n) => n.position.x));
+    expect(right - left).toBeLessThan(6000);
+    for (let i = 0; i < result.length; i += 1) for (let j = i + 1; j < result.length; j += 1) {
+        const a = result[i], b = result[j];
+        expect(a.position.x < b.position.x + b.width && a.position.x + a.width > b.position.x && a.position.y < b.position.y + b.height && a.position.y + a.height > b.position.y).toBe(false);
+    }
+    expect(organizeLayout(result, links, new Set())).toEqual(result);
+});

@@ -760,6 +760,11 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     const [paused, setPaused] = useState(true);
     const stop = (event: React.PointerEvent | React.MouseEvent) => event.stopPropagation();
     const accountLabel = node.metadata?.generationAccountLabel || node.metadata?.generationAccountId;
+    const queueElapsed = node.metadata?.generationQueueElapsed;
+    const generationElapsed = node.metadata?.generationElapsed;
+    const totalElapsed = node.metadata?.generationTotalElapsed;
+    const hasTiming = [queueElapsed, generationElapsed, totalElapsed].some((value) => typeof value === "number");
+    const steps = node.metadata?.generationSteps || [];
     return (
         <div className="relative h-full w-full" data-canvas-no-zoom>
             <video
@@ -786,6 +791,30 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                     {node.metadata.videoRatio}
                 </div>
             ) : null}
+            {hasTiming ? (
+                <details
+                    className="absolute bottom-2 left-2 z-20 max-w-[calc(100%-16px)] rounded-md bg-black/70 px-2 py-1 text-[10px] text-white shadow-sm backdrop-blur"
+                    onPointerDown={stop}
+                    onMouseDown={stop}
+                    onClick={stop}
+                >
+                    <summary className="cursor-pointer list-none whitespace-nowrap">
+                        {formatGenerationElapsed(totalElapsed)}
+                        {typeof queueElapsed === "number" ? ` · 排队 ${formatSeconds(queueElapsed)}` : ""}
+                        {typeof generationElapsed === "number" ? ` · 生成 ${formatSeconds(generationElapsed)}` : ""}
+                    </summary>
+                    {steps.length ? (
+                        <div className="mt-1 max-h-32 min-w-48 space-y-0.5 overflow-auto border-t border-white/20 pt-1 text-[10px] leading-4">
+                            {steps.map((step, index) => (
+                                <div key={`${step.key}-${step.at || index}`} className="flex gap-1.5">
+                                    <span className="opacity-60">{step.at ? new Date(step.at * 1000).toLocaleTimeString() : "—"}</span>
+                                    <span>{step.label}{step.detail ? ` · ${step.detail}` : ""}</span>
+                                </div>
+                            ))}
+                        </div>
+                    ) : null}
+                </details>
+            ) : null}
             {paused ? (
                 <button
                     type="button"
@@ -806,6 +835,18 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
             ) : null}
         </div>
     );
+}
+
+function formatSeconds(value: number) {
+    if (!Number.isFinite(value)) return "—";
+    if (value < 60) return `${value.toFixed(value < 10 ? 1 : 0)}秒`;
+    const minutes = Math.floor(value / 60);
+    const seconds = Math.round(value % 60);
+    return `${minutes}分${String(seconds).padStart(2, "0")}秒`;
+}
+
+function formatGenerationElapsed(value?: number) {
+    return typeof value === "number" && Number.isFinite(value) ? `总计 ${formatSeconds(value)}` : "耗时记录";
 }
 
 function AudioNodeContent({ node, theme }: NodeContentRendererProps) {

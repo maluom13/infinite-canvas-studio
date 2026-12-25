@@ -87,7 +87,7 @@ function localFilePath(value: string) {
     return /^\/(?:Users|home|private|tmp|Volumes|var\/folders)\//.test(pathname) ? decodeURIComponent(pathname) : "";
 }
 
-export type AgentChatAttachment = { id: string; name: string; url: string };
+export type AgentChatAttachment = { id: string; name: string; url: string; type?: string; size?: number };
 export type AgentChatMessageItem = {
     id: string;
     role: "user" | "assistant" | "system" | "tool" | "error";
@@ -166,16 +166,14 @@ function AgentErrorMessage({ text, theme }: { text: string; theme: (typeof canva
     } catch {
         // 不是 JSON，按普通文本显示
     }
-    if (!detail) {
-        const short = text.length > 600 ? `${text.slice(0, 600)}…` : text;
-        return <div className="whitespace-pre-wrap break-words">{short}</div>;
-    }
+    if (!detail) summary = text.trim().split(/\r?\n/, 1)[0];
+    if (!detail && summary === text.trim() && summary.length <= 120) return <div className="break-words">{summary}</div>;
     return (
         <div className="space-y-1">
-            <div>{summary}</div>
+            <div className="line-clamp-2 break-all">{summary}</div>
             <details className="text-xs">
                 <summary className="cursor-pointer opacity-70">查看返回详情</summary>
-                <pre className="thin-scrollbar mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border p-2 font-mono text-[11px] leading-4" style={{ borderColor: theme.node.stroke }}>{detail}</pre>
+                <pre className="thin-scrollbar mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border p-2 font-mono text-[11px] leading-4" style={{ borderColor: theme.node.stroke }}>{text}</pre>
             </details>
         </div>
     );
@@ -287,32 +285,58 @@ export function AgentToolCard({ title, text, detail, theme }: { title: string; t
     const kind = String(objectField(detail, "kind") || "");
     if (kind === "reasoning") return <AgentReasoningSummary text={text} detail={detail} theme={theme} />;
     if (kind === "command") return <AgentCommandGroup items={[{ id: title, text, detail }]} theme={theme} />;
-    const state = toolCardState(title, text, detail);
-    const view = userDetail(detail);
-    const showText = title !== "读取画布" || text !== "已读取当前画布内容";
-    const className = "group min-w-0 rounded-xl border px-3 py-2.5 text-left";
-    const style = { borderColor: theme.node.stroke, background: "transparent", color: theme.node.text };
-    const content = (
+    return <AgentToolGroup items={[{ id: title, title, text, detail }]} theme={theme} />;
+}
+
+type ToolItem = Pick<AgentChatMessageItem, "id" | "title" | "text" | "detail" | "meta">;
+
+export function AgentToolGroup({ items, theme }: { items: ToolItem[]; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+    const [open, setOpen] = useState(false);
+    const panelId = useId();
+    const steps = items.map((item) => {
+        const title = item.title || tr("toolCall");
+        const state = toolCardState(title, item.text, item.detail, item.meta);
+        return { item, title, state };
+    });
+    const failed = steps.filter(({ state }) => state.isError);
+    const current = steps.findLast(({ state }) => state.running) || failed.at(-1) || steps[steps.length - 1];
+    const { title, state } = current;
+    const multiple = items.length > 1;
+    const expandable = multiple || Boolean(current.item.text || userDetail(current.item.detail));
+    const problem = multiple && failed.length ? `${failed.length} 项${failed.some((step) => step.state.canceled) ? "未完成" : "失败"}` : "";
+    const header = (
         <>
-            <div className="flex min-w-0 items-center gap-2 text-sm leading-5">
-                <span className="shrink-0" style={{ color: state.color }}>{toolIcon(kind, state.icon)}</span>
-                <span className="min-w-0 truncate font-medium">{title}</span>
-                <span className="shrink-0 text-[11px]" style={{ color: state.color }}>{state.label}</span>
-                {view ? <ChevronDown className="ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-180" style={{ color: theme.node.muted }} /> : null}
-            </div>
-            {showText ? (
-                <div className={`mt-1 whitespace-pre-wrap break-words pl-6 text-sm leading-5 ${kind === "command" ? "font-mono text-[12px]" : ""}`} style={{ color: state.isError ? state.color : theme.node.muted }}>
-                    {text}
-                </div>
-            ) : null}
+            <span className="shrink-0" style={{ color: state.color }}>{multiple ? state.icon : toolIcon(String(objectField(current.item.detail, "kind") || ""), state.icon)}</span>
+            {multiple && <span className="shrink-0 tabular-nums">{!problem && !state.running ? state.label : ""} {items.length} 项操作</span>}
+            {(!multiple || state.running) && <span className="min-w-0 truncate" title={title}>{title}</span>}
+            {(!multiple || state.running) && <span className="shrink-0" style={{ color: state.color }}>{state.label}</span>}
+            {problem && <span className="shrink-0 text-red-500">{problem}</span>}
+            {expandable && <ChevronRight className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />}
         </>
     );
-    if (!view) return <div className={className} style={style}>{content}</div>;
+    const row = "flex w-full min-w-0 items-center gap-1.5 py-1 text-left !text-xs !leading-5";
     return (
-        <details className={className} style={style}>
-            <summary className="list-none cursor-pointer">{content}</summary>
-            <div className="ml-6"><AgentDetailBlock detail={view} theme={theme} /></div>
-        </details>
+        <div className="min-w-0" style={{ color: theme.node.muted }}>
+            {expandable ? (
+                <button type="button" className={`${row} cursor-pointer hover:underline`} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
+                    {header}
+                </button>
+            ) : <div className={row}>{header}</div>}
+            {open && (
+                <div id={panelId} className="thin-scrollbar ml-2 mt-1 max-h-56 space-y-3 overflow-y-auto overscroll-contain border-l pl-3 pr-1 text-xs leading-5" style={{ borderColor: theme.node.stroke }}>
+                    {steps.map(({ item, title, state }, index) => {
+                        const view = userDetail(item.detail);
+                        return (
+                            <div key={item.id}>
+                                {multiple && <div className="break-words font-medium" style={{ color: theme.node.text }}>{index + 1}. {title} <span style={{ color: state.color }}>{state.label}</span></div>}
+                                {item.text && item.text !== view?.output && <div className="whitespace-pre-wrap break-all" style={{ color: state.isError ? state.color : theme.node.muted }}>{item.text}</div>}
+                                {view && <AgentDetailBlock detail={view} theme={theme} />}
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
     );
 }
 
@@ -450,12 +474,14 @@ export function AgentWorkingMessage({ text, detail, status = "running", mcpStatu
         const timer = window.setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
         return () => window.clearInterval(timer);
     }, [activityKey]);
+    const showTimer = status === "running" && elapsed >= 5;
+    if (!text && !detail && !mcpStatuses.length && !showTimer) return null;
     return (
         <div className="min-w-0 py-1" aria-live="polite">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" style={{ color: theme.node.muted }}>
                 {status === "running" ? <LoaderCircle className="size-3.5 shrink-0 animate-spin" /> : status === "ready" ? <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600" /> : <XCircle className="size-3.5 shrink-0 text-red-600" />}
-                <span className="min-w-0">{text}</span>
-                {status === "running" && elapsed >= 5 ? <span className="shrink-0 text-[11px] tabular-nums opacity-60">{waitingTime(elapsed)}</span> : null}
+                {text && <span className="min-w-0">{text}</span>}
+                {showTimer ? <span className="shrink-0 text-[11px] tabular-nums opacity-60">{waitingTime(elapsed)}</span> : null}
             </div>
             {detail ? <div className="ml-5.5 mt-1 text-xs leading-5 opacity-65" style={{ color: theme.node.muted }}>{detail}</div> : null}
             {mcpStatuses.length ? (
@@ -540,17 +566,13 @@ function AgentMessageAttachments({ attachments, alignRight }: { attachments: Age
     return (
         <>
             <div className={`mt-1.5 flex flex-wrap gap-1.5 ${alignRight ? "justify-end" : "justify-start"}`}>
-                {attachments.map((item) => (
-                    <img
-                        key={item.id}
-                        src={item.url}
-                        alt={item.name}
-                        title={t("agent.message.viewLarge")}
-                        className="size-10 cursor-zoom-in rounded-lg object-cover"
-                        draggable={false}
-                        onClick={() => setPreviewUrl(item.url)}
-                    />
-                ))}
+                {attachments.map((item) => {
+                    const type = item.type || "";
+                    if (type.startsWith("image/")) return <img key={item.id} src={item.url} alt={item.name} title={t("agent.message.viewLarge")} className="size-10 cursor-zoom-in rounded-lg object-cover" draggable={false} onClick={() => setPreviewUrl(item.url)} />;
+                    if (type.startsWith("video/")) return <video key={item.id} src={item.url} title={item.name} className="size-24 rounded-lg object-cover" controls preload="metadata" />;
+                    if (type.startsWith("audio/")) return <audio key={item.id} src={item.url} title={item.name} className="max-w-56" controls preload="metadata" />;
+                    return <a key={item.id} href={item.url} download={item.name} className="inline-flex max-w-56 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs underline-offset-2 hover:underline" title={item.name}><FileText className="size-4 shrink-0" /><span className="truncate">{item.name}</span></a>;
+                })}
             </div>
             {previewUrl ? (
                 <div className="hidden">
@@ -561,15 +583,15 @@ function AgentMessageAttachments({ attachments, alignRight }: { attachments: Age
     );
 }
 
-function toolCardState(title: string, text: string, detail?: unknown) {
-    const raw = `${title} ${text} ${normalizeText(objectField(detail, "error"))}`;
+function toolCardState(title: string, text: string, detail?: unknown, meta?: string) {
+    const status = String(objectField(detail, "status") || meta || "").toLowerCase();
+    const raw = status ? "" : `${title} ${text} ${normalizeText(objectField(detail, "error"))}`;
     const lower = raw.toLowerCase();
-    const status = String(objectField(detail, "status") || "").toLowerCase();
     if (status === "noop" || /未生效|无需|没有找到|没有.*可|已存在/.test(raw)) return { label: tr("noEffect"), color: "#d97706", icon: <CircleAlert className="size-4" />, isError: false };
-    if (["declined", "rejected", "cancelled", "canceled"].includes(status) || /拒绝|取消/.test(raw)) return { label: tr("canceled"), color: "#dc2626", icon: <XCircle className="size-4" />, isError: true };
+    if (["declined", "rejected", "cancelled", "canceled"].includes(status) || /拒绝|取消/.test(raw)) return { label: tr("canceled"), color: "#dc2626", icon: <XCircle className="size-4" />, isError: true, canceled: true };
     if (["failed", "error"].includes(status) || /失败|错误/.test(raw) || lower.includes("failed") || lower.includes("error")) return { label: tr("failed"), color: "#dc2626", icon: <XCircle className="size-4" />, isError: true };
-    if (["inprogress", "in_progress", "running", "started", "pending"].includes(status)) return { label: tr("running"), color: "#d97706", icon: <LoaderCircle className="size-4 animate-spin" />, isError: false };
-    if (["completed", "succeeded", "success"].includes(status) || /完成|成功/.test(raw)) return { label: tr("completed"), color: "#16a34a", icon: <CheckCircle2 className="size-4" />, isError: false };
+    if (["inprogress", "in_progress", "running", "started", "pending"].includes(status)) return { label: tr("running"), color: "#d97706", icon: <LoaderCircle className="size-4 animate-spin" />, isError: false, running: true };
+    if (["completed", "succeeded", "success", "done"].includes(status) || /完成|成功/.test(raw)) return { label: tr("completed"), color: "#16a34a", icon: <CheckCircle2 className="size-4" />, isError: false };
     return { label: tr("recorded"), color: "#2563eb", icon: <Wrench className="size-4" />, isError: false };
 }
 

@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createWorkbuddyLogin } from "./codebuddy-login.js";
 import { AUTH_FAILED_MESSAGE, PROBE_FAILED_MESSAGE, isLoginReply, parseLoginProbe, resultLoginFailed } from "./codebuddy-result.js";
 
@@ -110,4 +113,67 @@ test("换账号前发出的对话或文案请求不能改变新账号状态", as
     await login.verify(async () => "");
     finish(false);
     assert.equal(login.status().verified, true);
+});
+
+test("对话运行中刷新状态不因 CLI 重写时间而丢掉验证，也不能漏掉本轮真实的鉴权失败", () => {
+    let stamp = "0:100:6870|1:10:32";
+    const login = createWorkbuddyLogin(() => stamp);
+    login.beginRequest()(true);
+    const finish = login.beginRequest();
+    stamp = "0:110:6870|1:10:32";
+    assert.equal(login.status().verified, true);
+    finish(false);
+    assert.equal(login.status().loggedIn, false);
+    stamp = "0:120:6870|1:12:32";
+    assert.equal(login.status().verified, false);
+});
+
+test("请求改写时间后遇到网络错误保留已验证，结束后不再忽略时间变化", () => {
+    let stamp = "0:100:60";
+    const login = createWorkbuddyLogin(() => stamp);
+    login.beginRequest()(true);
+    const finish = login.beginRequest();
+    stamp = "0:110:60";
+    finish();
+    assert.equal(login.status().verified, true);
+    stamp = "0:120:60";
+    assert.equal(login.status().verified, false);
+});
+
+test("扫码写入新的 CLI 记录即可发送，首次对话成功才标记已验证", () => {
+    let stamp = "0:100:6870|1:10:32";
+    const login = createWorkbuddyLogin(() => stamp);
+    const old = login.beginRequest();
+    login.startLogin();
+    stamp = "0:100:6870|1:11:32";
+    assert.equal(login.status().loggedIn, false);
+    stamp = "0:110:6869|1:11:32";
+    assert.deepEqual(login.status(), { loggedIn: true, verified: false, error: "" });
+    old(false);
+    assert.equal(login.status().loggedIn, true);
+    login.beginRequest()(true);
+    assert.equal(login.status().verified, true);
+});
+
+test("重启只恢复同一条登录记录，网络故障保留验证，鉴权失败后不能复用成功结果", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-login-"));
+    const file = path.join(dir, "status.json");
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    let stamp = "0:100:6870";
+    const restart = () => createWorkbuddyLogin(() => stamp, file);
+    restart().beginRequest()(true);
+    const restored = restart();
+    assert.equal(restored.status().verified, true);
+    const probe = await restored.verify(async () => PROBE_FAILED_MESSAGE);
+    assert.equal(probe.error, PROBE_FAILED_MESSAGE);
+    assert.equal(restored.status().verified, true);
+    restored.beginRequest()(false);
+    assert.deepEqual(restart().status(), { loggedIn: false, verified: false, error: AUTH_FAILED_MESSAGE });
+    stamp = "0:105:6870";
+    assert.deepEqual(restart().status(), { loggedIn: true, verified: false, error: "" });
+    restart().beginRequest()(true);
+    restart().startLogin();
+    assert.equal(restart().status().loggedIn, false);
+    stamp = "";
+    assert.equal(restart().status().loggedIn, false);
 });

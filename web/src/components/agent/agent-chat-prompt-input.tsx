@@ -188,10 +188,10 @@ export function AgentChatPromptInput({ value, disabled, placeholder, theme, onCh
                     syncFromEditor();
                 }}
                 onPaste={(event) => {
-                    const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
-                    if (images.length && onAddFiles) {
+                    const files = Array.from(event.clipboardData.files).filter((file) => file.size > 0);
+                    if (files.length && onAddFiles) {
                         event.preventDefault();
-                        void onAddFiles(images);
+                        void onAddFiles(files);
                         return;
                     }
                     event.preventDefault();

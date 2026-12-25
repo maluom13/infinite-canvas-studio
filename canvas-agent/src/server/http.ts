@@ -3,11 +3,11 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 
-import { interruptCodebuddyTurn, listCodebuddyModels, openCodebuddyLogin, readCodebuddyStatus, runCodebuddyText, runCodebuddyTurn } from "../agent/codebuddy.js";
+import { interruptCodebuddyTurn, isCodebuddyTurnBusy, listCodebuddyModels, openCodebuddyLogin, readCodebuddyStatus, runCodebuddyText, submitCodebuddyTurn, workbuddyProgress } from "../agent/codebuddy.js";
 import { appendWorkbuddyMessages, createWorkbuddyThreadId, deleteWorkbuddyThreads, ensureWorkbuddyThread, getWorkbuddyThread, listWorkbuddyThreads, setWorkbuddySessionId } from "../agent/workbuddy-history.js";
 import { runClaudeTurn } from "../agent/claude.js";
 import { runAntigravity } from "../agent/antigravity.js";
-import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, summarizeCodexThread } from "../agent/codex.js";
+import { archiveCodexThread, CodexSkillLookupError, configureCodexSkill, generateCodexSkillDraft, interruptCodexTurn, isRecoverableThreadError, listCodexModels, listCodexSkills, listCodexThreads, readCodexThread, resolveCodexApproval, resolveCodexSkill, resumeCodexThread, runCodexTurn, startCodexThread, steerCodexTurn, summarizeCodexThread } from "../agent/codex.js";
 import type { CodexReasoningEffort, CodexSkillSelector } from "../agent/codex-protocol.js";
 import { messageMetadataStore } from "../agent/message-metadata.js";
 import type { AgentAttachment, AgentPermissionMode } from "../agent/types.js";
@@ -38,7 +38,7 @@ export function startHttpServer() {
             if (value.type === "mcp.startup") session.updateConversationMcp(String(value.name || ""), startupStatus(value.status), String(value.error || "") || null, String(value.failureReason || "") || null);
             if (value.type === "mcp.complete") session.completeConversationMcpInventory(mcpInventory(value.services));
         }
-        const scope = session.codexBusy ? session.codexEventScope : { threadId: "", turnId: "", sourceClientId: "" };
+        const scope = session.codexBusy && value.agent !== "workbuddy" ? session.codexEventScope : { threadId: "", turnId: "", sourceClientId: "" };
         const threadId = String(value.threadId || value.thread_id || scope.threadId || ensureSiteWorkspace(config).activeThreadId || "");
         const turnId = String(value.turnId || value.turn_id || scope.turnId || "");
         const sourceClientId = String(value.sourceClientId || scope.sourceClientId || "");
@@ -125,9 +125,16 @@ export function startHttpServer() {
     app.get("/health", (_req, res) => {
         // /health 不校验 token，只暴露连通性信息；WorkBuddy 账号、CLI 路径、线程 ID 走带 token 的 /agent/workbuddy/status。
         const { ok, protocolVersion, hasCanvas, clients, codexBusy } = session.health();
-        res.json({ ok, protocolVersion, hasCanvas, clients, codexBusy });
+        res.json({ ok, protocolVersion, hasCanvas, clients, codexBusy, workbuddyBusy: isCodebuddyTurnBusy() });
     });
-    app.get("/config", (_req, res) => res.json({ ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, url: config.url, hasToken: true }));
+    app.get("/config", (req, res) => {
+        // 只向本机画布页面返回令牌。这个接口用于恢复页面刷新后留下的旧令牌，
+        // 不能让任意本地网页跨源读取连接凭据。
+        const origin = String(req.headers.origin || "");
+        const localCanvasOrigin = isLocalCanvasOrigin(origin);
+        const allowed = !origin || config.origins?.includes(origin) || localCanvasOrigin;
+        res.json({ ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, url: config.url, hasToken: true, ...(allowed ? { token: config.token } : {}) });
+    });
     app.use((req, res, next) => {
         if (validToken(req, requestUrl(req, config), config.token)) return next();
         res.status(401).json({ ok: false, error: "invalid token" });
@@ -135,7 +142,7 @@ export function startHttpServer() {
     // 先校验 token 再解析请求体：未授权的请求不必把最多 30mb 的包体先读一遍。
     app.use(express.json({ limit: "30mb" }));
     app.get("/events", (req, res) => {
-        session.openEvents(requestUrl(req, config), res, ensureSiteWorkspace(config).activeThreadId || "");
+        session.openEvents(requestUrl(req, config), res, ensureSiteWorkspace(config).activeThreadId || "", workbuddyProgress());
     });
     app.post("/canvas/state", (req, res) => {
         session.updateState(req.body, String(req.query.clientId || "") || undefined);
@@ -433,6 +440,32 @@ export function startHttpServer() {
         const ok = await interruptCodexTurn(skillDraftRunning ? undefined : String(req.body?.threadId || ""));
         res.status(ok ? 200 : 409).json({ ok, ...(ok ? {} : { error: "当前没有可停止的任务" }) });
     }));
+    app.post("/agent/codex/steer", route(async (req, res) => {
+        const prompt = String(req.body?.prompt || "").trim();
+        if (!prompt) return res.status(400).json({ ok: false, error: "请输入引导内容" });
+        const clientId = String(req.body?.clientId || "");
+        if (!clientId || !session.hasClient(clientId)) return res.status(409).json({ ok: false, error: "发起引导的网页已断开，请重新连接后再试" });
+        const state = session.codexStateSnapshot;
+        const threadId = String(req.body?.threadId || state.threadId || "");
+        const turnId = String(req.body?.turnId || state.turnId || "");
+        if (!state.busy || !threadId || !turnId) return res.status(409).json({ ok: false, error: "当前没有正在运行、可引导的 Codex 任务" });
+        const messageId = String(req.body?.messageId || Date.now());
+        const messageText = String(req.body?.messageText || prompt);
+        const attachments = Array.isArray(req.body?.attachments) ? req.body.attachments as AgentAttachment[] : [];
+        try {
+            const result = await steerCodexTurn(prompt, attachments, { threadId, messageText });
+            session.emitThread("chat_message", threadId, {
+                threadId,
+                turnId: result.turnId || turnId,
+                sourceClientId: clientId,
+                message: { id: `${threadId}:${turnId}:steer:${messageId}`, itemId: `steer:${messageId}`, clientMessageId: messageId, threadId, turnId: result.turnId || turnId, role: "user", text: messageText },
+            });
+            res.json({ ok: true, threadId, turnId: result.turnId || turnId });
+        } catch (error) {
+            const text = error instanceof Error ? error.message : String(error);
+            res.status(409).json({ ok: false, error: text || "引导发送失败" });
+        }
+    }));
     app.post("/agent/claude/turn", (req, res) => {
         runClaudeTurn(String(req.body?.prompt || ""), emit);
         res.json({ ok: true });
@@ -546,29 +579,32 @@ export function startHttpServer() {
         const workspace = ensureSiteWorkspace(config);
         const messageId = String(req.body?.messageId || Date.now());
         const messageText = String(req.body?.messageText || prompt);
+        const attachments = Array.isArray(req.body?.attachments) ? (req.body.attachments as AgentAttachment[]) : [];
         // 会话 id 由前端维护；没传就开一个新的，历史记录会按它归组
         const threadId = ensureWorkbuddyThread(String(req.body?.threadId || "") || createWorkbuddyThreadId(), messageText).id;
         const thread = getWorkbuddyThread(threadId);
         appendWorkbuddyMessages(threadId, [{ id: messageId, role: "user", text: messageText }]);
-        session.bindClient(clientId);
         session.emitThread("chat_message", threadId, {
+            agent: "workbuddy",
             sourceClientId: clientId,
             message: { id: `${threadId}:pending:synthetic:user`, itemId: "synthetic:user", clientMessageId: messageId, threadId, turnId: "", role: "user", text: messageText },
         });
-        logger.info("WorkBuddy turn accepted", { threadId, model: String(req.body?.model || "default"), promptLength: prompt.length, resume: Boolean(thread?.sessionId) });
-        void runCodebuddyTurn(prompt, emit, {
+        const delivery = submitCodebuddyTurn(prompt, emit, {
             cwd: workspace.workspacePath,
             model: String(req.body?.model || "") || undefined,
             permissionMode: String(req.body?.permissionMode || ""),
-            messageText,
+            messageId,
+            clientId,
+            attachments,
             threadId,
             resumeSessionId: thread?.sessionId || undefined,
+            getResumeSessionId: () => getWorkbuddyThread(threadId)?.sessionId || undefined,
+            ...session.workbuddyBinding(clientId),
             onSession: (sessionId) => setWorkbuddySessionId(threadId, sessionId),
             onAnswer: (text) => appendWorkbuddyMessages(threadId, [{ role: "assistant", text }]),
-        })
-            .catch((error) => logger.error("WorkBuddy turn failed", { error }))
-            .finally(() => session.releaseClient(clientId));
-        res.json({ ok: true, threadId });
+        });
+        logger.info("WorkBuddy turn accepted", { threadId, model: String(req.body?.model || "default"), promptLength: prompt.length, attachmentCount: attachments.length, resume: Boolean(thread?.sessionId), delivery });
+        res.json({ ok: true, threadId, queued: delivery === "queued", delivery });
     }));
     app.use((_req, res) => res.status(404).json({ ok: false, error: "not found" }));
     app.use((error: Error, req: Request, res: Response, _next: NextFunction) => {
@@ -679,6 +715,22 @@ function setCors(req: Request, res: Response, url: URL, config: CanvasAgentConfi
     }
     res.setHeader("Vary", "Origin");
     return config.origins.includes(origin);
+}
+
+/** 判断来源是否是本机画布页面。开发端口可能由启动器或调试工具临时改变。 */
+function isLocalCanvasOrigin(origin: string) {
+    if (!origin) return true;
+    try {
+        const url = new URL(origin);
+        if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+        const hostname = url.hostname.toLowerCase();
+        return hostname === "localhost"
+            || hostname === "127.0.0.1"
+            || hostname === "[::1]"
+            || hostname === "::1";
+    } catch {
+        return false;
+    }
 }
 
 /** 校验请求查询参数或请求头中的连接 token。 */

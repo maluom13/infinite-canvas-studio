@@ -5,7 +5,7 @@ import type { AgentAttachment } from "../agent/types.js";
 import { logger } from "../utils/logger.js";
 import { buildCanvasToolRequest, fitAttachmentNodeSize } from "./operations.js";
 import type { ToolName } from "./schemas.js";
-import { compactCanvasState, compactNode, isToolName, nextCanvasX, parseToolInput } from "./tools.js";
+import { canvasCapabilities, compactCanvasState, compactNode, isToolName, nextCanvasX, operatorGuide, parseToolInput } from "./tools.js";
 import type { CanvasSnapshot } from "./types.js";
 
 type PendingRequest = { clientId: string; resolve: (value: unknown) => void; reject: (error: Error) => void };
@@ -51,6 +51,7 @@ export class CanvasSession {
     private codexMutationBusy = false;
     private activeClientId = "";
     private boundClientId = "";
+    private workbuddyTarget?: { clientId: string; projectId: string; connection: WeakRef<ServerResponse> };
     private focusSequence = 0;
     private codexState: CodexState = { busy: false, threadId: "", turnId: "" };
     private conversationState: ConversationState;
@@ -74,7 +75,16 @@ export class CanvasSession {
 
     /** 获取当前 turn 绑定或最近激活的网页客户端。 */
     private get targetClientId() {
-        return this.boundClientId || this.activeClientId;
+        if (!this.workbuddyTarget) return this.boundClientId || this.activeClientId;
+        const { clientId, projectId, connection } = this.workbuddyTarget;
+        let target = clientId;
+        if (!this.clients.has(clientId) || this.clients.get(clientId) !== connection.deref()) {
+            // 刷新后网页可能复用原标识。仅在唯一网页上报了原项目时恢复，不按焦点猜测。
+            if (!projectId || this.clients.size !== 1 || this.canvasStates.get(this.activeClientId)?.projectId !== projectId) return "";
+            target = this.activeClientId;
+        }
+        // 两个智能体共用工具入口。目标冲突时不能把操作发给另一个页面。
+        return this.boundClientId && this.boundClientId !== target ? "" : target;
     }
 
     /** 返回 Canvas Agent 当前连接状态。 */
@@ -275,7 +285,7 @@ export class CanvasSession {
     }
 
     /** 建立网页与 Canvas Agent 之间的 SSE 连接。 */
-    openEvents(url: URL, res: ServerResponse, activeThreadId = "") {
+    openEvents(url: URL, res: ServerResponse, activeThreadId = "", workbuddy?: object) {
         const clientId = url.searchParams.get("clientId") || crypto.randomUUID();
         const statusOnly = url.searchParams.get("role") === "status";
         logger.info("SSE client connected", { clientId, statusOnly });
@@ -288,7 +298,7 @@ export class CanvasSession {
                 this.clientFocusOrder.set(clientId, ++this.focusSequence);
             }
         }
-        sendEvent(res, "hello", { ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, clientId, workspace: { activeThreadId }, conversation: this.conversationStateSnapshot, codex: this.codexState, pendingApprovals: this.codexPendingApprovals });
+        sendEvent(res, "hello", { ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, clientId, workspace: { activeThreadId }, conversation: this.conversationStateSnapshot, codex: this.codexState, workbuddy: statusOnly ? undefined : workbuddy, pendingApprovals: this.codexPendingApprovals });
         if (!statusOnly && activeThreadId && this.codexState.threadId === activeThreadId) this.codexReplayEvents.forEach((event) => sendEvent(res, event.type, event.payload));
         const timer = setInterval(() => sendEvent(res, "ping", { time: Date.now() }), 15000);
         res.on("close", () => {
@@ -329,6 +339,21 @@ export class CanvasSession {
         this.activeClientId = clientId;
         this.clientFocusOrder.set(clientId, ++this.focusSequence);
         logger.debug("Canvas client activated", { clientId });
+    }
+
+    /** 排队时记住原项目，轮到本条消息执行才接管画布。 */
+    workbuddyBinding(clientId: string) {
+        const client = this.clients.get(clientId);
+        if (!client) throw new Error("当前网页未连接");
+        const target = { clientId, projectId: this.canvasStates.get(clientId)?.projectId || "", connection: new WeakRef(client) };
+        return {
+            isCurrentCanvas: () => this.clients.get(clientId) === target.connection.deref() && this.clients.has(clientId)
+                && (this.canvasStates.get(clientId)?.projectId || "") === target.projectId,
+            onStart: () => { this.workbuddyTarget = target; },
+            onFinish: () => {
+                if (this.workbuddyTarget === target) this.workbuddyTarget = undefined;
+            },
+        };
     }
 
     /** 将当前 Agent turn 固定绑定到指定网页。 */
@@ -450,6 +475,8 @@ export class CanvasSession {
         if (!isToolName(name)) throw new Error(`未知工具：${String(name)}`);
         logger.info("MCP tool called", { name, input: rawInput, targetClientId: this.targetClientId });
         const input = parseToolInput(name, rawInput) as Record<string, unknown>;
+        if (name === "canvas_get_capabilities") return canvasCapabilities(this.canvasState);
+        if (name === "canvas_get_operator_guide") return operatorGuide(this.canvasState);
         if (SITE_TOOLS.has(name)) {
             if (!this.clients.size) throw new Error("当前没有已连接网页");
             return await this.requestCanvasTool(name, input);

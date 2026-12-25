@@ -16,6 +16,8 @@ test("classifyAccountNote：不把「会话正常 (VM: UNKNOWN)」误判成异�
     assert.equal(classifyAccountNote("会话有效", "ok"), "ok");
     assert.equal(classifyAccountNote("已更新 cookie", "unknown"), "info");
     assert.equal(classifyAccountNote("登录已失效 401", "ok"), "error");
+    assert.equal(classifyAccountNote("保活未确认（保留账号状态）：网络请求失败", "ok"), "info");
+    assert.equal(classifyAccountNote("/api/session 网络请求失败（连接超时）", "ok"), "info");
     assert.equal(classifyAccountNote("会话正常 (VM: UNKNOWN)", "error"), "error");
     assert.equal(classifyAccountNote("", "ok"), "none");
 });

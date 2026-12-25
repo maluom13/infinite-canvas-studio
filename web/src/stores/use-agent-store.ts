@@ -10,7 +10,7 @@ export type AgentAttachment = { id: string; name: string; type: string; size: nu
 export type AgentMessageAttachment = Pick<AgentAttachment, "id" | "name" | "url"> & Partial<Pick<AgentAttachment, "type" | "size" | "width" | "height" | "dataUrl">>;
 export type AgentCanvasReference = Pick<CanvasResourceReference, "nodeId" | "label" | "title" | "kind" | "previewUrl" | "text">;
 export type AgentSkillReference = { name: string; path: string; displayName?: string };
-export type AgentChatItem = { id: string; itemId?: string; clientMessageId?: string; threadId?: string; turnId?: string; role: AgentChatRole; title?: string; text: string; meta?: string; detail?: unknown; attachments?: AgentMessageAttachment[]; canvasReferences?: AgentCanvasReference[]; skill?: AgentSkillReference; streamId?: string; activityItems?: Record<string, string> };
+export type AgentChatItem = { id: string; itemId?: string; clientMessageId?: string; threadId?: string; turnId?: string; role: AgentChatRole; title?: string; text: string; meta?: string; deliveryLabel?: string; detail?: unknown; attachments?: AgentMessageAttachment[]; canvasReferences?: AgentCanvasReference[]; skill?: AgentSkillReference; streamId?: string; activityItems?: Record<string, string> };
 export type AgentEventLog = { id: string; time: string; title: string; text: string; raw?: unknown };
 export type AgentPendingToolCall = { requestId: string; name: string; input?: { ops?: CanvasAgentOp[]; path?: string } & Record<string, unknown> };
 export type AgentPermissionMode = "request" | "automatic" | "full";
@@ -29,6 +29,11 @@ export type AgentCanvasContext = { snapshot: CanvasAgentSnapshot; applyOps: (ops
 export type AgentThreadSummary = { id: string; preview: string; name?: string | null; cwd?: string; status?: string; source?: unknown; createdAt?: number; updatedAt?: number };
 /** WorkBuddy 会话摘要：与 Codex 线程分开存放，互不干扰。 */
 export type AgentWorkbuddyThreadSummary = { id: string; title: string; preview: string; createdAt: number; updatedAt: number; messageCount: number };
+export type WorkbuddyRequest = { threadId: string; messageId: string };
+export type WorkbuddyProgress = {
+    running?: WorkbuddyRequest & { turnId: string; accepted: string[] };
+    queue: WorkbuddyRequest[];
+};
 export type AgentTokenUsage = { input: number; cached: number; output: number };
 export type AgentBootstrapStatus = { key: string; text: string; detail: string; status: "running" | "ready" | "error" };
 export type AgentConversationState = {
@@ -65,6 +70,7 @@ type AgentStore = {
     waiting: boolean;
     messages: AgentChatItem[];
     workbuddyMessages: AgentChatItem[];
+    workbuddyProgress: WorkbuddyProgress;
     workbuddyThreads: AgentWorkbuddyThreadSummary[];
     workbuddyThreadId: string;
     tokenUsage: AgentTokenUsage | null;
@@ -125,6 +131,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     waiting: false,
     messages: [],
     workbuddyMessages: [],
+    workbuddyProgress: { queue: [] },
     workbuddyThreads: [],
     workbuddyThreadId: typeof window === "undefined" ? "" : localStorage.getItem("canvas-workbuddy-thread") || "",
     tokenUsage: null,
@@ -154,7 +161,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     pendingApprovals: [],
     setAgentState: (patch) => {
         if ((patch.url !== undefined && patch.url !== get().url) || (patch.token !== undefined && patch.token !== get().token)) {
-            set({ ...patch, workbuddyStatus: null, workbuddyRequest: null });
+            set({ ...patch, workbuddyStatus: null, workbuddyRequest: null, workbuddyProgress: { queue: [] } });
         } else set(patch);
     },
     openPanel: () => set({ panelOpen: true, panelMounted: true, panelClosing: false }),
@@ -202,7 +209,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         agentSource = null;
         if (connectTimer) clearTimeout(connectTimer);
         connectTimer = null;
-        set({ enabled: false, connected: false, workbuddyStatus: null, workbuddyRequest: null, silentConnect: false, fragmentBootstrap: false, activity: i18n.t("agent.state.offline"), conversation: { revision: 0, conversationId: "", threadId: "", status: "idle", mcpStatuses: {} }, bootstrapStatus: null, mcpStartupStatuses: {}, ...patch });
+        set({ enabled: false, connected: false, workbuddyStatus: null, workbuddyRequest: null, workbuddyProgress: { queue: [] }, silentConnect: false, fragmentBootstrap: false, activity: i18n.t("agent.state.offline"), conversation: { revision: 0, conversationId: "", threadId: "", status: "idle", mcpStatuses: {} }, bootstrapStatus: null, mcpStartupStatuses: {}, ...patch });
     },
     addMessage: (item) => set((state) => ({ messages: [...state.messages, item] })),
     addEventLog: (item) => set((state) => ({ eventLogs: [...state.eventLogs.slice(-160), item] })),

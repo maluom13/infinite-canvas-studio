@@ -1,5 +1,3 @@
-import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 
@@ -10,6 +8,7 @@ import { CodexAppClient, CodexReportedError } from "./codex-client.js";
 import { codexEventHistory } from "./codex-event-history.js";
 import { settledTurnIds, summarizeCodexThread, threadMessages } from "./codex-history.js";
 import { messageMetadataStore } from "./message-metadata.js";
+import { attachmentFilePrompt, removeAgentAttachments, writeAgentAttachments, type WrittenAgentAttachment } from "./attachment-files.js";
 import type { CodexReasoningEffort, CodexSkillMetadata, CodexSkillSelector, CodexSkillsListEntry } from "./codex-protocol.js";
 import type { AgentAttachment, AgentEmit, AgentPermissionMode } from "./types.js";
 
@@ -77,6 +76,21 @@ export async function generateCodexSkillDraft(emit: AgentEmit, cwd: string, inpu
 export async function interruptCodexTurn(threadId?: string) {
     if (!codexApp) return false;
     return await codexApp.interruptCurrentTurn(threadId);
+}
+
+/** 向当前正在运行的 Codex turn 追加引导文字或图片。 */
+export async function steerCodexTurn(prompt: string, attachments: AgentAttachment[] = [], options: { threadId?: string; messageText?: string } = {}) {
+    if (!codexApp) throw new Error("Codex 尚未启动");
+    const written = await writeAgentAttachments(attachments);
+    try {
+        const imageFiles = written.filter((item) => item.isImage).map((item) => item.path);
+        const promptWithFiles = `${prompt}${attachmentFilePrompt(written)}`;
+        const threadId = options.threadId || "";
+        if (!threadId) throw new Error("当前没有可引导的 Codex 任务");
+        return await codexApp.steerCurrentTurn(threadId, promptWithFiles, imageFiles, options.messageText);
+    } finally {
+        await removeAgentAttachments(written);
+    }
 }
 
 /** 回复当前 app-server 的待处理权限请求。 */
@@ -188,29 +202,31 @@ export function isRecoverableThreadError(error: unknown) {
 
 /** 执行一次 Codex turn，并负责附件临时文件和线程恢复。 */
 async function runCodexTurnNow(prompt: string, lifecycleEmit: AgentEmit, attachments: AgentAttachment[], options: CodexRunOptions) {
-    let files: string[] = [];
+    let written: WrittenAgentAttachment[] = [];
     try {
         options.onStart?.();
-        files = await writeAttachmentFiles(attachments);
+        written = await writeAgentAttachments(attachments);
+        const imageFiles = written.filter((item) => item.isImage).map((item) => item.path);
+        const promptWithFiles = `${prompt}${attachmentFilePrompt(written)}`;
         const app = await getCodexApp(options.appEmit || lifecycleEmit);
         let threadId = await ensureCodexThread(app, options, lifecycleEmit);
         options.onThread?.(threadId);
         try {
-            await app.startTurn(threadId, prompt, files, options.permissionMode || "request", options.model, options.effort, options.onTurn, options.skill, options.messageText);
+            await app.startTurn(threadId, promptWithFiles, imageFiles, options.permissionMode || "request", options.model, options.effort, options.onTurn, options.skill, options.messageText);
         } catch (error) {
             if (!isRecoverableThreadError(error)) throw error;
             lifecycleEmit("agent_log", { text: `Codex thread unavailable, starting a new thread: ${errorMessage(error)}` });
             loadedThreadId = "";
             threadId = await ensureCodexThread(app, { cwd: options.cwd }, lifecycleEmit);
             options.onThread?.(threadId);
-            await app.startTurn(threadId, prompt, files, options.permissionMode || "request", options.model, options.effort, options.onTurn, options.skill, options.messageText);
+            await app.startTurn(threadId, promptWithFiles, imageFiles, options.permissionMode || "request", options.model, options.effort, options.onTurn, options.skill, options.messageText);
         }
     } catch (error) {
         logger.error("Codex turn failed", error);
         if (!(error instanceof CodexReportedError)) lifecycleEmit("agent_error", { message: errorMessage(error) });
     } finally {
         options.onFinish?.();
-        await Promise.all(files.map((file) => fs.unlink(file).catch(() => undefined)));
+        await removeAgentAttachments(written);
     }
 }
 
@@ -490,25 +506,4 @@ function threadInWorkspace(thread: unknown, cwd: string) {
 function samePath(left: string, right: string) {
     const normalize = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
     return normalize(left) === normalize(right);
-}
-
-/** 将图片附件写入临时文件供 Codex 读取。 */
-async function writeAttachmentFiles(attachments: AgentAttachment[]) {
-    return await Promise.all(attachments.filter((item) => item.dataUrl?.startsWith("data:image/")).map(writeAttachmentFile));
-}
-
-/** 将单个 Data URL 图片附件写入临时文件。 */
-async function writeAttachmentFile(item: AgentAttachment) {
-    const [, meta = "", data = ""] = item.dataUrl?.match(/^data:([^;]+);base64,(.+)$/) || [];
-    if (!data) throw new Error(`图片附件无效：${item.name || "未命名图片"}`);
-    const file = path.join(os.tmpdir(), `infinite-canvas-${Date.now()}-${Math.random().toString(16).slice(2)}.${imageExt(meta || item.type)}`);
-    await fs.writeFile(file, Buffer.from(data, "base64"));
-    return file;
-}
-
-/** 根据图片 MIME 类型返回临时文件扩展名。 */
-function imageExt(type = "") {
-    if (type.includes("png")) return "png";
-    if (type.includes("webp")) return "webp";
-    return "jpg";
 }

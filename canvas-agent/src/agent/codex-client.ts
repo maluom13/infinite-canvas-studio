@@ -282,6 +282,21 @@ export class CodexAppClient {
         }
     }
 
+    /** 在当前运行中的 turn 追加用户引导，不打断原任务，也不新开 turn。 */
+    async steerCurrentTurn(threadId: string, prompt: string, images: string[] = [], messageText?: string) {
+        const activeThreadId = this.currentThreadId;
+        const turnId = this.currentTurnId;
+        if (!activeThreadId || !turnId || activeThreadId !== threadId) throw new Error("当前没有可引导的 Codex 任务");
+        const clientUserMessageId = messageText ? `canvas-steer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : undefined;
+        const result = await this.request("turn/steer", {
+            threadId: activeThreadId,
+            input: codexInput(prompt, images),
+            expectedTurnId: turnId,
+            ...(clientUserMessageId ? { clientUserMessageId } : {}),
+        });
+        return { threadId: activeThreadId, turnId: result.turnId || turnId, clientUserMessageId };
+    }
+
     /** 回复网页端已经确认的 Codex 权限请求。 */
     resolveApproval(requestId: string, decision: string) {
         const request = this.approvalRequests.get(requestId);

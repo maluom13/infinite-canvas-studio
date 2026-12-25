@@ -198,7 +198,9 @@ class AccountPoolManager:
                 rotate: bool = True, force_rotate: bool = False,
                 prefer_ids: set[str] | list[str] | None = None,
                 timeout: float | None = 60.0, record_use: bool = True, video: bool = False,
-                weekly_excluded: set[str] | None = None) -> dict:
+                weekly_excluded: set[str] | None = None,
+                exclude_ids: set[str] | list[str] | None = None,
+                short_video_seconds: int | None = None) -> dict:
         deadline = None if timeout is None else time.monotonic() + timeout
         with self.cond:
             while True:
@@ -207,18 +209,21 @@ class AccountPoolManager:
                     raise MuseGenerationError("等待空闲账号超时，当前所有账号均处于繁忙中")
 
                 blocked = video_daily.blocked_ids(self.store.accounts) if video else set()
+                excluded = set(exclude_ids or [])
                 quota_blocked = ({a["id"] for a in self.store.accounts
                                   if a.get("enabled", True) and a.get("cookies")
                                   and video_quota_blocked(a)} if video else set())
                 blocked |= quota_blocked
-                if video and weekly_excluded:
-                    blocked.update(weekly_excluded)
-                    if not any(a.get("enabled", True) and a.get("cookies") and a.get("ok") is not False
-                               and a["id"] not in blocked for a in self.store.accounts):
-                        raise MuseGenerationError("Muse 该账号本周视频次数已用完，当前没有其他可用账号。")
+                # 手动指定账号仍可实测是否已经恢复。周视频次数与普通词元额度分开判断。
+                weekly = set()
+                if video and not account_id:
+                    weekly = video_daily.weekly_limited_ids(self.store.accounts) | (weekly_excluded or set())
+                    blocked.update(weekly)
                 if blocked:
                     live_ids = {a["id"] for a in self.store.accounts if a.get("enabled", True) and a.get("cookies")}
                     if account_id in blocked or (not account_id and live_ids and live_ids <= blocked):
+                        if not account_id and live_ids & weekly:
+                            raise MuseGenerationError("Muse 本周视频次数已用完的账号已跳过，当前无其他可用账号。恢复后可实测账号。")
                         if account_id in quota_blocked or (not account_id and live_ids <= quota_blocked):
                             raise MuseGenerationError("Muse 账号的周额度与赠送额度都已用完，请刷新额度或等待额度恢复")
                         raise MuseGenerationError("Muse 今日视频次数已用完")
@@ -230,16 +235,22 @@ class AccountPoolManager:
                         self.busy_accounts.add(account_id)
                         return acc
                 else:
+                    # 已明确失败和正在忙是两回事。只有后者值得等待释放。
+                    if excluded and not any(a.get("enabled", True) and a.get("cookies")
+                                            and a["id"] not in (blocked | excluded) for a in self.store.accounts):
+                        raise MuseGenerationError("本次已尝试所有可用账号")
                     pref = preferred_id if preferred_id not in self.busy_accounts else None
                     pick_kwargs = dict(
                         preferred_id=pref,
                         rotate=rotate,
                         force_rotate=force_rotate,
-                        exclude_ids=self.busy_accounts | blocked,
+                        exclude_ids=self.busy_accounts | blocked | excluded,
                         record_use=record_use,
                     )
                     if prefer_ids:
-                        pick_kwargs["prefer_ids"] = set(prefer_ids) - blocked
+                        pick_kwargs["prefer_ids"] = set(prefer_ids) - blocked - excluded
+                    if video and short_video_seconds:
+                        pick_kwargs["short_video_seconds"] = short_video_seconds
                     acc = self.store.pick_account(**pick_kwargs)
                     if acc:
                         self.busy_accounts.add(acc["id"])
@@ -1374,8 +1385,11 @@ def _run_generation(prompt: str, kind: str, timeout: int,
 def _idle_account_count() -> int:
     with ACCOUNT_POOL.cond:
         busy = set(ACCOUNT_POOL.busy_accounts)
+    busy.update(video_daily.blocked_ids(store.accounts))
+    busy.update(video_daily.weekly_limited_ids(store.accounts))
     return sum(1 for a in store.accounts
-               if a.get("enabled", True) and a.get("cookies") and a.get("id") not in busy)
+               if a.get("enabled", True) and a.get("cookies") and a.get("id") not in busy
+               and a.get("ok") is not False and not video_quota_blocked(a))
 
 
 def _hedge_error(errors: list[BaseException]) -> BaseException:
@@ -1655,6 +1669,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     log.warning("无法读取长视频耗时，使用普通轮换", exc_info=True)
             if kind == "video":
                 kwargs["video"] = True
+                if requested_duration and requested_duration < CFG.video_long_duration:
+                    kwargs["short_video_seconds"] = requested_duration
                 if weekly_excluded:
                     kwargs["weekly_excluded"] = weekly_excluded
             return ACCOUNT_POOL.acquire(timeout=remaining, **kwargs)
@@ -1667,6 +1683,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
             _generation_callback(on_queue, queued)
 
     cur_acc = lease(account_id=account_id, preferred_id=None, rotate=True, prefer_ids=prefer_ids)
+    attempted_accounts: set[str] = {cur_acc["id"]} if cur_acc else set()
+    switch_account_after_failure = False
     if deadline is None:
         deadline = time.monotonic() + max(1, timeout)
     last_exc = None
@@ -1714,10 +1732,22 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     ACCOUNT_POOL.release(old_id)
                 cur_acc = None
                 try:
-                    alt = lease(rotate=True, force_rotate=True, prefer_ids=prefer_ids)
+                    # 账号会话、代理或登录异常时，排除本轮已经失败的账号，继续从账号池
+                    # 选择下一个。Muse 媒体服务暂时繁忙则允许原账号重试，避免无意义地
+                    # 消耗其他账号的额度。
+                    if busy:
+                        # 允许当前账号重试媒体服务繁忙，但不要把前面已经确认失效的
+                        # 账号重新选回来。
+                        excluded = attempted_accounts - ({old_id} if old_id else set())
+                    else:
+                        excluded = attempted_accounts if switch_account_after_failure else None
+                    alt = lease(rotate=True, force_rotate=True, prefer_ids=prefer_ids,
+                                exclude_ids=excluded)
                 except (MuseAuthError, MuseGenerationError):
                     raise last_exc
                 cur_acc = alt
+                if cur_acc:
+                    attempted_accounts.add(cur_acc["id"])
                 # An outage is not tied to the account, so the same one may retry it.
                 if not alt or (old_id and alt["id"] == old_id and (not busy or long_clip)):
                     break
@@ -1742,6 +1772,8 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     engine_kwargs["reference_images"] = refs
                 if stop_event is not None:
                     engine_kwargs["stop_event"] = stop_event
+                if cancelled():
+                    raise MuseCancelledError("另一路并行生成已先出片，本路已取消")
                 _generation_callback(on_step, "submit", "已提交 Muse 生成", "正在等待媒体生成", "process", cur_acc["id"], attempt + 1)
                 res = engine.generate(cur_acc["cookies"], prompt, expect=kind,
                                       timeout=remaining, expires=cur_acc.get("cookies_exp"),
@@ -1762,7 +1794,11 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     raise MuseCancelledError("另一路并行生成已先出片，本路已取消") from exc
                 if kind == "video":
                     if video_daily.weekly_video_limit(exc):
-                        # 只在本任务剩余尝试中排除此账号，不推测恢复日期，不修改时长能力。
+                        # 不修改时长能力和登录状态。其他视频任务也应避开已确认周限的账号。
+                        try:
+                            store.update_account(cur_acc["id"], weekly_video_limited_at=int(time.time()))
+                        except Exception:
+                            log.warning("未能记录本周视频次数限制", exc_info=True)
                         last_exc = MuseGenerationError("Muse 该账号本周视频次数已用完，请在视频次数恢复后重试。")
                         if account_id:
                             raise last_exc from exc
@@ -1781,7 +1817,14 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     raise
                 if isinstance(exc, MuseServiceBusyError):
                     _note_overload()
+                switch_account_after_failure = _should_switch_muse_account(exc)
                 last_exc = _record_generation_failure(cur_acc, exc)
+                if switch_account_after_failure and not account_id:
+                    enabled = sum(1 for item in store.accounts
+                                  if item.get("enabled", True) and item.get("cookies"))
+                    # 已选账号算一次，最多把当前账号池都试一遍。上限防止异常账号
+                    # 数据导致无限重试，同时不会影响固定账号的诊断模式。
+                    attempt_limit = max(attempt_limit, min(max(enabled, 1), 12))
             if on_error:
                 on_error(str(last_exc))
         # A retry that only ran out of time says less than the outage that caused it.
@@ -1794,6 +1837,20 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
             ACCOUNT_POOL.release(cur_acc.get("id"))
         engine.close_current_page()
         _clear_account_proxy()
+
+
+def _should_switch_muse_account(exc: Exception) -> bool:
+    """判断失败是否更像当前账号的问题，而不是模型或媒体服务的临时问题。"""
+    if isinstance(exc, (MuseAuthError, MuseProxyError, MuseSessionUnavailable)):
+        return True
+    if isinstance(exc, (MuseModelRefusalError, MuseRetrievalError, MuseServiceBusyError)):
+        return False
+    text = str(exc).lower()
+    return any(term in text for term in (
+        "账号", "会话", "工作区", "cookie", "代理", "登录", "未分配",
+        "连接超时", "请求超时", "网络请求失败", "connection", "readtimeout",
+        "sslerror", "unauthorized", "forbidden", "session",
+    ))
 
 
 def _record_generation_failure(cur_acc: dict, exc: Exception) -> Exception:
@@ -3775,6 +3832,7 @@ async def admin_repo_push(payload: dict = Body(default={}), _=Depends(auth)):
 @app.on_event("startup")
 async def _startup():
     video_daily.seed_history(store)
+    video_daily.seed_weekly_limits(store)
     asyncio.create_task(_video_wait_loop())
     for task in list(store.tasks.values()):
         if task.get("kind") in ("image", "video") and task.get("status") in ("queued", "processing"):

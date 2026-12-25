@@ -1,8 +1,8 @@
-import { type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
-import { audioFormatOptions, audioSpeedLabel, audioVoiceOptions, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
+import { audioFormatOptions, audioPerformancePresets, audioSpeedLabel, audioVoiceLabel, audioVoiceOptions, localAudioVoiceLabels, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import type { AiConfig } from "@/stores/use-config-store";
 
@@ -23,20 +23,61 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const voice = normalizeAudioVoiceValue(config.audioVoice);
     const format = normalizeAudioFormatValue(config.audioFormat);
     const speed = normalizeAudioSpeedValue(config.audioSpeed);
+    const localModel = /cosy|真人|克隆/i.test(String(config.model || ""));
+    const [localVoices, setLocalVoices] = useState<Array<{ id: string; label: string }>>([]);
+
+    useEffect(() => {
+        if (!localModel) {
+            setLocalVoices([]);
+            return;
+        }
+        let cancelled = false;
+        void fetch("/tts/voices", { cache: "no-store" })
+            .then((response) => (response.ok ? response.json() : null))
+            .then((data: { cosyVoices?: string[]; cosyVoiceLabels?: Record<string, string> } | null) => {
+                if (cancelled || !data || !Array.isArray(data.cosyVoices)) return;
+                const labels = data.cosyVoiceLabels && typeof data.cosyVoiceLabels === "object" ? data.cosyVoiceLabels : {};
+                setLocalVoices(data.cosyVoices.map((id) => ({ id, label: labels[id] || localAudioVoiceLabels[id] || (id.startsWith("local-") ? "已导入本地音色" : id) })));
+            })
+            .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
+    }, [localModel]);
+
+    const currentLocalVoice = useMemo(() => {
+        if (!localModel || !voice || localVoices.some((item) => item.id === voice)) return null;
+        return { id: voice, label: audioVoiceLabel(voice) };
+    }, [localModel, localVoices, voice]);
+    const currentPreset = audioPerformancePresets.find((item) => item.instructions === (config.audioInstructions || ""))?.value || "";
 
     return (
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.audio.title")}</div> : null}
-                <SettingGroup title={t("settingsPanels.audio.voice")} color={theme.node.muted}>
-                    <div className="grid grid-cols-3 gap-2.5">
-                        {audioVoiceOptions.map((item) => (
-                            <OptionPill key={item.value} selected={voice === item.value} theme={theme} onClick={() => onConfigChange("audioVoice", item.value)}>
-                                {item.label}
-                            </OptionPill>
-                        ))}
-                    </div>
-                </SettingGroup>
+                {localModel && localVoices.length ? (
+                    <SettingGroup title="本地真人音色" color={theme.node.muted}>
+                        <div className="mb-1 text-[11px] leading-4 opacity-70">不同参考音色会真正改变声线。旧节点的通用音色会自动匹配到不同参考音色。</div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                            {[...(currentLocalVoice ? [currentLocalVoice] : []), ...localVoices.filter((item) => item.id !== currentLocalVoice?.id)].map((item) => (
+                                <OptionPill key={item.id} selected={voice === item.id} theme={theme} onClick={() => onConfigChange("audioVoice", item.id)}>
+                                    {item.label}
+                                </OptionPill>
+                            ))}
+                        </div>
+                    </SettingGroup>
+                ) : null}
+                {!localModel || !localVoices.length ? (
+                    <SettingGroup title={t("settingsPanels.audio.voice")} color={theme.node.muted}>
+                        <div className="grid grid-cols-3 gap-2.5">
+                            {audioVoiceOptions.map((item) => (
+                                <OptionPill key={item.value} selected={voice === item.value} theme={theme} onClick={() => onConfigChange("audioVoice", item.value)}>
+                                    {item.label}
+                                </OptionPill>
+                            ))}
+                        </div>
+                    </SettingGroup>
+                ) : null}
                 <SettingGroup title={t("settingsPanels.audio.format")} color={theme.node.muted}>
                     <div className="grid grid-cols-3 gap-2.5">
                         {audioFormatOptions.map((item) => (
@@ -68,6 +109,13 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     />
                 </SettingGroup>
                 <SettingGroup title={t("settingsPanels.audio.instructions")} color={theme.node.muted}>
+                    <div className="grid grid-cols-2 gap-2.5">
+                        {audioPerformancePresets.map((item) => (
+                            <OptionPill key={item.value} selected={currentPreset === item.value} theme={theme} onClick={() => onConfigChange("audioInstructions", item.instructions)}>
+                                {item.label}
+                            </OptionPill>
+                        ))}
+                    </div>
                     <textarea
                         value={config.audioInstructions || ""}
                         placeholder={t("settingsPanels.audio.instructionsPlaceholder")}

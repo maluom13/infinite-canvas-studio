@@ -112,11 +112,14 @@ default_tools_approval_mode = "approve"
 可用工具：
 
 - `canvas_get_state`
+- `canvas_get_operator_guide`
 - `canvas_get_selection`
 - `canvas_export_snapshot`
 - `canvas_apply_ops`
 - `canvas_create_text_node`
 - `canvas_create_image_prompt_flow`
+
+第一次接手画布时，优先调用 `canvas_get_operator_guide`。它会返回画布是否已连接、启动和连接方式、查画布顺序、素材到工作流的路由、运营操作顺序和安全边界。随后再调用 `canvas_get_capabilities`、`canvas_get_state`、`canvas_get_selection` 和 `canvas_export_snapshot`，这样 Agent 能先理解这套画布能做什么，再根据真实节点执行操作。
 
 `canvas_apply_ops` 示例：
 

@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 
+import { createDictation, dictationInstalled } from "./asr-dictation";
 import { dataPath, FFMPEG, PYTHON, tempPath } from "./runtime-paths";
 
 /**
@@ -14,14 +15,12 @@ import { dataPath, FFMPEG, PYTHON, tempPath } from "./runtime-paths";
  * 浏览器自带的 SpeechRecognition 在 Chrome 里要连 Google，国内经常直接报 network；
  * 这里全部离线，不依赖网络、Muse 或任何账号。
  *
- * 两条路由：
+ * 录音和素材转文字优先用 SenseVoice，按需预热，不占显存。
+ *   POST /local-asr/warmup  提前加载听写模型，不接收音频
  *   POST /local-asr      整段纯文本（语音输入用）
  *   POST /local-asr/srt  带时间轴的字幕（导入音频自动排字幕用）
  *
- * 两套引擎（按可用性自动选）：
- *   whisper  准得多、中文带标点、要 GPU（权重进显存，不占内存）。装在 indextts venv 里。
- *   vosk     极轻、不占显存、随时能跑，但错字多。装在 video venv 里。
- * 默认优先 whisper，跑失败（显存被占满等）自动降级 vosk，不把错误丢给用户。
+ * 字幕或听写模型不可用时，优先 Whisper，显存不足等情况再尝试 Vosk。
  */
 const here = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
 const modelDir = () => dataPath("asr", "vosk-model-small-cn-0.22");
@@ -93,10 +92,10 @@ function runPython(pythonPath: string, args: string[], timeoutMs: number) {
             finish(new Error(`本地语音识别超时（${Math.round(timeoutMs / 1000)} 秒），音频可能太长`));
         }, timeoutMs);
         timer.unref?.();
-        child.stdout?.on("data", (chunk) => { stdout += String(chunk); });
-        child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
+        child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+        child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
         child.once("error", (error) => finish(error));
-        child.once("exit", (code) => finish(code === 0 ? null : new Error(stderr.trim() || "本地语音识别失败"), stdout.trim()));
+        child.once("close", (code) => finish(code === 0 ? null : new Error(stderr.trim() || "本地语音识别失败"), stdout.trim()));
     });
 }
 
@@ -104,24 +103,29 @@ export function asrBridge(): Plugin {
     return {
         name: "local-asr",
         configureServer(server) {
+            const dictation = createDictation(WHISPER_TIMEOUT_MS);
+            server.httpServer?.once("close", dictation.close);
             server.middlewares.use(async (req, res, next) => {
                 const url = req.url || "";
                 const pathname = url.split("?")[0];
                 const isSrt = pathname === "/local-asr/srt";
-                if (pathname !== "/local-asr" && pathname !== "/local-asr/status" && !isSrt) return next();
+                const warmup = pathname === "/local-asr/warmup";
+                if (pathname !== "/local-asr" && pathname !== "/local-asr/status" && !isSrt && !warmup) return next();
                 const json = (status: number, body: unknown) => {
                     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
                     res.end(JSON.stringify(body));
                 };
+                const senseReady = !isSrt && dictationInstalled();
+                const whisperReady = Boolean(WHISPER_PYTHON) && existsSync(here("asr_whisper.py"));
+                const preferSense = senseReady && !(whisperReady && process.env.CANVAS_ASR_WHISPER_MODEL);
                 if (pathname === "/local-asr/status") {
                     if (req.method !== "GET") return json(405, { error: "method not allowed" });
                     const voskReady = existsSync(modelDir()) && existsSync(PYTHON);
-                    const whisperReady = Boolean(WHISPER_PYTHON) && existsSync(here("asr_whisper.py"));
-                    const ready = whisperReady || voskReady;
+                    const ready = senseReady || whisperReady || voskReady;
                     return json(200, {
                         ready,
-                        // 实际会用哪个：whisper 优先，Vosk 兜底
-                        engine: whisperReady ? "whisper" : voskReady ? "vosk" : "",
+                        engine: preferSense ? "sensevoice" : whisperReady ? "whisper" : voskReady ? "vosk" : "",
+                        sensevoice: { ready: senseReady },
                         whisper: { ready: whisperReady, model: WHISPER_MODEL, python: WHISPER_PYTHON },
                         vosk: { ready: voskReady, model: modelDir() },
                         srt: existsSync(here("asr_srt.py")),
@@ -130,7 +134,11 @@ export function asrBridge(): Plugin {
                 }
                 if (req.method !== "POST") return json(405, { error: "method not allowed" });
                 if (!localOnly(req as never)) return json(403, { error: "仅允许本机画布访问" });
-                if (!existsSync(modelDir()) && !(WHISPER_PYTHON && existsSync(here("asr_whisper.py")))) {
+                const query = new URL(url, "http://127.0.0.1").searchParams;
+                const forceEngine = query.get("engine") || "";
+                const fast = (forceEngine ? forceEngine === "sensevoice" && senseReady : preferSense) && dictation.warmup();
+                if (warmup) return json(200, { started: fast });
+                if (!fast && !existsSync(modelDir()) && !whisperReady) {
                     return json(400, { error: "本地语音模型还没安装：运行 tools\\setup-asr.ps1 后重试。" });
                 }
                 const dir = await mkdtemp(tempPath("asr-"));
@@ -139,19 +147,17 @@ export function asrBridge(): Plugin {
                     const wav = path.join(dir, "recording.wav");
                     await pipeline(req, createWriteStream(input));
                     if (!existsSync(input)) return json(400, { error: "没有收到录音" });
-                    await new Promise<void>((resolve, reject) => {
-                        const ffmpeg = spawn(FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-ar", "16000", "-ac", "1", "-f", "wav", wav], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
-                        let stderr = "";
-                        ffmpeg.stderr?.on("data", (chunk) => { stderr += String(chunk); });
-                        ffmpeg.once("error", reject);
-                        ffmpeg.once("exit", (code) => code === 0 ? resolve() : reject(new Error(stderr || "音频转码失败")));
+                    const decoded = await new Promise<boolean>((resolve, reject) => {
+                        const ffmpeg = spawn(FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-vn", "-ar", "16000", "-ac", "1", "-f", "wav", wav], { windowsHide: true, stdio: "ignore" });
+                        ffmpeg.once("error", () => reject(new Error("无法启动本地音频转码工具")));
+                        ffmpeg.once("close", (code) => resolve(code === 0));
                     });
+                    if (!decoded) return json(400, { error: "无法读取音频，请检查文件是否完整并包含声音轨道" });
 
                     // 每句最长几个字：字幕窄屏竖版一行放不下太多，默认 14
-                    const rawMax = Number(new URL(url, "http://127.0.0.1").searchParams.get("maxChars"));
+                    const rawMax = Number(query.get("maxChars"));
                     const maxChars = Number.isFinite(rawMax) && rawMax >= 6 && rawMax <= 40 ? Math.round(rawMax) : 14;
-                    const forceEngine = new URL(url, "http://127.0.0.1").searchParams.get("engine") || "";
-                    const whisperUsable = Boolean(WHISPER_PYTHON) && existsSync(here("asr_whisper.py")) && forceEngine !== "vosk";
+                    const whisperUsable = whisperReady && forceEngine !== "vosk";
                     const voskUsable = existsSync(modelDir()) && forceEngine !== "whisper";
                     const warnings: string[] = [];
 
@@ -171,12 +177,19 @@ export function asrBridge(): Plugin {
                         return json(200, { srt, cues: parseSrt(srt), maxChars, engine: "vosk", warnings });
                     }
 
-                    // 纯文本：同样 whisper 优先
+                    if (fast) {
+                        try {
+                            const text = await dictation.transcribe(wav);
+                            return json(200, { text, engine: "sensevoice" });
+                        } catch {
+                            warnings.push("快速听写暂时不可用，已切换到备用识别");
+                        }
+                    }
                     if (whisperUsable) {
                         try {
                             const srt = await runPython(WHISPER_PYTHON, ["asr_whisper.py", WHISPER_MODEL, wav, "0"], WHISPER_TIMEOUT_MS);
                             const cues = parseSrt(srt);
-                            if (cues.length) return json(200, { text: cues.map((cue) => cue.text).join(""), engine: "whisper" });
+                            if (cues.length) return json(200, { text: cues.map((cue) => cue.text).join(""), engine: "whisper", warnings });
                             warnings.push("whisper 没识别出内容，已改用 Vosk");
                         } catch (error) {
                             warnings.push(`whisper 失败已降级 Vosk：${error instanceof Error ? error.message : String(error)}`);

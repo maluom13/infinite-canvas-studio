@@ -9,6 +9,7 @@ export type MuseQuotaInfo = {
 };
 
 export type MuseAccountInfo = {
+    weeklyVideoLimitedAt?: number;
     videoDays?: { day: string; firstLimit?: string }[];
     id?: string;
     label?: string;
@@ -34,6 +35,8 @@ export type NoteSeverity = "none" | "ok" | "info" | "error";
 
 const OK_NOTE_RE = /^(?:会话正常|会话有效|保活成功|登录成功|检测正常|测试通过|session\s+ok|ok\b)/i;
 const INFO_NOTE_RE = /^(?:已更新\s*cookie|代理已修改|已同步|待验证|测试未确认)/i;
+// 网络探测失败不会证明 Cookie 失效。保留上一次可用状态，并用信息色提示用户稍后重试。
+const TRANSIENT_NOTE_RE = /(?:保活未确认|暂时无法确认|网络请求失败|连接失败|连接超时|安全连接失败|ReadTimeout|SSLError|ConnectionError|请求超时)/i;
 
 /**
  * 区分 Muse2API 写入的 account.note 到底是「正常检测结果」还是「真正异常」。
@@ -46,6 +49,7 @@ export function classifyAccountNote(note?: string | null, status?: string): Note
     if (OK_NOTE_RE.test(text) && !/(失败|异常|过期|失效|error|timeout|超时|denied|401|403)/i.test(text)) {
         return "ok";
     }
+    if (TRANSIENT_NOTE_RE.test(text)) return "info";
     if (INFO_NOTE_RE.test(text)) return "info";
     return "error";
 }
@@ -164,12 +168,44 @@ export function videoQuotaEmpty(account: MuseAccountInfo, now = Date.now()) {
     return (quota?.extraUsedPct ?? 0) >= 100 || parseMuseTokenCount(quota?.extraLeft) === 0;
 }
 
+export function videoLimitReason(account: MuseAccountInfo, now = Date.now()) {
+    if (videoLimitedToday(account, new Date(now).toLocaleDateString("sv-SE"))) return "今日视频次数已用完";
+    const at = account.weeklyVideoLimitedAt;
+    if (at && at > 0 && at * 1000 <= now && now - at * 1000 <= STALE_QUOTA_MS) return "本周视频次数已用完";
+    if (videoQuotaEmpty(account, now)) return "周额度和赠送额度已用完";
+    return null;
+}
+
+export function groupMuseAccounts<T extends MuseAccountInfo>(accounts: T[], now = Date.now()) {
+    const groups: Record<"available" | "limited" | "unknown" | "offline", T[]> =
+        { available: [], limited: [], unknown: [], offline: [] };
+    for (const account of accounts) {
+        const quota = account.quota;
+        if (!account.ready || account.enabled === false || /工作区暂未分配|未返回 assigned/.test(account.note || "")) {
+            groups.offline.push(account);
+        } else if (videoLimitReason(account, now)) {
+            groups.limited.push(account);
+        } else if (getQuotaFreshness(quota, now).stale ||
+            (!(typeof quota?.weeklyUsedPct === "number" && quota.weeklyUsedPct < 100) && !hasMuseExtraQuota(quota, now))) {
+            groups.unknown.push(account);
+        } else {
+            groups.available.push(account);
+        }
+    }
+    return groups;
+}
+
 export function videoCapacity(accounts: MuseAccountInfo[], now = Date.now()) {
-    const today = new Date(now).toLocaleDateString("sv-SE");
     const ready = accounts.filter(a => a.ready && a.enabled !== false);
-    const daily = ready.filter(a => videoLimitedToday(a, today)).length;
-    const empty = ready.filter(a => !videoLimitedToday(a, today) && videoQuotaEmpty(a, now)).length;
-    return { available: ready.length - daily - empty, daily, empty, ready: ready.length };
+    let daily = 0, weekly = 0, empty = 0;
+    for (const account of ready) {
+        switch (videoLimitReason(account, now)) {
+            case "今日视频次数已用完": daily++; break;
+            case "本周视频次数已用完": weekly++; break;
+            case "周额度和赠送额度已用完": empty++; break;
+        }
+    }
+    return { available: ready.length - daily - weekly - empty, daily, weekly, empty, ready: ready.length };
 }
 
 /** 「剩余 8.9 亿个词元」→ 词元数（用于汇总与排序）。 */
@@ -254,7 +290,7 @@ export function sortMuseAccounts<T extends MuseAccountInfo>(
 ): T[] {
     const rank = (item: T) => {
         if (!item.ready || item.enabled === false) return 2;
-        if (videoLimitedToday(item, new Date(nowMs).toLocaleDateString("sv-SE")) || videoQuotaEmpty(item, nowMs)) return 1;
+        if (videoLimitReason(item, nowMs)) return 1;
         return 0;
     };
     const metric = (item: T) => {

@@ -1,5 +1,5 @@
-export const AUTH_FAILED_MESSAGE = "WorkBuddy 登录态已失效，请重新登录 WorkBuddy 并验证登录，再手动发送原消息。";
-export const PROBE_FAILED_MESSAGE = "未能验证 WorkBuddy，请检查网络和模型可用性后再点「验证登录」。";
+export const AUTH_FAILED_MESSAGE = "WorkBuddy 登录态已失效，请重新登录后再发送原消息。";
+export const PROBE_FAILED_MESSAGE = "本次连接测试未通过，请检查网络和模型是否可用。";
 
 /** 只在 CLI 诊断及错误字段里查找状态码，避免误判正常回答中提到的 HTTP 401。 */
 export function isLoginError(text: string) {

@@ -26,6 +26,38 @@ function referenceRole(node: CanvasAgentSnapshot["nodes"][number]) {
     return node.type === "image" ? "图片参考，职责需结合标题和用户说明确认" : "文字或配置参考";
 }
 
+function canvasCapabilitySummary(snapshot: CanvasAgentSnapshot, selectedNodes: CanvasAgentSnapshot["nodes"]) {
+    const allNodes = snapshot.nodes || [];
+    const counts = allNodes.reduce<Record<string, number>>((result, node) => {
+        result[node.type] = (result[node.type] || 0) + 1;
+        return result;
+    }, {});
+    const selectedTypes = new Set(selectedNodes.map((node) => node.type));
+    const hasVideo = selectedTypes.has("video");
+    const hasImage = selectedTypes.has("image");
+    const hasText = selectedTypes.has("text");
+    const hasConfig = selectedTypes.has("config");
+    const actions = hasVideo
+        ? "参考视频拆镜、角色替换提示、分段复刻、建视频配置、生成视频"
+        : hasImage
+            ? "参考图生图、首帧生视频、商品广告、建视频配置、生成视频"
+            : hasText
+                ? "剧本整理、分镜文案、配音台词、建图/视频配置"
+                : hasConfig
+                    ? "检查配置、补全提示词、核对比例和时长、重试生成"
+                    : "写剧本、做分镜、生成图片、生成视频、配音、字幕、时间线合成";
+    const countText = Object.entries(counts).map(([type, count]) => `${type}${count}`).join("、") || "空画布";
+    return [
+        "\n【画布能力与当前工作流】",
+        `画布「${snapshot.title || "未命名"}」当前节点统计：${countText}。`,
+        `根据当前选中素材，优先可执行：${actions}。`,
+        "画布可以把长剧本拆成不超过 15 秒的 Muse 片段，再连接成时间线，并继续处理配音、配乐、字幕和成片导出。",
+        "画布可以保存生成账号、排队/生成/完成步骤、参考视频拆解和失败原因，后续应优先读取这些记录再重试。",
+        "画布本地负责读取媒体、选择模型、分配 Muse 账号、连接参考素材和提交生成。外接 Agent 只负责理解需求、写剧本/分镜/提示词和提出允许的画布动作。",
+        "如果用户要实际修改或生成，先说明准备执行的动作，再返回允许的 canvas_action，不要声称已经完成。",
+    ].join("\n");
+}
+
 /**
  * 给文字型外接 Agent 的最小画布上下文。
  *
@@ -34,7 +66,7 @@ function referenceRole(node: CanvasAgentSnapshot["nodes"][number]) {
  * 同时不把 blob 地址、storageKey 或其它本地凭证暴露给远端。
  */
 export function externalCanvasContext(snapshot?: CanvasAgentSnapshot) {
-    if (!snapshot?.nodes?.length) return "";
+    if (!snapshot) return "";
     const selected = new Set(snapshot.selectedNodeIds || []);
     const selectedNodes = snapshot.nodes.filter(node => selected.has(node.id));
     const source = selectedNodes.length ? selectedNodes : snapshot.nodes.slice(-16);
@@ -65,9 +97,12 @@ export function externalCanvasContext(snapshot?: CanvasAgentSnapshot) {
             const role = selected.has(node.id) ? "已选参考" : "画布素材";
             return `${index + 1}. ${role} · nodeId=${node.id} · 类型=${node.type} · 标题=${node.title || "未命名"} · 参考职责=${referenceRole(node)} · 尺寸=${dimensions} · 时长=${duration} · 状态=${metadata.status || "未知"}${metadata.model ? ` · 模型=${String(metadata.model).split("::").pop()}` : ""}${account ? ` · 生成账号=${String(account).slice(0, 80)}` : ""}${steps ? ` · 生成步骤=${steps}` : ""}${prompt ? `\n   内容/提示词=${prompt}` : ""}${referenceAnalysis ? `\n   参考素材拆解=${referenceAnalysis}` : ""}`;
         });
-    if (!nodes.length) return "";
+    if (!nodes.length) {
+        return [canvasCapabilitySummary(snapshot, selectedNodes), "当前没有可引用的图片、视频、文字或配置节点。可以先询问用户目标，再创建剧本、分镜或生成配置。"].join("\n");
+    }
     return [
         "\n【当前画布素材上下文】",
+        canvasCapabilitySummary(snapshot, selectedNodes),
         selectedNodes.length ? "以下节点是用户主动选中的参考素材，生成时应按类型分工并通过节点引用使用。" : "用户没有主动选中素材，以下是当前画布最近的素材，仅可作为背景线索。",
         ...nodes,
         "外接 Agent 只能读取以上文字元数据，不能直接看视频像素。不得声称已经逐帧看过视频。需要视觉判断时，应先说明限制，并优先让用户选中素材交给画布本地视觉流程反推。",

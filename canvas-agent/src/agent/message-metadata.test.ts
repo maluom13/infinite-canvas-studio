@@ -85,6 +85,18 @@ test("oversized image previews are rejected instead of silently dropped", async 
     );
 });
 
+test("ordinary file attachments are persisted with their content type", async (context) => {
+    const fixture = await createFixture(context);
+    const metadata = await fixture.store.recordPending("message-file", {
+        attachments: [{ id: "doc-1", name: "说明.txt", type: "text/plain", size: 5, url: "data:text/plain;base64,aGVsbG8=" }],
+    });
+    const match = metadata?.attachments?.[0].url.match(/^agent-asset:([a-f0-9]{64})\/([a-f0-9]{64}\.txt)$/);
+    assert.ok(match);
+    const asset = await fixture.reopen().readAsset(match[1], match[2]);
+    assert.equal(asset?.contentType, "text/plain");
+    assert.equal(asset?.data.toString(), "hello");
+});
+
 async function createFixture(context: TestContext, initialize = true) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-agent-message-metadata-"));
     context.after(() => fs.rm(root, { recursive: true, force: true }));

@@ -198,6 +198,9 @@ test("外接 Agent 会收到选中素材的可验证元数据，并被约束为�
         ],
     } as Parameters<typeof externalCanvasContext>[0];
     const context = externalCanvasContext(snapshot);
+    assert.match(context, /画布能力与当前工作流/);
+    assert.match(context, /参考视频拆镜/);
+    assert.match(context, /画布本地负责读取媒体/);
     assert.match(context, /已选参考/);
     assert.match(context, /1080×1080/);
     assert.match(context, /10\.0秒/);
@@ -209,6 +212,15 @@ test("外接 Agent 会收到选中素材的可验证元数据，并被约束为�
     assert.match(prompt, /一个连续动作/);
     assert.match(prompt, /film_workflow/);
     assert.match(prompt, /原始视频/);
+});
+
+test("空画布也会告诉外接 Agent 能做什么，而不是返回空上下文", () => {
+    const context = externalCanvasContext({
+        projectId: "empty", title: "新画布", viewport: { x: 0, y: 0, k: 1 }, selectedNodeIds: [], connections: [], nodes: [],
+    } as Parameters<typeof externalCanvasContext>[0]);
+    assert.match(context, /画布能力与当前工作流/);
+    assert.match(context, /写剧本、做分镜、生成图片、生成视频/);
+    assert.match(context, /当前没有可引用的图片/);
 });
 
 test("外接 Agent 会读取本地参考视频拆解和生成账号步骤", () => {

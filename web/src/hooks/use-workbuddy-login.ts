@@ -32,7 +32,7 @@ export function useWorkbuddyLogin() {
                 setAgentState({
                     workbuddyStatus: {
                         ...previous, installed: true, loggedIn: false, verified: false, loginUrl: page.url,
-                        error: page.hint || "请在 WorkBuddy 登录页完成扫码，再点「验证登录」。",
+                        error: page.hint || "请完成扫码，返回画布后会自动检查登录记录。",
                     },
                 });
                 if (page.url) {
@@ -46,8 +46,10 @@ export function useWorkbuddyLogin() {
             if (!current()) return;
             const next = workbuddyStatus(data, previous, action === "verify");
             setAgentState({ workbuddyStatus: next });
-            if (action === "verify" && next.verified) message.success("WorkBuddy 登录验证通过");
-            else if (action === "verify" && !next.error) message.warning("尚未验证成功，请确认扫码完成后再试。");
+            if (action !== "verify") return;
+            if (next.error) message.warning(next.error);
+            else if (next.verified) message.success("WorkBuddy 连接正常");
+            else message.warning("连接测试未通过，请确认扫码完成后再试。");
         } catch (error) {
             if (!current()) return;
             if (action !== "refresh") message.error(error instanceof Error ? error.message : t("agent.workbuddy.readFailed"));

@@ -14,6 +14,8 @@ import { accountRequest, readRelayAccount, type RelayAccount } from "@/services/
 import { chooseHandle, loadHandle, saveHandle, supportsAccountHandle, type AccountHandle } from "@/lib/agent/relay-file";
 
 const quickPrompts = {
+    inspect: "先查当前画布，用中文汇报：当前画布标题、节点类型和数量、选中的素材、每个素材的用途、正在生成或失败的任务、生成账号和阶段，以及下一步最适合走的工作流。只检查，不生成、不修改。",
+    operator: "请做一次画布运营体检：根据当前画布判断它现在能做什么、哪些流程已经具备、哪些节点或任务有问题、如何用最少步骤继续完成目标。先给出检查结果和建议，不要生成、不修改。",
     video: "请为以下内容写一段可直接用于视频生成的提示词。写清主体、连续动作、机位、光线和收尾，不添加未提供的卖点。",
     storyboard: "请把以下内容拆成衔接自然、景别不同的分镜，逐镜写清时长、画面和动作。",
 };
@@ -90,6 +92,12 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
     const [error, setError] = useState("");
     const [busy, setBusy] = useState("");
     const controller = useRef<AbortController | null>(null);
+    const draftRef = useRef(draft);
+    const historyRef = useRef(history);
+    const followUpQueueRef = useRef<string[]>([]);
+    const [queuedFollowUps, setQueuedFollowUps] = useState(0);
+    draftRef.current = draft;
+    historyRef.current = history;
     const address = { magpie, url: local ? endpoint : url, key: local ? token : key, model };
     const name = magpie ? "Magpie" : local ? "Antigravity" : "反代";
 
@@ -147,17 +155,34 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
     function cancel() {
         controller.current?.abort();
         controller.current = null;
+        followUpQueueRef.current = [];
+        setQueuedFollowUps(0);
         setBusy("");
+        setNotice("已停止当前外接智能体任务，未发送排队引导。");
     }
 
     async function run(action: "refresh" | "login" | "models" | "test" | "send", file?: File, handle?: AccountHandle) {
+        const requestDraft = action === "send" ? draftRef.current : draft;
+        // 外接接口通常是一次一请求，无法把文字注入已经发出的 HTTP 请求。
+        // 运行中输入不再被丢弃，而是排队到同一段对话的下一轮，自动带上上一轮回复。
+        if (action === "send" && controller.current) {
+            const followUpText = requestDraft.trim();
+            if (!followUpText) return;
+            followUpQueueRef.current.push(followUpText);
+            setQueuedFollowUps(followUpQueueRef.current.length);
+            draftRef.current = "";
+            setDraft("");
+            setNotice(`已加入后续引导，当前回复完成后自动发送（排队 ${followUpQueueRef.current.length} 条）`);
+            return;
+        }
         if (controller.current) return;
         if (action === "send") {
             if (proposal) return;
             setNotice("正在请求外接智能体…");
-            const direct = followUp(draft, answer);
+            const direct = followUp(requestDraft, answer);
             if (direct) {
                 setDraft("");
+                draftRef.current = "";
                 setOpen(false);
                 requestAction(direct);
                 return;
@@ -209,7 +234,7 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
                 return;
             }
             const lines: ChatLine[] = action === "test" ? [{ role: "user", content: "只回复 OK" }]
-                : [...compactAgentHistory(history), { role: "user", content: draft.trim() }];
+                : [...compactAgentHistory(historyRef.current), { role: "user", content: requestDraft.trim() }];
             const input = action === "send" && snapshot ? agentInput(lines, snapshot) : lines;
             const reply = credential ? (await accountRequest(credential, signal, { model, messages: input })).reply
                 : await sendExternalChat(address, local, input, signal);
@@ -217,10 +242,13 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
             if (action === "send") {
                 const plan = snapshot && parseProposal(reply);
                 setProposal(plan);
-                const creative = plan?.text || creativeText(draft, reply);
+                const creative = plan?.text || creativeText(requestDraft, reply);
                 if (creative) setAnswer(creative);
-                setHistory([...lines, { role: "assistant", content: plan?.text || reply.replace(/<\/?draft>/gi, "") }]);
+                const nextHistory: ChatLine[] = [...lines, { role: "assistant", content: plan?.text || reply.replace(/<\/?draft>/gi, "") }];
+                historyRef.current = nextHistory;
+                setHistory(nextHistory);
                 setDraft("");
+                draftRef.current = "";
                 setOpen(false);
             } else message.success(name + " 已收到模型回复");
             if (relay) {
@@ -242,6 +270,14 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
             if (controller.current === request) {
                 controller.current = null;
                 setBusy("");
+                const next = followUpQueueRef.current.shift();
+                setQueuedFollowUps(followUpQueueRef.current.length);
+                if (next) {
+                    draftRef.current = next;
+                    setDraft(next);
+                    setNotice(`正在发送后续引导${followUpQueueRef.current.length ? `，剩余 ${followUpQueueRef.current.length} 条` : ""}…`);
+                    window.setTimeout(() => { void run("send"); }, 0);
+                }
             }
         }
     }
@@ -379,11 +415,13 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
             <span className="text-xs leading-5" style={muted}>例如「生成一段 15 秒的练武视频」。已有提示词时，直接说「生成视频」即可沿用最近的创作稿。</span>
             <span className="text-xs leading-5" style={muted}>快捷按钮会带入选中文字或配置中的提示词。图片和视频请用文字描述，确认后再发送。</span>
             {!draft.trim() && <div className="flex flex-wrap gap-2">
+                <Button size="small" onClick={() => preparePrompt(quickPrompts.inspect)}>查画布</Button>
+                <Button size="small" onClick={() => preparePrompt(quickPrompts.operator)}>运营体检</Button>
                 <Button size="small" onClick={() => preparePrompt(quickPrompts.video)}>写视频提示词</Button>
                 <Button size="small" onClick={() => preparePrompt(quickPrompts.storyboard)}>拆分镜</Button>
             </div>}
         </div>}
-        {notice && <div role="status" className="text-xs break-words">{notice}
+        {notice && <div role="status" className="text-xs break-words">{notice}{queuedFollowUps > 0 ? ` · 后续引导排队 ${queuedFollowUps} 条` : ""}
             {task?.status === "loading" ? " · 生成中" : task?.status === "error" ? " · " + (task.errorDetails || "生成失败，请查看节点") : task?.status === "success" ? " · 已完成" : ""}
         </div>}
         {(selectedMedia.length > 0 || refs.length > 0) && <Checkbox checked={refs.length > 0} disabled={disabled}
@@ -403,7 +441,9 @@ function ChatSession({ local, active, magpie = false, relay }: { local: boolean;
         {needsFile && <Button size="small" type="primary" disabled={disabled} onClick={() => { setOpen(true); void pickAccount(Boolean(savedFile)); }}>{savedFile ? "恢复账号后继续" : "选择账号后继续"}</Button>}
         <div className="shrink-0" ref={editor}>
             <AgentChatComposer external theme={theme} prompt={draft} sending={Boolean(busy)} onStop={cancel}
-                blockSubmit={!ready || missingSubject || disabled || Boolean(proposal)}
+                allowWhileSending={busy === "send"}
+                runningHint="当前外接智能体仍在运行。发送内容后会在当前回复完成后自动继续引导。"
+                blockSubmit={!ready || missingSubject || (disabled && busy !== "send") || Boolean(proposal)}
                 placeholder="让 Agent 操作画布，例如「生成一段练武视频」"
                 onPromptChange={value => { setDraft(value); setError(""); }} onSubmit={() => void run("send")}
                 confirmTools={confirmTools} onConfirmToolsChange={value => useAgentStore.getState().setAgentState({ confirmTools: value })}

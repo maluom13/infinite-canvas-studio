@@ -24,7 +24,7 @@ import { useWorkbuddyLogin } from "@/hooks/use-workbuddy-login";
 import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentModel, type AgentPendingApproval, type AgentPendingToolCall, type AgentPermissionMode, type AgentReasoningEffort, type AgentThreadSummary, type AgentWorkbuddyThreadSummary } from "@/stores/use-agent-store";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
-import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, postCodexApproval, postState, postToolResult } from "@/services/api/canvas-agent";
+import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, postCodexApproval, postState, postToolResult, steerCodexTurn } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
 import { AgentConnectView } from "./agent-connect-view";
@@ -66,6 +66,8 @@ import {
     type AgentEventPayload,
 } from "./agent-event-formatters";
 import { AgentHistoryView } from "./agent-history-view";
+import { workbuddyProgressAfter, workbuddyToolMessage } from "./agent-chat-history";
+import type { WorkbuddyProgress } from "@/stores/use-agent-store";
 import { AgentLogView } from "./agent-log-view";
 import { AgentPanelTabs } from "./agent-panel-tabs";
 import { CanvasTargetBadge, RetryFailedButton } from "./canvas-target-badge";
@@ -86,12 +88,12 @@ type AgentWorkspace = { workspacePath: string; activeThreadId?: string };
 type AgentThreadsResponse = { ok?: boolean; workspace?: AgentWorkspace; conversation?: AgentConversationState; data?: AgentThreadSummary[] };
 type AgentThreadResponse = { ok?: boolean; workspace?: AgentWorkspace; conversation?: AgentConversationState; thread?: AgentThreadSummary; messages?: AgentChatItem[]; settledTurnIds?: string[]; historyReady?: boolean };
 type AgentWorkspaceResponse = { ok?: boolean; workspace?: AgentWorkspace; conversation?: AgentConversationState };
-type AgentTurnResponse = { ok?: boolean; threadId?: string };
+type AgentTurnResponse = { ok?: boolean; threadId?: string; queued?: boolean; delivery?: "started" | "steering" | "queued" };
 type AgentModelsResponse = { ok?: boolean; data?: AgentModel[] };
 type AgentCodexState = { busy?: boolean; threadId?: string; turnId?: string };
-type AgentHelloEvent = { ok?: boolean; protocolVersion?: number; clientId?: string; workspace?: { activeThreadId?: string }; conversation?: AgentConversationState; codex?: AgentCodexState; pendingApprovals?: AgentPendingApproval[] };
+type AgentHelloEvent = { ok?: boolean; protocolVersion?: number; clientId?: string; workspace?: { activeThreadId?: string }; conversation?: AgentConversationState; codex?: AgentCodexState; workbuddy?: WorkbuddyProgress; pendingApprovals?: AgentPendingApproval[] };
 type AgentWorkspaceEvent = { activeThreadId?: string; threadId?: string; sourceClientId?: string; emptyThread?: boolean; draftThread?: boolean; conversation?: AgentConversationState };
-type AgentChatEvent = { threadId?: string; turnId?: string; sourceClientId?: string; replayed?: boolean; message?: AgentChatItem };
+type AgentChatEvent = { agent?: string; threadId?: string; turnId?: string; sourceClientId?: string; replayed?: boolean; message?: AgentChatItem };
 type AgentBootstrapEvent = { type?: "codex.preparing" | "codex.prepare_failed" | "mcp.startup" | "mcp.complete"; phase?: "preheat" | "runtime"; threadId?: string; name?: string; status?: "starting" | "ready" | "failed" | "cancelled"; error?: string | null; failureReason?: string | null };
 type AgentClientGlobal = typeof globalThis & { __infiniteCanvasAgentClientIdPromise?: Promise<string> };
 
@@ -190,6 +192,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const workbuddyMessages = useAgentStore((state) => state.workbuddyMessages);
     const workbuddyThreads = useAgentStore((state) => state.workbuddyThreads);
     const workbuddyThreadId = useAgentStore((state) => state.workbuddyThreadId);
+    const workbuddyProgress = useAgentStore((state) => state.workbuddyProgress);
     const canvasContextRef = useRef<AgentCanvasContext | null>(useAgentStore.getState().canvasContext);
     const confirmToolsRef = useRef(confirmTools);
     const pendingToolRef = useRef<AgentPendingToolCall | null>(null);
@@ -198,6 +201,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const errorLoggedRef = useRef(false);
     const attachmentUrlsRef = useRef(new Set<string>());
     const clientIdRef = useRef("");
+    const tokenRecoveryRef = useRef("");
     const [clientReady, setClientReady] = useState(false);
     const loadThreadsSequenceRef = useRef(0);
     const threadMessagesRef = useRef(new Map<string, AgentChatItem[]>());
@@ -356,6 +360,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     useEffect(() => {
         if (!clientReady || !enabled || !token.trim()) return;
+        // 每次建立新的 SSE 连接都允许重新探测本机 Agent 的令牌。
+        // 服务重启或令牌轮换后，不能沿用上一轮连接的恢复标记。
+        tokenRecoveryRef.current = "";
         localStorage.setItem("canvas-agent-url", endpoint);
         localStorage.setItem("canvas-agent-token", token);
         const clientId = clientIdRef.current;
@@ -404,7 +411,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 connected: true,
                 activity: pendingApprovals.length ? rt("awaitingApproval") : busy ? rt("codexRunning") : rt("connected"),
                 waiting: busy,
-                sending: false,
+                workbuddyProgress: hello.workbuddy ?? { queue: [] },
+                sending: Boolean(hello.workbuddy?.running || hello.workbuddy?.queue.length),
                 connectError: "",
                 silentConnect: false,
                 fragmentBootstrap: false,
@@ -524,6 +532,15 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             const data = parseEventData<AgentChatEvent>(event);
             if (!data?.message) return;
             enqueueEvent(() => {
+                if (data.agent === "workbuddy") {
+                    const row = data.message!;
+                    const state = useAgentStore.getState();
+                    const id = row.clientMessageId;
+                    if (id && data.threadId === state.workbuddyThreadId && !state.workbuddyMessages.some((message) => message.id === id)) {
+                        pushWorkbuddyMessage({ ...row, id, itemId: id });
+                    }
+                    return;
+                }
                 if (!isCurrentThreadEvent(data)) return;
                 if (!registerLiveAgentTurn(data, authoritativeHistoryTurnsRef.current, liveTurnKeysRef.current)) return;
                 const current = useAgentStore.getState();
@@ -554,15 +571,29 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             if (!data) return;
             enqueueEvent(() => {
                 // WorkBuddy 的错误事件不带 agent 字段，按当前引擎路由，否则会落进 Codex 会话且输入框一直停在运行中。
-                if (data.agent === "workbuddy" || (!data.agent && readAgentEngine() === "workbuddy")) return handleAgentEvent({ ...data, agent: "workbuddy" });
+                if (data.agent === "workbuddy" || (!data.agent && readAgentEngine() === "workbuddy")) return handleAgentEvent({ ...data, agent: "workbuddy", type: "agent_error" });
                 if (!isCurrentThreadEvent(data)) return;
                 if (!registerLiveAgentTurn(data, authoritativeHistoryTurnsRef.current, liveTurnKeysRef.current)) return;
                 showAgentError(data.message, data, !data.replayed);
             });
         });
-        source.onerror = () => {
+        source.onerror = async () => {
             if (disposed || protocolRejected) return;
             const wasConnected = connectedRef.current;
+            // 页面可能保留了服务重启前的旧 token。对本机 Agent 先读取一次受保护的
+            // /config，拿到新 token 后让 effect 自动重建 SSE，避免用户手动刷新页面。
+            if (!wasConnected && isLocalAgentEndpoint(endpoint) && tokenRecoveryRef.current !== endpoint) {
+                tokenRecoveryRef.current = endpoint;
+                const refreshed = await discoverAgentConfig(endpoint);
+                if (disposed || !isCurrentConnection()) return;
+                if (refreshed?.token && refreshed.token !== token) {
+                    source.close();
+                    localStorage.setItem("canvas-agent-url", endpoint);
+                    localStorage.setItem("canvas-agent-token", refreshed.token);
+                    setAgentState({ token: refreshed.token, enabled: true, connected: false, waiting: false, sending: false, activity: rt("connecting"), connectError: "", silentConnect: true, pendingTool: null, pendingApprovals: [] });
+                    return;
+                }
+            }
             const silent = useAgentStore.getState().silentConnect && !wasConnected;
             const text = rt(wasConnected ? "connectionLostDescription" : "connectionFailedDescription");
             if (!errorLoggedRef.current || wasConnected) {
@@ -577,6 +608,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 connected: false,
                 waiting: false,
                 sending: false,
+                workbuddyProgress: { queue: [] },
                 connectError: silent ? "" : text,
                 silentConnect: false,
                 fragmentBootstrap: false,
@@ -638,14 +670,21 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         if (connected) void runWorkbuddy("refresh");
     }, [connected, endpoint, token, runWorkbuddy]);
 
-    // 被动刷新只查看记录，只有用户点击「验证登录」才发起模型请求。
+    // 扫码回到画布时立即读取本机记录，不自动发送模型测试消息。
     useEffect(() => {
-        if (!connected || !workbuddyStatus || workbuddyStatus.loggedIn || workbuddyVerifying) return;
-        const timer = window.setInterval(() => {
+        if (!connected || !workbuddyStatus || workbuddyStatus.loggedIn || workbuddyVerifying || workbuddyLoginBusy) return;
+        const refresh = () => {
             if (document.visibilityState === "visible") void runWorkbuddy("refresh");
-        }, 60_000);
-        return () => window.clearInterval(timer);
-    }, [connected, workbuddyStatus, workbuddyVerifying, runWorkbuddy]);
+        };
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", refresh);
+        const timer = window.setInterval(refresh, 60_000);
+        return () => {
+            window.removeEventListener("focus", refresh);
+            document.removeEventListener("visibilitychange", refresh);
+            window.clearInterval(timer);
+        };
+    }, [connected, workbuddyStatus, workbuddyVerifying, workbuddyLoginBusy, runWorkbuddy]);
 
     useEffect(() => {
         if (!connected) return;
@@ -726,7 +765,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             return;
         }
         const messageId = createId();
-        const userText = text || rt(files.length ? "imagesSent" : "canvasReferencesSent", { count: files.length || effectiveReferences.length });
+        const userText = text || rt(files.length ? "attachmentsSent" : "canvasReferencesSent", { count: files.length || effectiveReferences.length });
         const messageReferences: AgentCanvasReference[] = await Promise.all(effectiveReferences.map(async ({ nodeId, label, title, kind, previewUrl, text }) => {
             const image = referenceImages.find((item) => item.id === `canvas:${nodeId}`);
             return { nodeId, label, title, kind, previewUrl: image ? (await createMessageAttachmentMetadata(image)).url : previewUrl, text };
@@ -760,6 +799,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         threadId,
                         permissionMode,
                         model,
+                        attachments: requestFiles.map(({ id, name, type, size, width, height, dataUrl }) => ({ id, name, type, size, width, height, dataUrl })),
                     }),
                 })
                 : await fetchAgentJson<AgentTurnResponse>(endpoint, token, "/agent/codex/turn", {
@@ -817,8 +857,44 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         }
     };
 
+    const sendSteer = async () => {
+        const current = useAgentStore.getState();
+        const text = current.prompt.trim();
+        const files = current.attachments;
+        if (!current.connected || !current.waiting || !text && !files.length || !current.activeThreadId || !current.activeTurnId) return;
+        const messageId = createId();
+        const messageText = text || rt("attachmentsSent", { count: files.length });
+        setAgentState({ prompt: "", attachments: [], activity: rt("sending") });
+        addMessage({ id: messageId, itemId: `steer:${messageId}`, clientMessageId: messageId, threadId: current.activeThreadId, turnId: current.activeTurnId, role: "user", text: messageText, attachments: files });
+        try {
+            await steerCodexTurn(endpoint, token, {
+                prompt: text || "请结合附件继续当前任务。",
+                messageText,
+                messageId,
+                clientId: clientIdRef.current,
+                threadId: current.activeThreadId,
+                turnId: current.activeTurnId,
+                attachments: files.map(({ id, name, type, size, width, height, dataUrl }) => ({ id, name, type, size, width, height, dataUrl })),
+            });
+            files.forEach((item) => { URL.revokeObjectURL(item.url); attachmentUrlsRef.current.delete(item.url); });
+            addEventLog(rt("sendTask"), `引导当前任务 · ${compactText(messageText)}`);
+        } catch (error) {
+            setAgentState({ prompt: text, attachments: files, activity: rt("sendFailed") });
+            addMessage({ role: "error", title: rt("sendFailed"), text: error instanceof Error ? error.message : rt("sendFailed") });
+        }
+    };
+
+    const sendPromptOrSteer = async () => {
+        const current = useAgentStore.getState();
+        if (current.waiting) return await sendSteer();
+        // 初次提交尚未返回时不要把普通消息误判成引导请求。
+        // 等当前 turn 进入 waiting 后，输入框会自动切换为引导模式。
+        if (current.sending) return;
+        return await sendPrompt();
+    };
+
     const stopTurn = async (engine?: "workbuddy") => {
-        if (!connected || (!sending && !waiting)) return;
+        if (!connected || (!sending && !waiting && !(engine === "workbuddy" && workbuddyProgress.running))) return;
         setAgentState({ activity: rt("stopping") });
         try {
             if ((engine || readAgentEngine()) === "workbuddy") await fetchAgentJson(endpoint, token, "/agent/workbuddy/interrupt", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
@@ -832,13 +908,13 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
 
     const addAttachments = async (files: FileList | File[] | null) => {
         if (!files) return;
-        const images = Array.from(files).filter((file) => file.type.startsWith("image/"));
+        const selectedFiles = Array.from(files).filter((file) => file.size > 0);
         const prev = useAgentStore.getState().attachments;
         try {
             const next = await Promise.all(
-                images.slice(0, Math.max(0, MAX_ATTACHMENTS - prev.length)).map(async (file) => {
+                selectedFiles.slice(0, Math.max(0, MAX_ATTACHMENTS - prev.length)).map(async (file) => {
                     const dataUrl = await readDataUrl(file);
-                    const meta = await readImageMeta(dataUrl);
+                    const meta = file.type.startsWith("image/") ? await readImageMeta(dataUrl) : { width: 0, height: 0 };
                     const url = URL.createObjectURL(file);
                     attachmentUrlsRef.current.add(url);
                     return { id: createId(), name: file.name, type: file.type, size: file.size, width: meta.width, height: meta.height, url, dataUrl };
@@ -850,12 +926,12 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                     URL.revokeObjectURL(item.url);
                     attachmentUrlsRef.current.delete(item.url);
                 });
-                addMessage({ role: "error", title: rt("imageTooLarge"), text: rt("imageLimit") });
+                addMessage({ role: "error", title: rt("attachmentTooLarge"), text: rt("attachmentLimit") });
                 return;
             }
             if (next.length) setAgentState({ attachments: merged });
         } catch (error) {
-            addMessage({ role: "error", title: rt("imageReadFailed"), text: error instanceof Error ? error.message : rt("imageReadFailed") });
+            addMessage({ role: "error", title: rt("attachmentReadFailed"), text: error instanceof Error ? error.message : rt("attachmentReadFailed") });
         }
     };
 
@@ -1062,6 +1138,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         threadOperationRef.current = 0;
         setAgentState({
             messages: [],
+            workbuddyProgress: { queue: [] },
             tokenUsage: null,
             threads: [],
             activeThreadId: "",
@@ -1181,7 +1258,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     /** WorkBuddy 对话记录独立存放，不与 Codex 会话混在一起。 */
     const pushWorkbuddyMessage = (item: Omit<AgentChatItem, "id"> & { id?: string }) => {
         const text = normalizeText(item.text);
-        if (!text) return;
+        if (!text && item.role !== "tool") return;
         const current = useAgentStore.getState();
         const itemId = item.itemId || item.id || createId();
         const next: AgentChatItem = { ...item, id: item.id || itemId, itemId, text, threadId: current.workbuddyThreadId || WORKBUDDY_THREAD_ID };
@@ -1198,13 +1275,34 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         const item = event.item;
         const turnId = String(event.turnId || event.turn_id || "");
         const eventThreadId = String(event.thread_id || event.threadId || "");
-        const activeThreadId = useAgentStore.getState().workbuddyThreadId;
-        const sameThread = !eventThreadId || !activeThreadId || eventThreadId === activeThreadId;
-        // 会话内容只写进当前会话；但开始/结束要放行，否则切走会话后 sending 永远复位不了
-        if (!sameThread && !["turn.started", "turn.completed", "agent_done"].includes(String(event.type))) return;
         const current = useAgentStore.getState();
+        const activeThreadId = current.workbuddyThreadId;
+        const sameThread = !eventThreadId || eventThreadId === activeThreadId;
+        const previous = current.workbuddyProgress;
+        const progress = workbuddyProgressAfter(previous, event);
+        if (progress !== previous) setAgentState({ workbuddyProgress: progress });
+        // 旧轮的结束事件不能清空下一轮的运行状态，也不能写进另一个会话。
+        if (previous.running && progress.running === previous.running && ["turn.completed", "agent_done", "agent_error"].includes(String(event.type))) return;
+        if (!sameThread && !["turn.started", "turn.completed", "agent_done", "agent_error"].includes(String(event.type))) return;
+        if (event.type === "turn.steer" && event.messageId) {
+            const labels: Record<string, string> = {
+                accepted: "已接入本轮",
+                queued: "本轮已收尾，排队续接",
+                stopped: "任务已停止，补充未确认",
+                unconfirmed: "未收到引导确认，请核对结果",
+            };
+            if (event.status === "accepted" && !progress.running?.accepted.includes(event.messageId)) return;
+            patchWorkbuddyMessage(event.messageId, { deliveryLabel: labels[event.status || ""], ...(event.status === "accepted" ? { turnId: progress.running?.turnId } : {}) });
+            return;
+        }
         if (event.type === "turn.started") {
+            if (sameThread && event.messageId) patchWorkbuddyMessage(event.messageId, { deliveryLabel: undefined, turnId });
             setAgentState({ sending: true, waiting: false, activity: rt("sending") });
+            return;
+        }
+        if (event.type === "turn.queued") {
+            if (event.messageId) patchWorkbuddyMessage(event.messageId, { deliveryLabel: "已排队，下一轮处理" });
+            setAgentState({ sending: true, waiting: false, activity: rt("workbuddyQueued") });
             return;
         }
         if (event.type === "item.updated" && item?.type === "agent_message") {
@@ -1218,36 +1316,30 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             const id = String(item.id || `${turnId}:text`);
             const text = stringText(item.text);
             if (!event.replayed && /^401 Unauthorized$/i.test(text.trim())) {
-                setAgentState({ workbuddyStatus: { installed: true, loggedIn: false, error: "WorkBuddy 登录态已失效，请重新登录后验证。" } });
+                setAgentState({ workbuddyStatus: { installed: true, loggedIn: false, error: "WorkBuddy 登录态已失效，请重新登录后再发送。" } });
                 return;
             }
             if (current.workbuddyMessages.some((message) => message.id === id)) patchWorkbuddyMessage(id, { text, streamId: undefined });
             else pushWorkbuddyMessage({ id, itemId: id, turnId, role: "assistant", title: "WorkBuddy", text });
             return;
         }
-        if (event.type === "item.started" && item?.type === "dynamic_tool_call") {
+        if ((event.type === "item.started" || event.type === "item.completed") && item?.type === "dynamic_tool_call") {
             const id = String(item.id || createId());
-            pushWorkbuddyMessage({ id, itemId: id, turnId, role: "tool", title: stringText(item.tool) || stringText(item.server) || "tool", text: stringText(item.server), detail: item.arguments });
-            return;
-        }
-        if (event.type === "item.completed" && item?.type === "dynamic_tool_call") {
-            const id = String(item.id || "");
-            const failed = item.status === "failed";
-            const text = stringText(item.result);
-            if (id && current.workbuddyMessages.some((message) => message.id === id)) patchWorkbuddyMessage(id, { text: text || (failed ? rt("processingFailed") : ""), meta: failed ? "failed" : "done", detail: item.result });
-            else if (text) pushWorkbuddyMessage({ id: id || createId(), turnId, role: "tool", title: stringText(item.tool), text });
+            const activity = workbuddyToolMessage(item, event.type === "item.completed");
+            if (item.tool?.startsWith("canvas_")) activity.title = toolName(item.tool);
+            pushWorkbuddyMessage(scopeChatItem({ id, itemId: id, role: "tool", ...activity }, eventThreadId || activeThreadId || WORKBUDDY_THREAD_ID, turnId));
             return;
         }
         if (event.type === "agent_error") {
             const text = stringText(event.message);
             if (!event.replayed && /登录态(?:不可用|已失效)|Authentication required|登录凭据|401 Unauthorized/i.test(text)) setAgentState({ workbuddyStatus: { installed: true, loggedIn: false, error: text } });
-            setAgentState({ sending: false, waiting: false, activity: rt("processingFailed") });
-            pushWorkbuddyMessage({ id: `${turnId}:error`, turnId, role: "error", title: rt("processingFailed"), text });
+            setAgentState({ sending: progress.queue.length > 0, waiting: false, activity: rt("processingFailed") });
+            if (sameThread) pushWorkbuddyMessage({ id: `${turnId}:error`, turnId, role: "error", title: rt("processingFailed"), text });
             return;
         }
         if (event.type === "turn.completed" || event.type === "agent_done") {
             const failed = event.status === "failed" || Boolean(event.error?.message);
-            setAgentState({ sending: false, waiting: false, activity: rt(failed ? "processingFailed" : "connected") });
+            setAgentState({ sending: progress.queue.length > 0, waiting: false, activity: rt(failed ? "processingFailed" : "connected") });
             if (!failed && !event.replayed && event.type === "turn.completed" && !current.workbuddyStatus?.verified) void runWorkbuddy("refresh");
             if (failed) {
                 const reason = stringText(event.error?.message);
@@ -1266,13 +1358,15 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     const loadWorkbuddyThreads = useCallback(async (preferredId = ""): Promise<AgentWorkbuddyThreadSummary[] | null> => {
         if (!connectedRef.current && !useAgentStore.getState().connected) return null;
         try {
+            const requested = useAgentStore.getState().workbuddyThreadId;
             const data = await fetchAgentJson<{ data?: AgentWorkbuddyThreadSummary[] }>(endpoint, token, "/agent/workbuddy/threads");
             const list = data.data || [];
             setAgentState({ workbuddyThreads: list });
-            const current = preferredId || useAgentStore.getState().workbuddyThreadId;
+            if (requested !== useAgentStore.getState().workbuddyThreadId) return null;
+            const current = preferredId || requested;
             const active = list.some((item) => item.id === current) ? current : list[0]?.id || "";
             if (active !== current) {
-                setAgentState({ workbuddyThreadId: active });
+                setAgentState({ workbuddyThreadId: active, workbuddyMessages: [] });
                 if (active) localStorage.setItem("canvas-workbuddy-thread", active);
                 else localStorage.removeItem("canvas-workbuddy-thread");
             }
@@ -1286,7 +1380,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     /** 切到某个 WorkBuddy 历史会话，并从服务端载入消息。 */
     const openWorkbuddyThread = useCallback(async (threadId: string, open = true) => {
         if (open) setAgentState({ activeTab: "workbuddy" });
-        setAgentState({ workbuddyThreadId: threadId });
+        if (useAgentStore.getState().workbuddyThreadId !== threadId) setAgentState({ workbuddyThreadId: threadId, workbuddyMessages: [] });
         if (threadId) localStorage.setItem("canvas-workbuddy-thread", threadId);
         else localStorage.removeItem("canvas-workbuddy-thread");
         if (!threadId) {
@@ -1297,9 +1391,21 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             const data = await fetchAgentJson<{ thread?: { messages?: Array<{ id: string; role: string; text: string }> } }>(endpoint, token, `/agent/workbuddy/threads/${encodeURIComponent(threadId)}`);
             const items = (data.thread?.messages || []).map((message) => ({ id: message.id, itemId: message.id, threadId, role: message.role === "user" ? "user" : "assistant", title: message.role === "user" ? "" : "WorkBuddy", text: message.text } as AgentChatItem));
             const state = useAgentStore.getState();
-            // 请求期间用户可能已经切会话或开始发送，别用旧结果覆盖新状态
-            if (state.workbuddyThreadId !== threadId || state.sending) return;
-            setAgentState({ workbuddyMessages: items });
+            if (state.workbuddyThreadId !== threadId) return;
+            const { running, queue } = state.workbuddyProgress;
+            const active = running?.threadId === threadId ? running : undefined;
+            const queued = new Set(queue.filter((q) => q.threadId === threadId).map((q) => q.messageId));
+            // 重连和切回对话时，历史里只有用户消息与最终回复。保留本轮的附件和正在流式更新的内容。
+            const live = new Map(state.workbuddyMessages.filter((m) => m.threadId === threadId && (m.turnId && m.turnId === active?.turnId || m.clientMessageId && !m.turnId)).map((m) => [m.id, m]));
+            const history = items.map((item) => {
+                const row = live.get(item.id) ?? item;
+                live.delete(item.id);
+                if (active?.messageId === item.id) return { ...row, turnId: active.turnId, deliveryLabel: undefined };
+                if (active?.accepted.includes(item.id)) return { ...row, turnId: active.turnId, deliveryLabel: "已接入本轮" };
+                if (queued.has(item.id)) return { ...row, deliveryLabel: "已排队，下一轮处理" };
+                return row;
+            });
+            setAgentState({ workbuddyMessages: [...history, ...live.values()] });
         } catch (error) {
             addEventLog(rt("historyReadFailed"), error);
         }
@@ -1330,7 +1436,6 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     // 连上后恢复 WorkBuddy 历史：选中上次的会话并载入消息，刷新页面也不丢
     useEffect(() => {
         if (!connected) return;
-        if (useAgentStore.getState().sending) return;
         void (async () => {
             const list = await loadWorkbuddyThreads();
             if (!list) return;
@@ -1343,9 +1448,12 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     /** 发送一条 WorkBuddy 对话（固定走 WorkBuddy 引擎）。 */
     const sendWorkbuddyPrompt = async () => {
         const text = prompt.trim();
-        if (!text) return;
+        const files = useAgentStore.getState().attachments;
+        if (!text && !files.length) return;
         const state = useAgentStore.getState();
-        if (!state.connected || state.sending || state.waiting || state.workbuddyStatus?.loggedIn === false || ["login", "verify"].includes(state.workbuddyRequest?.action || "")) return;
+        if (!state.connected || state.workbuddyStatus?.loggedIn === false || ["login", "verify"].includes(state.workbuddyRequest?.action || "")) return;
+        // 是否接入本轮以服务端的引导回执为准，不能把本地发送成功当成模型确认。
+        const queued = state.sending || state.waiting || Boolean(state.workbuddyProgress.running);
         const messageId = createId();
         // 没有活动会话时先开一个，服务端会按这个 id 归档历史
         const threadId = state.workbuddyThreadId || `wb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1362,18 +1470,28 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             .map((node) => String(node.title || node.metadata?.content || node.type || "").split("\n")[0].trim())
             .filter(Boolean);
         const selectionNote = selectedTitles.length ? `\n\n当前选中节点：${selectedTitles.map((title) => `@${title}`).join("、")}` : "";
-        const requestText = promptWithCanvasReferences(text, selectionReferences) + selectionNote;
+        const requestText = promptWithCanvasReferences(promptWithAttachments(text, files), selectionReferences) + selectionNote;
+        const messageText = text || rt("attachmentsSent", { count: files.length });
         const messageReferences: AgentCanvasReference[] = selectionReferences.map(({ nodeId, label, title, kind, previewUrl, text: referenceText }) => ({ nodeId, label, title, kind, previewUrl, text: referenceText }));
-        setAgentState({ prompt: "", sending: true, waiting: false, activity: rt("sending"), activeTab: "workbuddy" });
-        pushWorkbuddyMessage({ id: messageId, itemId: "synthetic:user", clientMessageId: messageId, turnId: "", role: "user", text, canvasReferences: messageReferences });
+        setAgentState({ prompt: "", attachments: [], sending: true, waiting: false, activity: rt("sending"), activeTab: "workbuddy" });
+        pushWorkbuddyMessage({ id: messageId, itemId: messageId, clientMessageId: messageId, turnId: "", role: "user", text: messageText, attachments: files, canvasReferences: messageReferences, deliveryLabel: queued ? "正在发送补充…" : undefined });
         try {
-            await fetchAgentJson<AgentTurnResponse>(endpoint, token, "/agent/workbuddy/turn", {
+            const result = await fetchAgentJson<AgentTurnResponse>(endpoint, token, "/agent/workbuddy/turn", {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ prompt: requestText, messageText: text, messageId, clientId: clientIdRef.current, threadId, permissionMode, model: workbuddyModel === WORKBUDDY_DEFAULT_MODEL ? "" : workbuddyModel }),
+                body: JSON.stringify({ prompt: requestText, messageText, messageId, clientId: clientIdRef.current, threadId, permissionMode, model: workbuddyModel === WORKBUDDY_DEFAULT_MODEL ? "" : workbuddyModel, attachments: files.map(({ id, name, type, size, width, height, dataUrl }) => ({ id, name, type, size, width, height, dataUrl })) }),
+            });
+            const sent = useAgentStore.getState().workbuddyMessages.find((item) => item.id === messageId);
+            if (sent && !sent.turnId && result.queued) patchWorkbuddyMessage(messageId, { deliveryLabel: "已排队，下一轮处理" });
+            else if (sent?.deliveryLabel === "正在发送补充…" && result.delivery !== "steering") patchWorkbuddyMessage(messageId, { deliveryLabel: undefined });
+            files.forEach((item) => {
+                URL.revokeObjectURL(item.url);
+                attachmentUrlsRef.current.delete(item.url);
             });
         } catch (error) {
-            setAgentState({ sending: false, activity: rt("sendFailed") });
+            // 如果这是一条排队引导，原任务可能仍在运行，不能因本次 HTTP 失败把它的状态清掉。
+            patchWorkbuddyMessage(messageId, { deliveryLabel: "未确认送达" });
+            if (!queued) setAgentState({ sending: false, activity: rt("sendFailed"), prompt: text, attachments: files });
             pushWorkbuddyMessage({ id: `${messageId}:error`, role: "error", title: rt("sendFailed"), text: error instanceof Error ? error.message : String(error) });
         }
     };
@@ -1599,6 +1717,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
     };
 
     const activeWorkbuddyThread = workbuddyThreads.find((item) => item.id === workbuddyThreadId);
+    const runningHere = workbuddyProgress.running?.threadId === workbuddyThreadId;
     // 旧 Agent 会把 401 和执行失败当作两条回复。只找回本轮未回答的原文。
     let requestIndex = workbuddyMessages.length - 1;
     while (requestIndex >= 0 && ["assistant", "error"].includes(workbuddyMessages[requestIndex].role)
@@ -1722,8 +1841,6 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                         {lastRequest && !prompt && !sending && !waiting &&
                             <Button type="text" size="small" onClick={() => setAgentState({ prompt: lastRequest })}
                                 title="只恢复文字，请重新核对选中的画布素材">取回上条</Button>}
-                        {workbuddyStatus?.verified && <Button size="small" type="text" loading={workbuddyVerifying}
-                            disabled={!connected || sending || waiting} onClick={() => void runWorkbuddy("verify")}>重新验证</Button>}
                         <Tooltip title={t("agent.panel.workbuddyHistory")}>
                             <Button size="small" type="text" className="!h-6 !w-6 !min-w-6 !px-0" aria-label={t("agent.panel.workbuddyHistory")} icon={<History className="size-3.5" />} onClick={() => { setAgentState({ activeTab: "history" }); void loadThreads(); void loadWorkbuddyThreads(); }} />
                         </Tooltip>
@@ -1731,28 +1848,32 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                             <Button size="small" type="text" className="!h-6 !w-6 !min-w-6 !px-0" aria-label={t("agent.panel.workbuddyNewThread")} icon={<Plus className="size-3.5" />} disabled={!connected || sending || waiting} onClick={startNewWorkbuddyThread} />
                         </Tooltip>
                     </div>
-                    <AgentChatTimeline theme={theme} messages={workbuddyMessages} bootstrap={false} pendingTool={null} pendingApprovals={[]} sending={sending} waiting={waiting} onRejectTool={() => undefined} onApproveTool={() => undefined} onApprovalDecision={() => undefined} />
-                    {workbuddyStatus && !workbuddyStatus.verified ? (
+                    <AgentChatTimeline theme={theme} messages={workbuddyMessages} bootstrap={false} onOpenWorkbuddyThread={openWorkbuddyThread} pendingTool={null} pendingApprovals={[]} sending={workbuddyProgress.running ? runningHere : sending} waiting={false} onRejectTool={() => undefined} onApproveTool={() => undefined} onApprovalDecision={() => undefined} />
+                    {workbuddyStatus && !workbuddyStatus.loggedIn ? (
                         <div className="mx-2 mb-1 rounded-xl border px-3 py-2 text-xs leading-5" style={{ borderColor: theme.node.stroke, background: theme.toolbar.panel, color: theme.node.muted }} role="status">
-                            {workbuddyStatus.error || (!workbuddyStatus.installed ? t("agent.workbuddy.notInstalled") : workbuddyStatus.loggedIn
-                                ? "有登录记录，尚未验证。可直接发送，或先验证登录。" : t("agent.panel.workbuddyUnavailable"))}
+                            {workbuddyStatus.error || (!workbuddyStatus.installed ? t("agent.workbuddy.notInstalled") : t("agent.panel.workbuddyUnavailable"))}
                             <div className="mt-2 flex flex-wrap items-center gap-2">
                                 {workbuddyStatus.installed && <Button size="small" loading={workbuddyLoginBusy} disabled={!connected || sending || waiting || workbuddyVerifying}
                                     onClick={() => void runWorkbuddy("login")}>{t("agent.panel.workbuddyRelogin")}</Button>}
                                 {workbuddyStatus.loginUrl && <a href={workbuddyStatus.loginUrl} target="_blank" rel="noopener noreferrer" className="underline">手动打开登录页</a>}
-                                <Button size="small" type="primary" loading={workbuddyVerifying} disabled={!connected || sending || waiting || workbuddyLoginBusy}
-                                    onClick={() => void runWorkbuddy("verify")}>{t("agent.panel.workbuddyVerifyLogin")}</Button>
+                                <Button size="small" loading={workbuddyAction === "refresh"} disabled={!connected || workbuddyLoginBusy || workbuddyVerifying}
+                                    onClick={() => void runWorkbuddy("refresh")}>{t("agent.workbuddy.refresh")}</Button>
                             </div>
                         </div>
                     ) : null}
                     <AgentChatComposer
                         prompt={prompt}
+                        attachments={attachments.map((attachment) => agentAttachmentToChatAttachment(attachment, endpoint, token))}
                         disabled={!connected || workbuddyVerifying || workbuddyLoginBusy || workbuddyStatus?.loggedIn === false}
-                        sending={sending || waiting}
-                        placeholder={workbuddyStatus && !workbuddyStatus.loggedIn ? "请先完成 WorkBuddy 登录验证" : t("agent.panel.workbuddyPlaceholder")}
+                        sending={workbuddyProgress.running ? runningHere : sending}
+                        placeholder={workbuddyStatus && !workbuddyStatus.loggedIn ? "请先登录 WorkBuddy" : runningHere ? t("agent.composer.runningWorkbuddyHint") : t("agent.panel.workbuddyPlaceholder")}
+                        runningHint={runningHere ? null : t("agent.composer.runningWorkbuddyHint")}
                         theme={theme}
                         onPromptChange={(prompt) => setAgentState({ prompt })}
                         onSubmit={sendWorkbuddyPrompt}
+                        allowWhileSending
+                        onAddFiles={addAttachments}
+                        onRemoveAttachment={removeAttachment}
                         onStop={() => void stopTurn("workbuddy")}
                         permissionMode={permissionMode}
                         onPermissionModeChange={changePermissionMode}
@@ -1781,7 +1902,8 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                                 : t("agent.panel.placeholder")}
                         theme={theme}
                         onPromptChange={(prompt) => setAgentState({ prompt })}
-                        onSubmit={sendPrompt}
+                        onSubmit={sendPromptOrSteer}
+                        allowWhileSending
                         onStop={stopTurn}
                         onAddFiles={addAttachments}
                         onRemoveAttachment={removeAttachment}
@@ -1921,7 +2043,8 @@ function createId() {
 }
 
 async function createMessageAttachmentMetadata(item: AgentAttachment) {
-    const url = Math.max(item.width, item.height) > MESSAGE_PREVIEW_LONG_EDGE || item.dataUrl.length > MESSAGE_PREVIEW_MAX_LENGTH
+    const isImage = item.type.toLowerCase().startsWith("image/");
+    const url = isImage && (Math.max(item.width, item.height) > MESSAGE_PREVIEW_LONG_EDGE || item.dataUrl.length > MESSAGE_PREVIEW_MAX_LENGTH)
         ? await upscaleDataUrl(item.dataUrl, { targetLongEdge: MESSAGE_PREVIEW_LONG_EDGE, algorithm: "high" })
         : item.dataUrl;
     return { id: item.id, name: item.name, type: item.type, size: item.size, width: item.width, height: item.height, url };
@@ -1969,4 +2092,15 @@ function readDataUrl(file: Blob) {
 
 function delay(ms: number) {
     return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+function isLocalAgentEndpoint(endpoint: string) {
+    try {
+        const url = new URL(endpoint);
+        return (url.protocol === "http:" || url.protocol === "https:")
+            && (url.hostname === "127.0.0.1" || url.hostname === "localhost")
+            && (url.port === "17381" || url.port === "17371");
+    } catch {
+        return false;
+    }
 }

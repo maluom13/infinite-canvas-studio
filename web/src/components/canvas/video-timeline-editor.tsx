@@ -33,6 +33,8 @@ export type TimelineVoice = {
     name: string;
     voiceVolume: number;
     originalVolume: number;
+    /** AI 配音使用电影级人声处理，包含去低频、压缩和响度统一 */
+    enhance?: boolean;
 };
 
 export type TimelineExportOptions = {

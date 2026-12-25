@@ -12,6 +12,10 @@ const MAX_ROWS = 5;
 const GRID_COLUMNS = 6;
 /** 单个共享分支最多横向展开的节点数，超过后在该分支内部换行。 */
 const MAX_BRANCH_NODES_PER_ROW = 5;
+/** 共享素材挂载很多分支时，每列最多放几条分支，避免画布横向拉成一条长线。 */
+const MAX_FANOUT_BRANCHES_PER_COLUMN = 6;
+const MAX_FANOUT_COLUMNS = 3;
+const MIN_FANOUT_BRANCHES_FOR_COLUMNS = 12;
 
 export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {
     let result = nodes;
@@ -73,7 +77,23 @@ function sharedFanoutLayout(
             (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) &&
             inside(children.get(node.id)).length >= 2,
     );
-    if (sharedRoots.length < 2) return null;
+    // 主素材前面经常还有一段原视频或导入链。只看“无入边的根”会漏掉
+    // 视频 → 画布图片 → 多个配置这种最常见的扇出结构，因此补充识别
+    // 直接挂载多个配置的图片/音频节点，即使它本身有一个上游素材。
+    for (const node of members) {
+        if (sharedRoots.some((root) => root.id === node.id)) continue;
+        if ((node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Audio) || inside(children.get(node.id)).length < 2) continue;
+        const configChildren = inside(children.get(node.id)).filter((id) => byId.get(id)?.type === CanvasNodeType.Config);
+        if (configChildren.length >= 2) sharedRoots.push(node);
+    }
+    // 以前只处理“至少两张共享参考图”的智能成片。实际画布里更常见的是
+    // 一张主素材同时挂十几条配置（换角色、不同风格或多次重试），这种情况
+    // 走普通链式布局会把所有配置横向铺开，整理后很难阅读。单一共享根只要
+    // 真正挂了两条以上配置，也应使用扇出布局。
+    if (!sharedRoots.length) return null;
+    // 单视频分叉仍保留原有“主视频左侧、分支按块排”的布局，避免把复刻
+    // 流程误判成素材扇出。单张图片/音频作为主素材时才启用新的多分支卡片布局。
+    if (sharedRoots.length === 1 && sharedRoots[0].type === CanvasNodeType.Video) return null;
 
     const sharedIds = new Set(sharedRoots.map((n) => n.id));
     const configs = members
@@ -83,6 +103,27 @@ function sharedFanoutLayout(
 
     const placed = new Set<string>(sharedIds);
     const cfgSet = new Set(configs.map((c) => c.id));
+    // 共享素材上游的线性输入要和素材保持在同一块左侧，不能在布局末尾
+    // 被当成孤立节点再横向堆一次。
+    const upstreamByRoot = new Map<string, CanvasNodeData[]>();
+    for (const root of sharedRoots) {
+        const chain: CanvasNodeData[] = [];
+        let cursor = root.id;
+        const seenUpstream = new Set<string>();
+        while (true) {
+            const parentsInside = inside(parents.get(cursor));
+            if (parentsInside.length !== 1) break;
+            const parent = byId.get(parentsInside[0]);
+            if (!parent || seenUpstream.has(parent.id) || cfgSet.has(parent.id) || sharedIds.has(parent.id)) break;
+            seenUpstream.add(parent.id);
+            chain.push(parent);
+            cursor = parent.id;
+        }
+        if (chain.length) {
+            upstreamByRoot.set(root.id, chain);
+            chain.forEach((node) => placed.add(node.id));
+        }
+    }
     const branchRootOwner = new Map<string, string>();
     for (const cfg of configs) {
         for (const child of inside(children.get(cfg.id))) {
@@ -190,8 +231,13 @@ function sharedFanoutLayout(
     const branchColumnGap = COLUMN_GAP;
 
     const positions = new Map<string, { x: number; y: number }>();
-    let y = 0;
-    for (const cfg of configs) {
+
+    /**
+     * 先把每条配置分支做成一个小卡片，再把卡片分列排列。
+     * 分支内部仍保持“参考/提示词 → 配置 → 结果”的横向阅读顺序，
+     * 分支之间最多六条一列，避免大量配置形成超宽横向长线。
+     */
+    const branchCards = configs.map((cfg) => {
         placed.add(cfg.id);
         const directExtras = extraRefsByCfg.get(cfg.id) || [];
         const branchExtras = branchExtrasByCfg.get(cfg.id) || [];
@@ -199,21 +245,51 @@ function sharedFanoutLayout(
         const rows = branchRowsByCfg.get(cfg.id) || [[cfg]];
         const rowHeights = rows.map((row) => Math.max(...row.map((node) => node.height)));
         const firstRowHeight = Math.max(rowHeights[0] || cfg.height, ...extras.map((node) => node.height));
-        let ex = refColWidth + COLUMN_GAP;
-        for (const extra of extras) {
-            positions.set(extra.id, { x: ex, y: y + (firstRowHeight - extra.height) / 2 });
-            ex += extra.width + COLUMN_GAP;
-        }
-        for (const [rowIndex, row] of rows.entries()) {
-            const rowHeight = rowIndex === 0 ? firstRowHeight : rowHeights[rowIndex];
-            let x = cfgX;
-            for (const [column, node] of row.entries()) {
-                const width = branchWidths[column] || node.width;
-                positions.set(node.id, { x, y: y + (rowHeight - node.height) / 2 });
-                x += width + branchColumnGap;
+        const heights = rows.map((_, index) => index === 0 ? firstRowHeight : rowHeights[index]);
+        const height = heights.reduce((sum, value) => sum + value, 0) + Math.max(0, heights.length - 1) * ROW_GAP;
+        const rowWidths = rows.map((row) => row.reduce((sum, node, index) => sum + (branchWidths[index] || node.width) + (index ? branchColumnGap : 0), 0));
+        const extraWidth = extras.reduce((sum, node, index) => sum + node.width + (index ? COLUMN_GAP : 0), 0);
+        const width = Math.max(cfgX + Math.max(...rowWidths, 0), refColWidth + COLUMN_GAP + extraWidth);
+        return { cfg, extras, rows, heights, width, height };
+    });
+    const branchColumns = branchCards.length < MIN_FANOUT_BRANCHES_FOR_COLUMNS
+        ? 1
+        : Math.min(
+            MAX_FANOUT_COLUMNS,
+            Math.max(1, Math.ceil(branchCards.length / MAX_FANOUT_BRANCHES_PER_COLUMN)),
+        );
+    const columnWidths = Array<number>(branchColumns).fill(0);
+    for (const [index, card] of branchCards.entries()) {
+        const column = index % branchColumns;
+        columnWidths[column] = Math.max(columnWidths[column], card.width);
+    }
+    const columnOffsets = columnWidths.map((_, index) =>
+        columnWidths.slice(0, index).reduce((sum, width) => sum + width + COLUMN_GAP * 2, 0),
+    );
+    let y = 0;
+    for (let rowStart = 0; rowStart < branchCards.length; rowStart += branchColumns) {
+        const rowCards = branchCards.slice(rowStart, rowStart + branchColumns);
+        const rowHeight = Math.max(...rowCards.map((card) => card.height));
+        for (const [localIndex, card] of rowCards.entries()) {
+            const xOffset = columnOffsets[localIndex];
+            let localY = y;
+            let ex = refColWidth + COLUMN_GAP;
+            for (const extra of card.extras) {
+                positions.set(extra.id, { x: xOffset + ex, y: localY + (card.heights[0] - extra.height) / 2 });
+                ex += extra.width + COLUMN_GAP;
             }
-            y += rowHeight + ROW_GAP;
+            for (const [rowIndex, row] of card.rows.entries()) {
+                const rowHeight = card.heights[rowIndex];
+                let x = xOffset + cfgX;
+                for (const [column, node] of row.entries()) {
+                    const width = branchWidths[column] || node.width;
+                    positions.set(node.id, { x, y: localY + (rowHeight - node.height) / 2 });
+                    x += width + branchColumnGap;
+                }
+                localY += rowHeight + ROW_GAP;
+            }
         }
+        y += rowHeight + ROW_GAP * 2;
     }
 
     // 其余未归类的连通成员（如最终成片/独立配乐）追加在底部一行，确保零重叠
@@ -234,6 +310,19 @@ function sharedFanoutLayout(
     for (const root of sharedRoots) {
         positions.set(root.id, { x: 0, y: ry });
         ry += root.height + ROW_GAP;
+    }
+    for (const root of sharedRoots) {
+        let x = 0;
+        const rootPosition = positions.get(root.id);
+        if (!rootPosition) continue;
+        const chain = upstreamByRoot.get(root.id) || [];
+        for (const upstream of chain) {
+            x -= upstream.width + COLUMN_GAP;
+            positions.set(upstream.id, {
+                x,
+                y: rootPosition.y + (root.height - upstream.height) / 2,
+            });
+        }
     }
 
     return positions;
@@ -556,7 +645,13 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
         const totalWidth = boxes.reduce((sum, box) => sum + box.width, 0);
         const totalHeight = boxes.reduce((sum, box) => sum + box.height, 0);
         const fitColumns = Math.round(Math.sqrt(boxes.length * (16 / 9) * totalHeight / Math.max(1, totalWidth)));
-        const cols = Math.min(Math.ceil(Math.sqrt(boxes.length)), Math.max(boxes.length > 2 ? 2 : 1, fitColumns));
+        const largestWidth = Math.max(...boxes.map((box) => box.width));
+        // 当一个主流程已经很宽时，继续把其他流程都放到它右侧会让整张画布
+        // 变成横向长廊。此时限制为两列，让主流程和独立素材都能按阅读顺序
+        // 浏览，同时保留一定横向对照空间。
+        const cols = largestWidth > 4200
+            ? 2
+            : Math.min(Math.ceil(Math.sqrt(boxes.length)), Math.max(boxes.length > 2 ? 2 : 1, fitColumns));
         const widths = Array<number>(cols).fill(0);
         boxes.forEach((box, i) => { widths[i % cols] = Math.max(widths[i % cols], box.width); });
         let y = 0;

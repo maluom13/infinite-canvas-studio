@@ -10,7 +10,8 @@ import type { Plugin } from "vite";
 
 import { runFfmpeg } from "./ffmpeg-run";
 import { FFMPEG, PYTHON, dataPath } from "./runtime-paths";
-import { assignVoices, edgeMoodTone, moodInstruction, parseVoiceScript } from "./voice-script";
+import { parseMultipart } from "./multipart-video";
+import { assignVoices, edgeMoodTone, edgeStyleTone, moodInstruction, parseVoiceScript } from "./voice-script";
 
 /**
  * 画布音频节点的本地语音合成。
@@ -40,6 +41,27 @@ const COSY_IDLE_MS = 10 * 60 * 1000;
 const COSY_FIRST_TIMEOUT_MS = 240000;
 const COSY_TIMEOUT_MS = 180000;
 const COSY_IDLE_VOICE = "xiaoni";
+
+/**
+ * 画布早期保存的是通用音色名，CosyVoice 不认识这些名字时以前会全部
+ * 回退到 xiaoni。保留旧配置的同时，把它们稳定映射到本机已有的参考音色，
+ * 这样升级后旧的音频节点也能真正听出差别。
+ */
+const COSY_VOICE_ALIASES: Record<string, string[]> = {
+    alloy: ["xiaoni"],
+    nova: ["xiaoni", "ref-12"],
+    shimmer: ["ref-12", "xiaoni"],
+    coral: ["ref-12", "xiaoni"],
+    echo: ["ref-05", "ref-11"],
+    ash: ["ref-05", "ref-11"],
+    verse: ["ref-05", "ref-11"],
+    fable: ["ref-11", "ref-05"],
+    onyx: ["ref-11", "ref-05"],
+    sage: ["ref-11", "xiaoni"],
+    ballad: ["ref-11", "ref-05"],
+    marin: ["ref-12", "xiaoni"],
+    cedar: ["ref-11", "ref-05"],
+};
 
 
 /** OpenAI 那套音色名在 Edge 这边不存在，给几个听感接近的中文音色兜底。 */
@@ -87,6 +109,11 @@ function cosyRefOf(value: string) {
     if (voice && /^[\w.-]+$/.test(voice)) {
         const candidate = path.join(dir, voice.endsWith(".wav") ? voice : `${voice}.wav`);
         if (existsSync(candidate)) return candidate;
+        const aliases = COSY_VOICE_ALIASES[voice.toLowerCase()] || [];
+        for (const alias of aliases) {
+            const aliased = path.join(dir, `${alias}.wav`);
+            if (existsSync(aliased)) return aliased;
+        }
     }
     return path.join(dir, `${COSY_IDLE_VOICE}.wav`);
 }
@@ -453,6 +480,23 @@ async function cosyVoicePool() {
     return [COSY_IDLE_VOICE, ...pool.filter((name) => name !== COSY_IDLE_VOICE)];
 }
 
+async function cosyVoiceLabels() {
+    const defaults: Record<string, string> = {
+        xiaoni: "晓妮 · 温柔女声",
+        "ref-05": "参考音色 05 · 自然声线",
+        "ref-11": "参考音色 11 · 沉稳声线",
+        "ref-12": "参考音色 12 · 灵动声线",
+    };
+    try {
+        const raw = await readFile(dataPath("voice-refs", "labels.json"), "utf8");
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return defaults;
+        return { ...defaults, ...Object.fromEntries(Object.entries(parsed).filter(([key, value]) => /^[\w.-]+$/.test(key) && typeof value === "string")) } as Record<string, string>;
+    } catch {
+        return defaults;
+    }
+}
+
 /** 任意音频 → 24k 单声道 s16le 裸 PCM，方便在 Node 里直接按样本拼接、精确算时间。 */
 async function toPcm(audio: Buffer, ext: string) {
     const dir = path.join(tmpdir(), "canvas-tts");
@@ -484,7 +528,14 @@ async function pcmToMp3(pcm: Buffer) {
     }
 }
 
-type ScriptRequest = { text?: string; engine?: string; voices?: Record<string, string>; gap?: number; speed?: number };
+type ScriptRequest = {
+    text?: string;
+    engine?: string;
+    voices?: Record<string, string>;
+    gap?: number;
+    speed?: number;
+    style?: string;
+};
 
 /**
  * 配全本：整篇稿子按「角色：台词」拆段 → 每个角色一个音色逐段合成 → 按顺序拼成一条 MP3。
@@ -498,7 +549,9 @@ async function synthesizeScript(body: ScriptRequest) {
     if (cosy && !cosyPython()) throw new Error("这台机器没装本地真人音色（CosyVoice2），可以改用 Edge 音色");
     const pool = cosy ? await cosyVoicePool() : EDGE_SCRIPT_POOL;
     const voices = assignVoices(segments, pool, body.voices || {});
-    const gapSeconds = Number.isFinite(Number(body.gap)) ? Math.min(2, Math.max(0, Number(body.gap))) : 0.35;
+    const style = String(body.style || "cinematic").trim();
+    const styleGap = /对白/.test(style) ? 0.18 : /轻快|口播/.test(style) ? 0.24 : /悬疑|低语/.test(style) ? 0.5 : /纪录片/.test(style) ? 0.32 : 0.44;
+    const gapSeconds = Number.isFinite(Number(body.gap)) ? Math.min(2, Math.max(0, Number(body.gap))) : styleGap;
     const gap = Buffer.alloc(Math.round(gapSeconds * PCM_RATE) * 2);
     const speed = Number(body.speed);
 
@@ -510,10 +563,10 @@ async function synthesizeScript(body: ScriptRequest) {
         let pcm: Buffer;
         try {
             if (cosy) {
-                pcm = await toPcm(await synthesizeCosy(segment.text, voice, speed, moodInstruction(segment.mood)), "wav");
+                pcm = await toPcm(await synthesizeCosy(segment.text, voice, speed, moodInstruction(segment.mood, style)), "wav");
             } else {
                 // Edge 没有 instruct，但可以把语气映射成音高/音量，别让括号白写、也别一路平着念
-                const tone = edgeMoodTone(segment.mood);
+                const tone = segment.mood.trim() ? edgeMoodTone(segment.mood) : edgeStyleTone(style);
                 pcm = await toPcm(await synthesizeEdge(segment.text, edgeVoiceOf(voice), edgeRateOf(speed), tone), "mp3");
             }
         } catch (error) {
@@ -530,6 +583,38 @@ async function synthesizeScript(body: ScriptRequest) {
     }
     const mp3 = await pcmToMp3(Buffer.concat(parts));
     return { mp3, segments: timeline, voices, duration: Number((samples / PCM_RATE).toFixed(3)) };
+}
+
+/** 导入一条用户提供的本地参考音色，统一转成 CosyVoice2 可读取的单声道 wav。 */
+async function importVoiceReference(body: Buffer, contentType: string, label = "") {
+    const parts = parseMultipart(body, contentType);
+    const formLabel = parts.find((item) => item.name === "label" && !item.filename)?.data.toString("utf8").trim();
+    label = formLabel || label;
+    const part = parts.find((item) => item.filename && (item.contentType.startsWith("audio/") || /\.(wav|mp3|m4a|aac|flac|ogg|opus)$/i.test(item.filename)));
+    if (!part || part.data.length < 4096) throw new Error("没有收到有效的音色文件，建议上传 8～20 秒清晰人声");
+    if (part.data.length > 50 * 1024 * 1024) throw new Error("音色文件不能超过 50MB");
+    const rawName = String(label || part.filename || "本地音色").replace(/\.[^.]+$/, "");
+    const slug = rawName.replace(/[^\w\u4e00-\u9fa5-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "本地音色";
+    // 文件名必须是 ASCII。CosyVoice 的参考音色解析只接受安全文件名，中文标签单独作为返回值展示。
+    const voiceId = `local-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+    const dir = dataPath("voice-refs");
+    await mkdir(dir, { recursive: true });
+    const input = path.join(tmpdir(), `${randomUUID()}${path.extname(part.filename || ".audio") || ".audio"}`);
+    const output = path.join(tmpdir(), `${randomUUID()}.wav`);
+    const target = path.join(dir, `${voiceId}.wav`);
+    try {
+        await writeFile(input, part.data);
+        await runFfmpeg(FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-vn", "-ac", "1", "-ar", "24000", "-sample_fmt", "s16", output]);
+        await writeFile(target, await readFile(output));
+        const labelsFile = dataPath("voice-refs", "labels.json");
+        const labels = await cosyVoiceLabels();
+        labels[voiceId] = slug;
+        await writeFile(labelsFile, JSON.stringify(labels, null, 2), "utf8");
+    } finally {
+        await rm(input, { force: true }).catch(() => undefined);
+        await rm(output, { force: true }).catch(() => undefined);
+    }
+    return { id: voiceId, label: slug, filename: `${voiceId}.wav` };
 }
 
 export function ttsBridge(): Plugin {
@@ -551,12 +636,23 @@ export function ttsBridge(): Plugin {
                 // 只服务本机画布：这个接口会把文本转成语音，不该被外部页面调用。
                 const host = String(req.headers.host || "");
                 if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) return fail("仅允许本机访问", 403);
+                if (url.pathname.endsWith("/voices/import") && req.method === "POST") {
+                    const chunks: Buffer[] = [];
+                    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+                    try {
+                        const imported = await importVoiceReference(Buffer.concat(chunks), String(req.headers["content-type"] || ""));
+                        return sendJson(200, { voice: imported.id, label: imported.label, filename: imported.filename });
+                    } catch (error) {
+                        return fail(error instanceof Error ? error.message : String(error), 400);
+                    }
+                }
                 if (url.pathname.endsWith("/voices") && (req.method === "GET" || req.method === "POST")) {
                     const cosyReady = Boolean(cosyPython()) && existsSync(dataPath("venvs", "cosy-models", "llm.pt"));
                     const cosyVoices = await cosyVoicePool();
                     return sendJson(200, {
                         cosyReady,
                         cosyVoices,
+                        cosyVoiceLabels: await cosyVoiceLabels(),
                         edgeVoices: EDGE_VOICE_CATALOG,
                     });
                 }
@@ -638,7 +734,8 @@ export function ttsBridge(): Plugin {
                     }
 
                     if (isCosyModel(model)) {
-                        const audio = await synthesizeCosy(text, String(body.voice || ""), speedValue, String(body.instructions || ""));
+                        const instructions = String(body.instructions || "").trim() || moodInstruction("", "cinematic");
+                        const audio = await synthesizeCosy(text, String(body.voice || ""), speedValue, instructions);
                         // 本地通道给的是无损 wav，画布按 content-type 存就行
                         res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": String(audio.length), "Cache-Control": "no-store" });
                         res.end(audio);

@@ -5,6 +5,38 @@ import test from "node:test";
 
 import { CanvasSession } from "./session.js";
 
+test("能力查询不依赖画布连接，并在连接后返回节点统计", async (t) => {
+    const session = new CanvasSession();
+    const empty = await session.callTool("canvas_get_capabilities", {});
+    assert.equal((empty as { connected: boolean }).connected, false);
+    assert.ok((empty as { workflows: unknown[] }).workflows.length >= 5);
+
+    const client = connect(session, "capabilities");
+    t.after(() => client.close());
+    session.updateState({ ...snapshot("capability-canvas"), nodes: [{ id: "image-1", type: "image", position: { x: 0, y: 0 }, width: 100, height: 100 }] }, "capabilities");
+    const connected = await session.callTool("canvas_get_capabilities", {});
+    assert.equal((connected as { connected: boolean }).connected, true);
+    assert.equal((connected as { nodeCounts: Record<string, number> }).nodeCounts.image, 1);
+    assert.equal((connected as { operatorGuide: { current: { nodeCount: number } } }).operatorGuide.current.nodeCount, 1);
+});
+
+test("运营指南在未连接和已连接时都给出下一步", async (t) => {
+    const session = new CanvasSession();
+    const empty = await session.callTool("canvas_get_operator_guide", {});
+    assert.equal((empty as { current: { connected: boolean; next: string } }).current.connected, false);
+    assert.match((empty as { current: { next: string } }).current.next, /启动画布/);
+
+    const client = connect(session, "operator-guide");
+    t.after(() => client.close());
+    session.updateState({ ...snapshot("operator-canvas"), nodes: [{ id: "video-1", type: "video", position: { x: 0, y: 0 }, width: 100, height: 100 }] }, "operator-guide");
+    const connected = await session.callTool("canvas_get_operator_guide", {});
+    const current = (connected as { current: { connected: boolean; projectId: string; nodeCount: number; next: string } }).current;
+    assert.equal(current.connected, true);
+    assert.equal(current.projectId, "operator-canvas");
+    assert.equal(current.nodeCount, 1);
+    assert.match(current.next, /canvas_get_state/);
+});
+
 test("MCP 读取当前激活网页的画布", async (t) => {
     const session = new CanvasSession();
     const first = connect(session, "first");
@@ -354,6 +386,92 @@ test("a bound client remains the tool target while focus changes", async (t) => 
 
     session.releaseClient("first");
     assert.equal(field(await session.callTool("canvas_get_state", {}), "projectId"), "canvas-second");
+});
+
+test("WorkBuddy 刷新页面后只接回唯一的原项目，不重放断线时的写操作", async (t) => {
+    const session = new CanvasSession();
+    const first = connect(session, "first");
+    session.updateState(snapshot("project"), "first");
+    const turn = session.workbuddyBinding("first");
+    turn.onStart();
+    const pending = session.callTool("canvas_create_text_node", { text: "test" });
+    first.close();
+    await assert.rejects(pending, /请求页面已断开/);
+
+    const next = connect(session, "new");
+    t.after(() => next.close());
+    session.updateState(snapshot("other"), "new");
+    session.setCodexState({ busy: false });
+    await assert.rejects(session.callTool("canvas_get_state", {}), /当前没有已连接画布/);
+    await assert.rejects(session.callTool("canvas_create_text_node", { text: "test" }), /当前没有已连接画布/);
+    session.updateState(snapshot("project"), "new");
+    const extra = connect(session, "extra");
+    t.after(() => extra.close());
+    session.updateState(snapshot("project"), "extra");
+    assert.equal(session.health().hasCanvas, false);
+    extra.close();
+    assert.equal(field(await session.callTool("canvas_get_state", {}), "projectId"), "project");
+    assert.equal(next.event("tool_call"), undefined);
+    session.updateState(snapshot("other"), "new");
+    assert.equal(session.health().hasCanvas, false);
+    turn.onFinish();
+    assert.equal(session.health().hasCanvas, true);
+});
+
+test("WorkBuddy 刷新复用网页标识也要等待原项目上报", (t) => {
+    const session = new CanvasSession();
+    const first = connect(session, "first");
+    session.updateState(snapshot("a"), "first");
+    const turn = session.workbuddyBinding("first");
+    turn.onStart();
+    first.close();
+    const next = connect(session, "first");
+    t.after(() => next.close());
+    assert.equal(session.canvasClients().target, "");
+    session.updateState(snapshot("b"), "first");
+    assert.equal(session.health().hasCanvas, false);
+    session.updateState(snapshot("a"), "first");
+    assert.equal(session.health().hasCanvas, true);
+    turn.onFinish();
+});
+
+test("WorkBuddy 引导排队不抢占当前网页，断线后仍按提交时的项目接回", (t) => {
+    const session = new CanvasSession();
+    const first = connect(session, "first");
+    const second = connect(session, "second");
+    t.after(() => first.close());
+    session.updateState(snapshot("a"), "first");
+    session.updateState(snapshot("b"), "second");
+    const current = session.workbuddyBinding("first");
+    current.onStart();
+    session.activateClient("second");
+    const queued = session.workbuddyBinding("second");
+    assert.equal(session.canvasClients().target, "first");
+    second.close();
+    current.onFinish();
+    queued.onStart();
+    assert.equal(session.health().hasCanvas, false);
+    session.updateState(snapshot("b"), "first");
+    assert.equal(session.canvasClients().target, "first");
+    queued.onFinish();
+});
+
+test("WorkBuddy 不猜测未知项目，也不覆盖其他智能体的网页绑定", (t) => {
+    const session = new CanvasSession();
+    const first = connect(session, "first");
+    const second = connect(session, "second");
+    t.after(() => second.close());
+    session.updateState(snapshot("b"), "second");
+    session.bindClient("second");
+    const turn = session.workbuddyBinding("first");
+    turn.onStart();
+    assert.equal(session.canvasClients().target, "");
+    session.releaseClient("second");
+    assert.equal(session.canvasClients().target, "first");
+    first.close();
+    assert.equal(session.health().hasCanvas, false);
+    turn.onFinish();
+    assert.equal(session.canvasClients().target, "second");
 });
 
 test("a disconnected bound client never falls back and can resume with the same client id", async (t) => {

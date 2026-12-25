@@ -4,7 +4,7 @@ import json
 import os
 import re
 import time
-from store import _write
+from store import VIDEO_QUOTA_CACHE_TTL, _write
 
 
 def daily_limit(error):
@@ -32,6 +32,53 @@ def recoverable_limit(error):
 def blocked_ids(accounts):
     today = time.strftime("%Y-%m-%d")
     return {a["id"] for a in accounts if a.get("video_history", {}).get(today, {}).get("firstLimit")}
+
+
+def weekly_limited_ids(accounts, now=None):
+    """只复用明确的视频周限回复，沿用额度缓存有效期，不推算重置日。"""
+    now = time.time() if now is None else now
+    return {a["id"] for a in accounts
+            if isinstance(a.get("weekly_video_limited_at"), (int, float))
+            and a["weekly_video_limited_at"] > 0
+            and 0 <= now - a["weekly_video_limited_at"] <= VIDEO_QUOTA_CACHE_TTL}
+
+
+def seed_weekly_limits(store):
+    """老任务只采信可归属的失败步骤，不能把换号成功的账号当成失败账号。"""
+    latest = {}
+    now = time.time()
+    for task in store.tasks.values():
+        if task.get("kind") != "video":
+            continue
+        steps = task.get("steps") or ()
+        # 旧并行任务偶尔缺少分配记录，同时核对准备、提交步骤。不能猜是哪一路报错。
+        owners = {}
+        for step in steps:
+            if step.get("attempt") and step.get("account"):
+                owners.setdefault(step["attempt"], set()).add(step["account"])
+        parallel = any(len(ids) > 1 for ids in owners.values())
+        submitted = None
+        for step in steps:
+            aid = step.get("account")
+            key = step.get("key")
+            if key == "submit":
+                submitted = aid
+            if key == "retry":
+                if not aid and not parallel:
+                    aid = submitted
+                submitted = None
+                if not weekly_video_limit(step.get("detail")):
+                    continue
+            elif key != "completed":
+                continue
+            at = step.get("at")
+            if aid and isinstance(at, (int, float)) and 0 <= now - at <= VIDEO_QUOTA_CACHE_TTL:
+                # 同秒有成功和失败时，优先采信拿到成片的记录。
+                latest[aid] = max(latest.get(aid, (0, False)), (at, key == "completed"))
+    for account in store.accounts:
+        at, success = latest.get(account["id"], (0, False))
+        if at and not success and "weekly_video_limited_at" not in account:
+            account["weekly_video_limited_at"] = at
 
 
 def seed_history(store):

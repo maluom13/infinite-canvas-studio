@@ -10,6 +10,8 @@ const generationModeSchema = z.enum(["text", "image", "video", "audio"]);
 export const toolNames = [
     "site_navigate",
     "canvas_list_projects",
+    "canvas_get_capabilities",
+    "canvas_get_operator_guide",
     "canvas_get_state",
     "canvas_get_selection",
     "canvas_export_snapshot",
@@ -93,6 +95,8 @@ const generationFlowSchema = z.object({
 export const toolInputSchemas = {
     site_navigate: z.object({ path: z.string() }),
     canvas_list_projects: z.object({ keyword: z.string().optional(), page: z.number().optional(), pageSize: z.number().optional() }),
+    canvas_get_capabilities: z.object({}).passthrough(),
+    canvas_get_operator_guide: z.object({}).passthrough(),
     canvas_get_state: z.object({}).passthrough(),
     canvas_get_selection: z.object({}).passthrough(),
     canvas_export_snapshot: z.object({}).passthrough(),
@@ -131,6 +135,8 @@ export const toolInputSchemas = {
 export const toolDescriptions: Record<ToolName, string> = {
     site_navigate: "跳转网站页面。path 可为 / (首页)、/canvas (我的画布)、/canvas/:id (指定画布)、/image (生图工作台)、/video (视频创作台)、/prompts (提示词库)、/assets (我的素材)、/config (配置)。操作画布前若不在画布页，先用本工具打开画布。",
     canvas_list_projects: "列出用户全部画布（仅标题、创建/更新时间、节点数、连线数，不含完整数据），支持 keyword 搜索和 page/pageSize 分页。返回的 id 可配合 site_navigate 跳转到 /canvas/:id 打开对应画布。",
+    canvas_get_capabilities: "查询无限画布当前可用的功能、工作流、节点统计和执行边界。开始复杂任务前先调用它，再调用 canvas_get_state 查当前节点。",
+    canvas_get_operator_guide: "获取运营画布的启动、连接、查画布顺序、工作流选择和安全执行指南。适合新 Agent 第一次接手画布时调用；返回当前连接状态和下一步建议。",
     canvas_get_state: "读取当前网页画布的节点、连线、选区和视口。",
     canvas_get_selection: "读取当前网页画布选中的节点。",
     canvas_export_snapshot: "导出当前画布快照，用于理解布局。",

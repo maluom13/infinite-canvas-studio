@@ -1,14 +1,16 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useSpring, useTransform } from "motion/react";
-import { Sparkles } from "lucide-react";
+import { ChevronDown, CornerLeftUp, LoaderCircle, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { summarizeCanvasAgentOps } from "@/lib/canvas/canvas-agent-ops";
 import { useAgentStore, type AgentChatItem, type AgentPendingApproval, type AgentPendingToolCall, type AgentTokenUsage } from "@/stores/use-agent-store";
-import { AgentApprovalCard, AgentChatMessage, AgentCommandGroup, AgentPendingToolCard, AgentToolCard, AgentWorkingMessage } from "./agent-chat-message";
-import { agentMessageToChatMessage, currentPlanMessage, isPlanMessage, latestPlanMessage, toolCallDetail, toolName, workingActivity } from "./agent-event-formatters";
+import { AgentApprovalCard, AgentChatMessage, AgentCommandGroup, AgentPendingToolCard, AgentToolCard, AgentToolGroup, AgentWorkingMessage } from "./agent-chat-message";
+import { agentMessageToChatMessage, currentPlanMessage, latestPlanMessage, toolCallDetail, toolName, workingActivity } from "./agent-event-formatters";
+import { groupTimelineMessages } from "./agent-chat-history";
 import { AgentScrollToBottom } from "./agent-scroll-to-bottom";
+import type { WorkbuddyRequest } from "@/stores/use-agent-store";
 
 const SCROLL_BOTTOM_THRESHOLD = 48;
 const historyMessageStyle = { contentVisibility: "auto", containIntrinsicSize: "0 80px" } as const;
@@ -23,6 +25,7 @@ export function AgentChatTimeline({
     onApproveTool,
     onApprovalDecision,
     messages: overrideMessages,
+    onOpenWorkbuddyThread,
     bootstrap = true,
 }: {
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
@@ -34,11 +37,13 @@ export function AgentChatTimeline({
     onApproveTool: () => void;
     onApprovalDecision: (approval: AgentPendingApproval, decision: "accept" | "acceptForSession" | "decline") => void;
     messages?: AgentChatItem[];
+    onOpenWorkbuddyThread?: (threadId: string) => Promise<void>;
     bootstrap?: boolean;
 }) {
     const { t } = useTranslation();
     const storeMessages = useAgentStore((state) => state.messages);
     const messages = overrideMessages ?? storeMessages;
+    const running = useAgentStore((state) => onOpenWorkbuddyThread ? state.workbuddyProgress.running : undefined);
     const bootstrapStatus = useAgentStore((state) => state.bootstrapStatus);
     const mcpStartupStatuses = useAgentStore((state) => state.mcpStartupStatuses);
     const timeline = useMemo(() => groupTimelineMessages(messages), [messages]);
@@ -76,20 +81,43 @@ export function AgentChatTimeline({
             frame = requestAnimationFrame(() => (followMessagesRef.current ? scrollToBottom("auto") : updateScrollState()));
         });
         observer.observe(content);
+        // 生成参数和输入框展开时，消息内容高度不变，但可阅读区域会变小。
+        if (listRef.current) observer.observe(listRef.current);
         return () => {
             observer.disconnect();
             cancelAnimationFrame(frame);
         };
     }, [scrollToBottom, updateScrollState]);
     const emptyConversation = !messages.length && !sending && !waiting && !showBootstrap;
+    const jumpToRequest = async ({ threadId, messageId }: WorkbuddyRequest) => {
+        if (useAgentStore.getState().workbuddyThreadId !== threadId) await onOpenWorkbuddyThread?.(threadId);
+        requestAnimationFrame(() => {
+            if (useAgentStore.getState().workbuddyThreadId !== threadId) return;
+            const row = contentRef.current?.querySelector<HTMLElement>(`[data-request="${CSS.escape(messageId)}"]`);
+            if (!row) return;
+            followMessagesRef.current = false;
+            row.scrollIntoView({ block: "start", behavior: "instant" });
+            row.focus({ preventScroll: true });
+            updateScrollState();
+        });
+    };
     return (
+        <>
+        {onOpenWorkbuddyThread && <WorkbuddyTaskBar theme={theme} onJump={jumpToRequest} />}
         <div className="relative min-h-0 flex-1">
             <div ref={listRef} className="thin-scrollbar h-full select-text overflow-y-auto" onScroll={updateScrollState}>
-                <div ref={contentRef} className="space-y-4 px-4 pt-4">
+                <div
+                    ref={contentRef}
+                    className="space-y-3 px-4 pt-4"
+                    onClickCapture={(event) => {
+                        // 展开日志时停在用户正在阅读的位置。
+                        if (event.target instanceof Element && event.target.closest("summary, button[aria-expanded]")) followMessagesRef.current = false;
+                    }}
+                >
                     {emptyConversation ? <AgentChatEmptyState theme={theme} /> : null}
-                    {timeline.map((entry) => entry.type === "commands"
-                        ? <AgentCommandGroupRow key={entry.id} items={entry.items} theme={theme} />
-                        : <AgentChatMessageRow key={entry.item.id} item={entry.item} theme={theme} />)}
+                    {timeline.map((entry) => entry.type === "message"
+                        ? <AgentChatMessageRow key={entry.item.id} item={entry.item} theme={theme} active={Boolean(running && entry.item.threadId === running.threadId && entry.item.id === running.messageId)} />
+                        : <AgentOperationRow key={entry.id} type={entry.type} items={entry.items} theme={theme} />)}
                     {pendingTool ? (
                         <AgentPendingToolCard
                             summary={summarizeCanvasAgentOps(pendingTool.input?.ops || []) || toolName(pendingTool.name)}
@@ -106,6 +134,52 @@ export function AgentChatTimeline({
             {showScrollToBottom ? (
                 <AgentScrollToBottom theme={theme} title={t("agent.chat.latestMessages")} onClick={() => scrollToBottom()} />
             ) : null}
+        </div>
+        </>
+    );
+}
+
+function WorkbuddyTaskBar({ theme, onJump }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onJump: (request: WorkbuddyRequest) => void }) {
+    const { running, queue } = useAgentStore((state) => state.workbuddyProgress);
+    const threadId = useAgentStore((state) => state.workbuddyThreadId);
+    const messages = useAgentStore((state) => state.workbuddyMessages);
+    const threads = useAgentStore((state) => state.workbuddyThreads);
+    const [expanded, setExpanded] = useState(false);
+    const main = running ?? queue[0];
+    if (!main) return null;
+    const describe = (request: WorkbuddyRequest) => {
+        if (request.threadId !== threadId) return "查看对话 · " + (threads.find((t) => t.id === request.threadId)?.title || "其他会话");
+        const message = messages.find((m) => m.threadId === threadId && m.role === "user" && m.id === request.messageId);
+        return message?.text || (request.messageId ? "正在读取原消息…" : "当前服务未返回消息编号");
+    };
+    const title = describe(main);
+    const tool = running && messages.findLast((m) => m.threadId === running.threadId && m.turnId === running.turnId && m.role === "tool" && (m.detail as { status?: string })?.status === "inProgress");
+    const accepted = running?.accepted ?? [];
+    const details = [
+        ...accepted.map((messageId) => ({ threadId: main.threadId, messageId, label: "补充" })),
+        ...queue.map((q, i) => ({ ...q, label: `排队 ${i + 1}` })),
+    ];
+    return (
+        <div className="mx-2 mb-1 shrink-0 rounded-lg px-2.5 py-1.5 text-xs leading-5" style={{ color: theme.node.text, background: theme.canvas.selectionFill }}>
+            <div className="flex items-center gap-1.5">
+                <LoaderCircle className="size-3.5 shrink-0 motion-safe:animate-spin" style={{ color: theme.node.activeStroke }} />
+                <span className="shrink-0 font-medium">{running ? "正在执行" : "等待执行"}</span>
+                <span className="min-w-0 flex-1 truncate" style={{ color: theme.node.muted }}>{tool?.title}</span>
+                {details.length > 0 && <button type="button" className="flex shrink-0 items-center gap-1 rounded px-1 hover:bg-black/5 dark:hover:bg-white/10" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                    {[accepted.length && `补充 ${accepted.length}`, queue.length && `排队 ${queue.length}`].filter(Boolean).join(" · ")}
+                    <ChevronDown className={`size-3.5 ${expanded ? "rotate-180" : ""}`} />
+                </button>}
+            </div>
+            <button type="button" className="flex w-full min-w-0 items-center gap-2 rounded text-left hover:underline" title={title} aria-label={`定位原消息，${title}`} disabled={!main.messageId && main.threadId === threadId} onClick={() => onJump(main)}>
+                <span className="truncate" aria-live="polite">{title}</span>
+                <CornerLeftUp className="ml-auto size-3.5 shrink-0" />
+            </button>
+            {expanded && details.length > 0 && <div className="thin-scrollbar mt-1 max-h-28 overflow-y-auto">
+                {details.map((row) => <button type="button" key={`${row.threadId}:${row.messageId}`} className="flex w-full items-center gap-2 rounded py-0.5 text-left hover:bg-black/5 dark:hover:bg-white/10" onClick={() => onJump(row)}>
+                    <span className="shrink-0" style={{ color: theme.node.muted }}>{row.label}</span>
+                    <span className="truncate">{describe(row)}</span>
+                </button>)}
+            </div>}
         </div>
     );
 }
@@ -157,55 +231,23 @@ export function AgentTaskProgress({ theme, busy }: { theme: (typeof canvasThemes
     );
 }
 
-const AgentChatMessageRow = memo(function AgentChatMessageRow({ item, theme }: { item: AgentChatItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+const AgentChatMessageRow = memo(function AgentChatMessageRow({ item, theme, active }: { item: AgentChatItem; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; active: boolean }) {
     const endpoint = useAgentStore((state) => state.url);
     const token = useAgentStore((state) => state.token);
     return (
-        <div style={item.streamId ? undefined : historyMessageStyle}>
+        <div data-request={item.role === "user" ? item.id : undefined} tabIndex={item.role === "user" ? -1 : undefined} className="scroll-mt-3 rounded-lg focus:outline-2 focus:outline-offset-2" style={{ ...(!item.streamId && historyMessageStyle), outlineColor: theme.node.activeStroke, background: active ? theme.canvas.selectionFill : undefined }}>
             <AgentChatMessage item={agentMessageToChatMessage(item, endpoint, token)} theme={theme} />
         </div>
     );
 });
 
-const AgentCommandGroupRow = memo(function AgentCommandGroupRow({ items, theme }: { items: AgentChatItem[]; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+const AgentOperationRow = memo(function AgentOperationRow({ type, items, theme }: { type: "commands" | "tools"; items: AgentChatItem[]; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
     return (
         <div style={items.some((item) => item.streamId) ? undefined : historyMessageStyle}>
-            <AgentCommandGroup items={items} theme={theme} />
+            {type === "commands" ? <AgentCommandGroup items={items} theme={theme} /> : <AgentToolGroup items={items} theme={theme} />}
         </div>
     );
 });
-
-type AgentTimelineEntry = { type: "message"; item: AgentChatItem } | { type: "commands"; id: string; items: AgentChatItem[] };
-
-function groupTimelineMessages(messages: AgentChatItem[]) {
-    const timeline: AgentTimelineEntry[] = [];
-    let commands: AgentChatItem[] = [];
-    let commandScope = "";
-    const flushCommands = () => {
-        if (!commands.length) return;
-        timeline.push({ type: "commands", id: `commands:${commands[0].id}`, items: commands });
-        commands = [];
-        commandScope = "";
-    };
-    messages.forEach((item) => {
-        if (isPlanMessage(item)) return;
-        if (isCommandMessage(item)) {
-            const scope = item.threadId && item.turnId ? `${item.threadId}\0${item.turnId}` : item.id;
-            if (commands.length && scope !== commandScope) flushCommands();
-            commands.push(item);
-            commandScope = scope;
-            return;
-        }
-        flushCommands();
-        timeline.push({ type: "message", item });
-    });
-    flushCommands();
-    return timeline;
-}
-
-function isCommandMessage(item: AgentChatItem) {
-    return item.role === "tool" && item.detail && typeof item.detail === "object" && (item.detail as { kind?: unknown }).kind === "command";
-}
 
 export function AgentUsageBar({ usage, theme }: { usage: AgentTokenUsage; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
     const { t } = useTranslation();

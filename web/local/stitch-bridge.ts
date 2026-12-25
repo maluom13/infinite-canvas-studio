@@ -411,11 +411,19 @@ export function stitchBridge(): Plugin {
                             // 没传原声音量时按「静音原片」处理：素材原片常自带人声/旁白，
                             // 留着会跟本地配音叠在一起听不清（用户反馈过"声音重合"）。
                             const voiceOriginalVolume = Number.isFinite(Number(field("voiceOriginalVolume"))) && field("voiceOriginalVolume") !== "" ? Number(field("voiceOriginalVolume")) : 0;
+                            const voiceEnhance = field("voiceEnhance") === "1";
                             const delayMs = Math.round(introOffsetSec * 1000);
-                            const delayFilter = delayMs > 0 ? `adelay=${delayMs}|${delayMs},` : "";
+                            // AI 配音先做轻量电影人声处理，再与原片声混合。这样能去掉低频闷响，
+                            // 压住忽大忽小的音量，并把对白统一到适合手机和电脑播放的响度。
+                            const voiceProcess = voiceEnhance
+                                ? "aresample=48000,aformat=channel_layouts=stereo,highpass=f=70,lowpass=f=14000,acompressor=threshold=-18dB:ratio=3:attack=20:release=180:makeup=2,loudnorm=I=-16:TP=-2:LRA=7"
+                                : "aresample=48000,aformat=channel_layouts=stereo";
+                            const voiceChain = [voiceProcess, delayMs > 0 ? `adelay=${delayMs}|${delayMs}` : "", "apad", `volume=${voiceVolume}`]
+                                .filter(Boolean)
+                                .join(",");
                             const filter = voiceOriginalVolume <= 0.001
-                                ? `[1:a]${delayFilter}apad,volume=${voiceVolume}[aout]`
-                                : `[0:a]volume=${voiceOriginalVolume}[a0];[1:a]${delayFilter}apad,volume=${voiceVolume}[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[aout]`;
+                                ? `[1:a]${voiceChain}[aout]`
+                                : `[0:a]volume=${voiceOriginalVolume}[a0];[1:a]${voiceChain}[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[aout]`;
                             await runFfmpeg(
                                 FFMPEG,
                                 ["-y", "-loglevel", "error", "-i", output, "-i", voiceFile, "-filter_complex", filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", voiced],

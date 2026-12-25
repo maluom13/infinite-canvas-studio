@@ -62,10 +62,34 @@ export function assignVoices(segments: ScriptSegment[], pool: string[], preset: 
  */
 export const END_OF_PROMPT = "<|endofprompt|>";
 
-export function moodInstruction(mood: string) {
-    const text = String(mood || "").trim();
-    if (!text) return "";
-    return `You are a helpful assistant. 用${text}的语气说。${END_OF_PROMPT}`;
+/**
+ * 配音表现预设。它不是把形容词堆给模型，而是把导演要求拆成可执行的
+ * 语速、停顿、重音和句尾处理，避免每句都像同一个播音腔。
+ */
+export type VoicePerformanceStyle = "cinematic" | "documentary" | "warm" | "suspense" | "upbeat" | "dialogue";
+
+const VOICE_STYLE_INSTRUCTIONS: Record<VoicePerformanceStyle, string> = {
+    cinematic: "电影旁白，沉稳克制，句间留出呼吸，重要词轻重分明，句尾自然收住，不要广告播音腔",
+    documentary: "纪录片旁白，清晰自然，信息准确，语速稳定，少夸张，句尾干净",
+    warm: "温柔叙事，亲近自然，带一点微笑感但不过度甜腻，停顿像真人说话",
+    suspense: "悬疑低语，压低音量，停顿明显，情绪克制，关键字轻微加重",
+    upbeat: "轻快口播，清楚有活力，节奏紧凑但不抢拍，避免过度兴奋",
+    dialogue: "自然对白，像真人当面说话，有呼吸和轻微停顿，避免播音腔",
+};
+
+export function voiceStyleInstruction(style?: string) {
+    const key = String(style || "cinematic").trim().toLowerCase() as VoicePerformanceStyle;
+    return VOICE_STYLE_INSTRUCTIONS[key] || VOICE_STYLE_INSTRUCTIONS.cinematic;
+}
+
+export function moodInstruction(mood: string, style?: string) {
+    const moodText = String(mood || "").trim();
+    // 保留旧调用方的精确输出，避免已有脚本和缓存失效。新的配音链路会显式传入 style。
+    if (!style) return moodText ? `You are a helpful assistant. 用${moodText}的语气说。${END_OF_PROMPT}` : "";
+    const styleText = voiceStyleInstruction(style);
+    const moodPart = moodText ? `当前情绪为「${moodText}」，` : "";
+    // 即使台词没有写括号，也给本地真人音色一个统一的表演方向。
+    return `You are a helpful assistant. ${moodPart}${styleText}。${END_OF_PROMPT}`;
 }
 
 /**
@@ -106,6 +130,17 @@ export function edgeMoodTone(mood: string): EdgeTone {
     const pitch = rule ? rule.pitch : text ? -1 : 0;
     const volume = rule ? rule.volume : 0;
     return { rate: `${sign(rate)}%`, pitch: `${sign(pitch)}Hz`, volume: `${sign(volume)}%` };
+}
+
+/** Edge 没有 instruct，用预设词给它一个轻微的节奏偏移。 */
+export function edgeStyleTone(style?: string): EdgeTone {
+    const text = String(style || "").trim();
+    if (/悬疑|低语/.test(text)) return { rate: "-8%", pitch: "-3Hz", volume: "-2%" };
+    if (/纪录片/.test(text)) return { rate: "-3%", pitch: "-1Hz", volume: "+1%" };
+    if (/温柔|暖/.test(text)) return { rate: "-5%", pitch: "+1Hz", volume: "0%" };
+    if (/轻快|口播/.test(text)) return { rate: "+4%", pitch: "+1Hz", volume: "+1%" };
+    if (/对白/.test(text)) return { rate: "-2%", pitch: "0Hz", volume: "0%" };
+    return { rate: "-4%", pitch: "-1Hz", volume: "0%" };
 }
 
 export type TimelineCue = { start: number; end: number; role: string; text: string };

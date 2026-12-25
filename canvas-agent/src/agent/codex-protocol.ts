@@ -124,6 +124,10 @@ type CodexRequestSpec = {
         params: { threadId: string; turnId: string };
         result: Record<string, never>;
     };
+    "turn/steer": {
+        params: { threadId: string; input: CodexTurnInput[]; expectedTurnId: string; clientUserMessageId?: string };
+        result: { turnId: string };
+    };
 };
 
 export type CodexRequestMethod = keyof CodexRequestSpec;

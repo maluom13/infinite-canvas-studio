@@ -4,7 +4,7 @@ import { Bot, FolderOpen, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import type { AgentThreadSummary, AgentWorkbuddyThreadSummary } from "@/stores/use-agent-store";
+import { useAgentStore, type AgentThreadSummary, type AgentWorkbuddyThreadSummary } from "@/stores/use-agent-store";
 
 export function AgentHistoryView({
     theme,
@@ -42,6 +42,7 @@ export function AgentHistoryView({
     onNewWorkbuddyThread?: () => void;
 }) {
     const { i18n, t } = useTranslation();
+    const progress = useAgentStore((state) => state.workbuddyProgress);
     const [selectedIds, setSelectedIds] = useState(() => new Set<string>());
     const selectedThreads = threads.filter((thread) => selectedIds.has(thread.id));
     const allSelected = Boolean(threads.length) && selectedThreads.length === threads.length;
@@ -148,6 +149,8 @@ export function AgentHistoryView({
                     <div className="space-y-2">
                         {workbuddyThreads.map((thread) => {
                             const active = thread.id === activeWorkbuddyThreadId;
+                            const running = progress.running?.threadId === thread.id;
+                            const queued = progress.queue.filter((q) => q.threadId === thread.id).length;
                             return (
                                 <div
                                     key={thread.id}
@@ -168,7 +171,9 @@ export function AgentHistoryView({
                                     <div className="flex items-center gap-2">
                                         <div className="min-w-0 flex-1">
                                             <div className="flex min-w-0 items-center gap-1.5">
-                                                {active ? (
+                                                {running && <span className="shrink-0 text-xs font-medium" style={{ color: theme.node.activeStroke }}>正在执行</span>}
+                                                {queued > 0 && <span className="shrink-0 text-xs">排队 {queued}</span>}
+                                                {active && !running ? (
                                                     <span className="shrink-0 text-[10px] font-medium" style={{ color: theme.node.text }}>
                                                         {t("agent.history.current")}
                                                     </span>

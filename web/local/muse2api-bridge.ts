@@ -188,6 +188,7 @@ type RawAccount = {
     expires_estimated?: boolean;
     use_count?: number;
     video_days?: {day:string;success:number;firstLimit?:string;atLimit?:number}[];
+    weekly_video_limited_at?: number;
     last_used?: number | null;
     last_keepalive?: number | null;
     synced_at?: number | null;
@@ -251,7 +252,7 @@ function normalizeQuota(quota: Record<string, unknown> | null | undefined) {
 }
 
 /** 把 Muse2API 的账号字段整理成前端要的形状：状态、有效期、额度都在一处。 */
-import { legacyVideoDays } from "./muse-video-history";
+import { legacyVideoDays, weeklyVideoLimits } from "./muse-video-history";
 import { dispatchTasks } from "./muse-dispatch";
 
 function normalizeAccount(account: RawAccount) {
@@ -267,6 +268,7 @@ function normalizeAccount(account: RawAccount) {
         ready: Boolean(account.enabled !== false && !expired && account.ok !== false),
         expiresAt,
         expiresEstimated: Boolean(account.expires_estimated),
+        weeklyVideoLimitedAt: account.weekly_video_limited_at,
         videoDays: Array.isArray(account.video_days) ? account.video_days.slice(0,7).map(({day,success,firstLimit,atLimit})=>({day,success,firstLimit,atLimit})) : undefined,
         useCount: typeof account.use_count === "number" ? account.use_count : 0,
         lastUsed: time(account.last_used),
@@ -1117,7 +1119,9 @@ export function muse2apiBridge(): Plugin {
                             const data = history.ok ? await history.json() : null;
                             if (Array.isArray(data?.tasks)) {
                                 if (withDispatch) dispatch = dispatchTasks(data.tasks);
+                                const weekly = weeklyVideoLimits(data.tasks);
                                 for (const account of accounts) {
+                                    account.weeklyVideoLimitedAt ??= weekly.get(account.id);
                                     if (!account.videoDays?.length) Object.assign(account, {
                                         videoDays: legacyVideoDays(data.tasks,account.id), videoHistoryOnly: true,
                                     });

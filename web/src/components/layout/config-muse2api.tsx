@@ -5,12 +5,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     classifyAccountNote,
     getQuotaFreshness,
+    groupMuseAccounts,
     isWeeklyQuotaExhausted,
     hasMuseExtraQuota,
     sortMuseAccounts,
     summarizeMuseAccounts,
     videoCapacity,
-    videoLimitedToday,
+    videoLimitReason,
 } from "@/lib/muse-account-health";
 import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 
@@ -27,6 +28,7 @@ import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 type Quota = { plan?: string; weeklyUsedPct?: number | null; weeklyReset?: string; extraLeft?: string; extraUsedPct?: number | null; extraExpires?: string; checkedAt?: number | null };
 type VideoCapability = { success?: number; failure?: number };
 type Account = {
+    weeklyVideoLimitedAt?: number;
     id?: string;
     label?: string;
     status?: string;
@@ -63,7 +65,7 @@ function MuseDispatch({ accounts, tasks }: { accounts: Account[]; tasks: Dispatc
     const count = (state: DispatchTask["status"]) => tasks?.filter(t => t.status === state).length || 0;
     return <details className="rounded-lg border border-current/15 p-3 text-xs">
         <summary className="cursor-pointer leading-6">
-            <strong className="text-sm">Muse 调度</strong>　视频可调度 {capacity.available}/{capacity.ready}　今日限额 {capacity.daily}　词元耗尽 {capacity.empty}
+            <strong className="text-sm">Muse 调度</strong>　视频可尝试 {capacity.available}/{capacity.ready}　今日限额 {capacity.daily}　本周限额 {capacity.weekly}　词元耗尽 {capacity.empty}
             <span className="ml-3 opacity-80">{tasks ? `生成中 ${count("processing")} · 排队 ${count("queued")} · 等额度 ${count("waiting_quota")}` : "暂时读不到任务记录"}</span>
         </summary>
         <p className="my-2 opacity-70">视频次数与词元分开计算。限额后跳过该账号，全部受限时等待恢复。请保持 Muse 服务运行。下方仅显示本机最近任务，时间为提交时间。</p>
@@ -135,7 +137,7 @@ function shortPath(value: string) {
     return parts.slice(-2).join("\\");
 }
 
-type MediaTest = { duration?:number; actual_seconds?:number|null; stage?: string; id: string; kind: "image" | "video"; status: "queued" | "running" | "failed" | "done"; filename?: string; error?: string };
+type MediaTest = { duration?:number; actual_seconds?:number|null; stage?: string; queue_elapsed?: number; elapsed?: number; total_elapsed?: number; account?: string; account_label?: string; id: string; kind: "image" | "video"; status: "queued" | "running" | "failed" | "done"; filename?: string; error?: string };
 const mediaTestUrl = "/muse2api/v1/media-tests";
 
 function MuseMonitor() {
@@ -194,6 +196,7 @@ export function ConfigMuse2api() {
     const [stats, setStats] = useState<Stats | null>(null);
     // 账号卡片排序：默认按「剩余额度多的排前面」，也可以按剩余有效期、最近使用排
     const [orderBy, setOrderBy] = useState<"quota" | "expiry" | "recent">("quota");
+    const [accountGroup, setAccountGroup] = useState<keyof ReturnType<typeof groupMuseAccounts> | "all" | null>(null);
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState("");
     const [testSeconds,setTestSeconds] = useState(5);
@@ -588,6 +591,16 @@ export function ConfigMuse2api() {
 
     // 排序：真正可出片 > 周限额已满 > 异常/过期/停用，同档内按选定维度降序。
     const sortedAccounts = useMemo(() => sortMuseAccounts(accounts, orderBy), [accounts, orderBy]);
+    const groups = groupMuseAccounts(sortedAccounts);
+    const tabs = [
+        ["available", "视频可用", "有可用余额，暂未发现视频限额。"],
+        ["limited", "额度已用完", "视频次数和词元分开计算。视频限额不影响有余额的账号生成图片。"],
+        ["unknown", "额度待确认", "额度信息不完整或已过期。查额度后会自动重新分区。"],
+        ["offline", "异常或停用", "检查登录、工作区或启用状态。"],
+        ["all", "全部", "按视频可用状态分组排序。"],
+    ] as const;
+    const lists = { ...groups, all: sortedAccounts };
+    const activeGroup = accountGroup ?? tabs.find(([key]) => lists[key].length)?.[0] ?? "available";
 
     if (!probeDone) {
         return (
@@ -842,7 +855,20 @@ export function ConfigMuse2api() {
 
             {accounts.length ? (
                 <div className="space-y-2">
-                    <div className="flex items-center gap-2 text-xs opacity-70">
+                    <div className="flex flex-wrap items-center gap-1 rounded-lg bg-black/5 p-1 dark:bg-black/25" role="group" aria-label="按视频额度筛选账号">
+                        {tabs.map(([key, label]) => (
+                            <button key={key} type="button" aria-pressed={activeGroup === key}
+                                onClick={() => setAccountGroup(key)}
+                                className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${activeGroup === key
+                                    ? "bg-white font-medium text-blue-700 shadow-sm dark:bg-blue-500/20 dark:text-blue-300"
+                                    : "opacity-75 hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/5"}`}>
+                                {label}
+                                <span className="rounded-full bg-black/5 px-1.5 text-xs tabular-nums dark:bg-white/10">{lists[key].length}</span>
+                            </button>
+                        ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs opacity-80">
+                        <span className="mr-auto">{tabs.find(([key]) => key === activeGroup)?.[2]}</span>
                         <span>排序</span>
                         <Select
                             size="small"
@@ -855,9 +881,10 @@ export function ConfigMuse2api() {
                                 { value: "recent", label: "最近使用" },
                             ]}
                         />
-                        <span className="opacity-60">优先显示可调度视频的账号</span>
                     </div>
-                    {sortedAccounts.map((account) => {
+                    {!lists[activeGroup].length && <p className="py-5 text-center text-sm opacity-60">此分区暂无账号</p>}
+                    {lists[activeGroup].map((account) => {
+                        const limit = videoLimitReason(account);
                         const weeklyExhausted = isWeeklyQuotaExhausted(account.quota);
                         const freshness = getQuotaFreshness(account.quota);
                         const noteKind = classifyAccountNote(account.note, account.status);
@@ -872,8 +899,8 @@ export function ConfigMuse2api() {
                         <div key={account.id} className="space-y-2 rounded-md border border-cyan-300/40 bg-white/60 p-3 text-sm dark:border-cyan-800/60 dark:bg-black/20">
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
-                                {videoLimitedToday(account) && <Tag color="warning">今日视频已限额</Tag>}
-                                {account.enabled !== false && /工作区暂未分配|未返回 assigned/.test(account.note || "") ? <Tag color="warning">工作区未就绪</Tag> : account.ready && weeklyExhausted ? (
+                                {limit && <Tag color="warning">{limit}</Tag>}
+                                {account.enabled !== false && /工作区暂未分配|未返回 assigned/.test(account.note || "") ? <Tag color="warning">工作区未就绪</Tag> : account.ready && limit ? null : account.ready && weeklyExhausted ? (
                                     hasMuseExtraQuota(account.quota) ? <Tag color="success">周额度已满 · 赠送有余额</Tag> : <Tag color="warning">周额度已满 · 请核对赠送余额</Tag>
                                 ) : (
                                     <StatusTag status={account.status} />
@@ -946,7 +973,7 @@ export function ConfigMuse2api() {
                                 </div>
                             ) : noteKind === "info" ? (
                                 <div className="rounded-md border border-stone-300/40 bg-stone-50/40 px-2 py-1 text-xs opacity-75 dark:border-white/10 dark:bg-white/5">
-                                    状态：{account.note}
+                                    网络探测提示：{humanizeAccountNote(account.note)}
                                 </div>
                             ) : null}
 
@@ -954,6 +981,7 @@ export function ConfigMuse2api() {
                                 {j.kind === "image" ? "图片" : "视频"}实测 · {j.status === "done" && j.filename
                                     ? <a target="_blank" rel="noreferrer" className="underline" href={"/muse2api/v1/media/" + encodeURIComponent(j.filename)} style={j.kind==="video" && j.actual_seconds && j.actual_seconds+0.1 < (j.duration??5) ? {color:"#e79a27"} : undefined}>{j.kind==="video" ? "请求 "+(j.duration??5)+" 秒 · "+(j.actual_seconds ? "实际 "+Number(j.actual_seconds.toFixed(2))+" 秒" : "时长未知") : "成功"}，查看作品</a>
                                     : j.status === "failed" ? <span className="text-red-500">{j.error || "生成失败"}</span> : j.status === "running" ? (j.stage || "生成中…") : "排队中"}
+                                {j.total_elapsed != null ? <span className="ml-2 opacity-70">总计 {formatDuration(j.total_elapsed)} · 排队 {formatDuration(j.queue_elapsed || 0)} · 生成 {formatDuration(j.elapsed || 0)}</span> : null}
                             </div>)}
                             {result && testingId !== account.id ? (
                                 <div role="status" className={result.ok ? "text-xs text-emerald-600 dark:text-emerald-400" : "text-xs text-red-500"}>
@@ -1103,6 +1131,12 @@ function formatPct(value: number) {
     return `${rounded}%`;
 }
 
+function formatDuration(value: number) {
+    if (!Number.isFinite(value)) return "—";
+    if (value < 60) return `${value.toFixed(value < 10 ? 1 : 0)}秒`;
+    return `${Math.floor(value / 60)}分${String(Math.round(value % 60)).padStart(2, "0")}秒`;
+}
+
 /** 词元数 → 「9.4 亿」这种最省地方的写法。 */
 function formatTokenCount(value: number) {
     if (value >= 1e8) return `${(value / 1e8).toFixed(1)} 亿`;
@@ -1143,4 +1177,13 @@ function expiryText(account: Account) {
     const stamp = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
     if (days <= 0) return `已于 ${stamp} 过期`;
     return `有效期至 ${stamp}（剩 ${days} 天${account.expiresEstimated ? "，估算" : ""}）`;
+}
+
+function humanizeAccountNote(note?: string | null) {
+    return (note || "")
+        .replace(/SSLError/gi, "安全连接失败")
+        .replace(/ReadTimeout|ConnectTimeout|Timeout/gi, "连接超时")
+        .replace(/ConnectionError/gi, "连接中断")
+        .replace(/ProxyError/gi, "代理连接失败")
+        .replace(/网络请求失败（安全连接失败）/g, "网络请求失败（安全连接失败）");
 }

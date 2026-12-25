@@ -9,6 +9,16 @@ import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistenc
 
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
 type SubtitleStyleKey = "outline" | "bar" | "punch" | "yellow" | "minimal";
+
+function localVoiceLabel(name: string, customLabels: Record<string, string> = {}) {
+    const labels: Record<string, string> = {
+        xiaoni: "晓妮 · 本地女声",
+        "ref-05": "本地真人 05 · 清亮",
+        "ref-11": "本地真人 11 · 沉稳",
+        "ref-12": "本地真人 12 · 低柔",
+    };
+    return customLabels[name] || labels[name] || `本地音色 · ${name.replace(/^local-/, "")}`;
+}
 import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/shot-consistency-modal";
 import { VideoTimelineEditor, type TimelineClip, type TimelineExportOptions, type TimelineMusic, type TimelineRatio, type TimelineVoice } from "@/components/canvas/video-timeline-editor";
 import { PublicationDialog } from "./publication-dialog";
@@ -25,6 +35,7 @@ import { useTranslation } from "react-i18next";
 import { requestEdit, requestGeneration, requestImageQuestion, resumeImageTask } from "@/services/api/image";
 import { toChineseErrorMessage } from "@/services/api/api-error";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
+import { warmLocalDictation } from "@/services/api/local-asr";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask, type StoredVideoFile } from "@/services/api/video";
 import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig, modelCapabilityOf } from "@/stores/use-config-store";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
@@ -48,7 +59,7 @@ import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { ActiveConnectionPath, ConnectionPath } from "@/components/canvas/canvas-connections";
 import { RemakeFramesModal } from "@/components/canvas/remake-frames-modal";
 import type { RemakeJob } from "../../../local/remake-types";
-import { parseTimelineSheet } from "../../../local/voice-script";
+import { moodInstruction, parseTimelineSheet, type VoicePerformanceStyle } from "../../../local/voice-script";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CHARACTER_REFERENCE_TIPS, buildCharacterLockPrompt } from "@/lib/canvas/character-lock-prompt";
 import { captureVideoCover, captureVideoGrid, fetchAsDataUrl } from "@/lib/canvas/video-frames";
@@ -149,6 +160,7 @@ import {
 import { getNodeDefinition, isBuiltinNodeType as isBuiltinType, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
 import { registerBuiltinNodes } from "@/components/canvas/nodes/builtin-nodes";
 import { CanvasTasksModal } from "@/components/canvas/canvas-tasks-modal";
+import { groupCanvasTasks } from "@/lib/canvas/canvas-tasks";
 import { CanvasPluginManagerModal } from "@/components/canvas/canvas-plugin-manager-modal";
 import { CanvasRefreshShell } from "@/components/canvas/canvas-refresh-shell";
 import { CanvasTopBar } from "@/components/canvas/canvas-top-bar";
@@ -577,6 +589,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoVoiceMode, setAutoVoiceMode] = useState<"none" | "ai" | "custom">("none");
     const [autoVoiceEngine, setAutoVoiceEngine] = useState<"auto" | "cosy" | "edge">("auto");
     const [autoVoiceId, setAutoVoiceId] = useState<string>("");
+    const [autoVoiceStyle, setAutoVoiceStyle] = useState<VoicePerformanceStyle>("cinematic");
     const [autoVoiceSpeed, setAutoVoiceSpeed] = useState<number>(1);
     const [autoVoiceAmbient, setAutoVoiceAmbient] = useState<number>(0);
     const [autoVoiceNodeId, setAutoVoiceNodeId] = useState<string>("");
@@ -601,6 +614,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         voiceMode: "none" | "ai" | "custom";
         voiceEngine: "auto" | "cosy" | "edge";
         voiceId: string;
+        voiceStyle?: VoicePerformanceStyle;
         roleVoices: Record<string, string>;
         voiceSpeed: number;
         voiceAmbient: number;
@@ -637,6 +651,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             voiceMode: autoVoiceMode,
             voiceEngine: autoVoiceEngine,
             voiceId: autoVoiceId,
+            voiceStyle: autoVoiceStyle,
             roleVoices: autoRoleVoices,
             voiceSpeed: autoVoiceSpeed,
             voiceAmbient: autoVoiceAmbient,
@@ -655,7 +670,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             /* ignore */
         }
         message.success(`已保存系列剧模板「${name}」`);
-    }, [autoTemplateName, autoTemplates, autoVisualStyle, autoGenre, autoRatio, autoSegments, autoShotSeconds, autoTakes, autoTransition, autoSceneRefMode, autoCharacters, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoSubtitleStyle, autoOutroFade, autoLetterbox, message]);
+    }, [autoTemplateName, autoTemplates, autoVisualStyle, autoGenre, autoRatio, autoSegments, autoShotSeconds, autoTakes, autoTransition, autoSceneRefMode, autoCharacters, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoVoiceStyle, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoSubtitleStyle, autoOutroFade, autoLetterbox, message]);
     const applyAutoTemplate = useCallback((tplId: string) => {
         const tpl = autoTemplates.find((t) => t.id === tplId);
         if (!tpl) return;
@@ -675,6 +690,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setAutoVoiceMode(tpl.voiceMode);
         setAutoVoiceEngine(tpl.voiceEngine);
         setAutoVoiceId(tpl.voiceId || "");
+        setAutoVoiceStyle(tpl.voiceStyle || "cinematic");
         setAutoRoleVoices(tpl.roleVoices || {});
         setAutoVoiceSpeed(tpl.voiceSpeed || 1);
         setAutoVoiceAmbient(typeof tpl.voiceAmbient === "number" ? tpl.voiceAmbient : 0);
@@ -695,9 +711,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
         message.success("已删除模板");
     }, [autoTemplates, autoSelectedTemplateId, message]);
-    const [autoVoiceCatalog, setAutoVoiceCatalog] = useState<{ cosyReady: boolean; cosyVoices: string[]; edgeVoices: Array<{ id: string; label: string }> }>({
+    const [autoVoiceCatalog, setAutoVoiceCatalog] = useState<{ cosyReady: boolean; cosyVoices: string[]; cosyVoiceLabels: Record<string, string>; edgeVoices: Array<{ id: string; label: string }> }>({
         cosyReady: false,
         cosyVoices: [],
+        cosyVoiceLabels: {},
         edgeVoices: [
             { id: "zh-CN-XiaoxiaoNeural", label: "晓晓 · 温暖女声（旁白推荐）" },
             { id: "zh-CN-YunxiNeural", label: "云希 · 沉稳男声（主角/解说）" },
@@ -711,7 +728,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [autoDraftShots, setAutoDraftShots] = useState<DirectorShot[]>([]);
     const [autoDraftNarration, setAutoDraftNarration] = useState("");
     const [autoVoicePreviewing, setAutoVoicePreviewing] = useState(false);
+    const [autoVoiceImporting, setAutoVoiceImporting] = useState(false);
     const autoVoiceFileRef = useRef<HTMLInputElement | null>(null);
+    const autoVoiceReferenceRef = useRef<HTMLInputElement | null>(null);
     const autoVoicePreviewAudioRef = useRef<HTMLAudioElement | null>(null);
 
     useEffect(() => {
@@ -719,11 +738,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
         let cancelled = false;
         void fetch("/tts/voices", { cache: "no-store" })
             .then((res) => (res.ok ? res.json() : null))
-            .then((data: { cosyReady?: boolean; cosyVoices?: string[]; edgeVoices?: Array<{ id: string; label: string }> } | null) => {
+            .then((data: { cosyReady?: boolean; cosyVoices?: string[]; cosyVoiceLabels?: Record<string, string>; edgeVoices?: Array<{ id: string; label: string }> } | null) => {
                 if (cancelled || !data) return;
                 setAutoVoiceCatalog({
                     cosyReady: Boolean(data.cosyReady),
                     cosyVoices: Array.isArray(data.cosyVoices) ? data.cosyVoices : [],
+                    cosyVoiceLabels: data.cosyVoiceLabels && typeof data.cosyVoiceLabels === "object" ? data.cosyVoiceLabels : {},
                     edgeVoices: Array.isArray(data.edgeVoices) && data.edgeVoices.length ? data.edgeVoices : autoVoiceCatalog.edgeVoices,
                 });
             })
@@ -756,6 +776,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     input: sampleText,
                     voice,
                     speed: autoVoiceSpeed,
+                    instructions: useCosy ? moodInstruction("", autoVoiceStyle) : undefined,
                     response_format: useCosy ? "wav" : "mp3",
                 }),
             });
@@ -780,7 +801,36 @@ const loadedProjectIdRef = useRef<string | null>(null);
             setAutoVoicePreviewing(false);
             message.error(error instanceof Error ? error.message : "音色试听失败");
         }
-    }, [autoVoicePreviewing, autoDraftNarration, autoVoiceEngine, autoVoiceCatalog, autoVoiceId, autoVoiceSpeed, message]);
+    }, [autoVoicePreviewing, autoDraftNarration, autoVoiceEngine, autoVoiceCatalog, autoVoiceId, autoVoiceStyle, autoVoiceSpeed, message]);
+
+    const importLocalVoice = useCallback(async (file: File) => {
+        setAutoVoiceImporting(true);
+        try {
+            const form = new FormData();
+            form.append("audio", file);
+            form.append("label", file.name.replace(/\.[^.]+$/, "").slice(0, 30));
+            const response = await fetch("/tts/voices/import", { method: "POST", body: form });
+            const result = (await response.json().catch(() => null)) as { voice?: string; label?: string; error?: { message?: string } } | null;
+            if (!response.ok || !result?.voice) throw new Error(result?.error?.message || `导入失败（HTTP ${response.status}）`);
+            const catalogResponse = await fetch("/tts/voices", { cache: "no-store" });
+            const catalog = (await catalogResponse.json().catch(() => null)) as { cosyReady?: boolean; cosyVoices?: string[]; cosyVoiceLabels?: Record<string, string>; edgeVoices?: Array<{ id: string; label: string }> } | null;
+            if (catalog) {
+                setAutoVoiceCatalog((previous) => ({
+                    cosyReady: Boolean(catalog.cosyReady),
+                    cosyVoices: Array.isArray(catalog.cosyVoices) ? catalog.cosyVoices : previous.cosyVoices,
+                    cosyVoiceLabels: catalog.cosyVoiceLabels && typeof catalog.cosyVoiceLabels === "object" ? catalog.cosyVoiceLabels : previous.cosyVoiceLabels,
+                    edgeVoices: Array.isArray(catalog.edgeVoices) && catalog.edgeVoices.length ? catalog.edgeVoices : previous.edgeVoices,
+                }));
+            }
+            setAutoVoiceEngine("cosy");
+            setAutoVoiceId(result.voice);
+            message.success(`已加入本地音色「${result.label || result.voice}」，现在可以试听和用于成片`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "本地音色导入失败");
+        } finally {
+            setAutoVoiceImporting(false);
+        }
+    }, [message]);
     // 智能成片弹窗「配乐 / 角色参考图」下拉
     const autoAudioNodes = useMemo(() => nodes.filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.content), [nodes]);
     const autoImageNodes = useMemo(() => nodes.filter((node) => node.type === CanvasNodeType.Image && (node.metadata?.content || node.metadata?.storageKey)), [nodes]);
@@ -830,6 +880,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [remakeVideoRatio, setRemakeVideoRatio] = useState(() => localStorage.getItem("canvas-remake-video-ratio") || "16:9");
     const [remakeVideoProgress, setRemakeVideoProgress] = useState("");
     const backgroundRemake = useBackgroundRemake(projectId, projectLoaded, setNodes, setConnections);
+    const canvasTasks = useMemo(() => groupCanvasTasks(nodes, backgroundRemake.jobs), [nodes, backgroundRemake.jobs]);
     const remakeUploadId = useRef<string | null>(null);
     const [angleNodeId, setAngleNodeId] = useState<string | null>(null);
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
@@ -2066,6 +2117,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         form.append("voice", new File([voiceBlob], voice.name.replace(/\.[^.]+$/, "") + ext, { type: voiceBlob.type || "audio/mpeg" }));
                         form.append("voiceVolume", String(voice.voiceVolume));
                         form.append("voiceOriginalVolume", String(voice.originalVolume));
+                        if (voice.enhance) form.append("voiceEnhance", "1");
                     }
                 }
                 if (music) {
@@ -2979,6 +3031,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         name: autoVoiceLocalFile.name || "本地配音",
                         voiceVolume: 1,
                         originalVolume: autoVoiceAmbient,
+                        enhance: false,
                     };
                 } else if (autoVoiceNodeId) {
                     const vNode = nodesRef.current.find((node) => node.id === autoVoiceNodeId);
@@ -2989,6 +3042,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             name: vNode.title || "画布配音",
                             voiceVolume: 1,
                             originalVolume: autoVoiceAmbient,
+                            enhance: false,
                         };
                     }
                 }
@@ -3018,6 +3072,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 text: narrationScript,
                                 engine,
                                 speed: autoVoiceSpeed,
+                                style: autoVoiceStyle,
                                 voices: voicePreset,
                             }),
                         }).then((response) => response.json())) as { audio?: string; segments?: Array<{ start: number; end: number; text: string }>; error?: { message?: string } };
@@ -3049,6 +3104,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 name: voiceNode.title || "电影配音",
                                 voiceVolume: 1,
                                 originalVolume: autoVoiceAmbient,
+                                enhance: true,
                             };
                         } else if (voiceResult.error?.message) {
                             message.warning(`配音合成跳过：${voiceResult.error.message}`);
@@ -3138,7 +3194,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             jobsStore.finishJob(ctx.jobId, `已完成 ${ordered.length} 段电影成片`, finalVideo?.id);
             if (ctx.batch) useBatchFilmStore.getState().updateItem(ctx.batch.id, { status: "done", finishedAt: Date.now(), detail: "已完成出片" });
         },
-        [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
+        [autoShotSeconds, autoMusicNodeId, autoMatchBgm, autoVoiceMode, autoVoiceEngine, autoVoiceId, autoVoiceStyle, autoRoleVoices, autoVoiceSpeed, autoVoiceAmbient, autoVoiceNodeId, autoVoiceLocalFile, autoDraftNarration, autoTransition, autoRatio, autoBurnSubtitles, autoSubtitleStyle, autoIntroTitle, autoOutroFade, autoLetterbox, effectiveConfig, exportTimeline, message],
     );
 
     const narrationVariation = useRef(0);
@@ -5602,8 +5658,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("这个节点还没有音频或视频");
             return;
         }
-        const hide = message.loading("正在本地识别语音…（离线运行，可能要一两分钟）", 0);
+        const hide = message.loading("正在本地转写语音…", 0);
         try {
+            warmLocalDictation();
             const response = await fetch(source);
             if (!response.ok) throw new Error("源文件读不出来（可能已被清理）");
             const blob = await response.blob();
@@ -9163,10 +9220,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         message.open({ type: "success", key: "canvas-organize", content: "已整理并按全貌缩放（Ctrl+Z 可撤销）" });
                     }}
                     onTasks={() => setTasksOpen(true)}
-                    taskCount={
-                        batchQueueCount + backgroundRemake.jobs.filter((job) => job.state !== "completed").length +
-                        nodes.filter((node) => node.metadata?.status === "loading").length
-                    }
+                    taskCount={batchQueueCount + canvasTasks.running.length + canvasTasks.paused.length}
                     onCharacters={() => setCharactersOpen(true)}
                     onFilmRemix={() => openFilmRemix()}
                     onEditTimeline={() => void openTimeline()}
@@ -9370,8 +9424,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onQueue={() => { setTasksOpen(false); setBatchQueueOpen(true); }}
                     open={tasksOpen}
                     onClose={() => setTasksOpen(false)}
-                    jobs={backgroundRemake.jobs}
-                    nodes={nodes}
+                    tasks={canvasTasks}
+                    inputs={connectedNodesByNodeId}
                     onResume={(job) => {
                         void remakeCommand(job.id, job.segments.some((segment) => segment.state === "failed") ? "retry" : "resume")
                             .then(() => message.success("已恢复后台任务"))
@@ -9452,7 +9506,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             },
                         });
                     }}
-                    onFrames={(job) => setRemakeFramesJob(job as unknown as Parameters<typeof setRemakeFramesJob>[0])}
+                    onFrames={setRemakeFramesJob}
                     onLocate={(nodeId) => { setTasksOpen(false); focusNode(nodeId); }}
                 />
                 {remakeFramesJob ? <RemakeFramesModal key={remakeFramesJob.id} job={backgroundRemake.jobs.find((item) => item.id === remakeFramesJob.id) || remakeFramesJob} onClose={() => setRemakeFramesJob(null)} /> : null}
@@ -10497,6 +10551,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 }
                             }}
                         />
+                        <input
+                            ref={autoVoiceReferenceRef}
+                            type="file"
+                            accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.opus"
+                            className="hidden"
+                            onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = "";
+                                if (file) void importLocalVoice(file);
+                            }}
+                        />
                         <div className="flex items-center gap-2">
                             <span className="w-14 shrink-0 text-xs text-stone-500">电影配音</span>
                             <Select
@@ -10558,12 +10623,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                             onChange={(v) => setAutoVoiceId(v || "")}
                                             options={
                                                 autoVoiceEngine === "cosy" || (autoVoiceEngine === "auto" && autoVoiceCatalog.cosyReady)
-                                                    ? autoVoiceCatalog.cosyVoices.map((name) => ({ value: name, label: `真人 · ${name}` }))
+                                                    ? autoVoiceCatalog.cosyVoices.map((name) => ({ value: name, label: localVoiceLabel(name, autoVoiceCatalog.cosyVoiceLabels) }))
                                                     : autoVoiceCatalog.edgeVoices.map((item) => ({ value: item.id, label: item.label }))
                                             }
                                         />
                                         <Button size="small" className="shrink-0" onClick={() => void previewAutoVoice()}>
                                             {autoVoicePreviewing ? "停止" : "试听"}
+                                        </Button>
+                                        <Button size="small" className="shrink-0" loading={autoVoiceImporting} onClick={() => autoVoiceReferenceRef.current?.click()}>
+                                            导入本地音色
                                         </Button>
                                     </div>
                                 </div>
@@ -10598,6 +10666,23 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         />
                                     </div>
                                 </div>
+                                <div className="flex items-center gap-1.5">
+                                    <span className="w-12 shrink-0 text-[11px] text-stone-500">表现</span>
+                                    <Select
+                                        size="small"
+                                        className="min-w-0 flex-1"
+                                        value={autoVoiceStyle}
+                                        onChange={(value: VoicePerformanceStyle) => setAutoVoiceStyle(value)}
+                                        options={[
+                                            { value: "cinematic", label: "电影旁白 · 沉稳有呼吸（推荐）" },
+                                            { value: "documentary", label: "纪录片 · 清晰克制" },
+                                            { value: "warm", label: "温柔叙事 · 自然亲近" },
+                                            { value: "suspense", label: "悬疑低语 · 停顿明显" },
+                                            { value: "upbeat", label: "轻快口播 · 节奏紧凑" },
+                                            { value: "dialogue", label: "自然对白 · 少播音腔" },
+                                        ]}
+                                    />
+                                </div>
                                 {autoFilmMode !== "product" && autoCharacters.length > 0 ? (
                                     <div className="space-y-1">
                                         <div className="text-[11px] text-stone-400">分角色独立音色（留空自动轮换，与台词里的角色名对应）</div>
@@ -10606,7 +10691,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                                 const roleKey = char.name.trim() || (idx === 0 ? "主角" : idx === 1 ? "对手" : `角色${idx + 1}`);
                                                 const voiceOpts =
                                                     autoVoiceEngine === "cosy" || (autoVoiceEngine === "auto" && autoVoiceCatalog.cosyReady)
-                                                        ? autoVoiceCatalog.cosyVoices.map((name) => ({ value: name, label: `真人 · ${name}` }))
+                                                        ? autoVoiceCatalog.cosyVoices.map((name) => ({ value: name, label: localVoiceLabel(name, autoVoiceCatalog.cosyVoiceLabels) }))
                                                         : autoVoiceCatalog.edgeVoices.map((item) => ({ value: item.id, label: item.label }));
                                                 return (
                                                     <div key={char.id} className="flex items-center gap-1.5">

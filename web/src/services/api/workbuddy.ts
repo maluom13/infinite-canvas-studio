@@ -27,12 +27,12 @@ export async function requestWorkbuddy(url: string, token: string, action: "logi
 /** 老 Agent 只报告文件是否存在。不能用它覆盖刚刚收到的 401。 */
 export function workbuddyStatus(data: WorkbuddyStatus, previous: WorkbuddyStatus | null, probe: boolean): WorkbuddyStatus {
     const verified = data.loggedIn && data.verified === true;
-    const loginUrl = verified ? undefined : previous?.loginUrl;
+    const loginUrl = data.loggedIn && data.verified !== undefined ? undefined : previous?.loginUrl;
     if (data.installed && data.verified === undefined) {
         const blocked = probe || previous?.loggedIn === false;
         return {
             ...data, verified: false, loggedIn: data.loggedIn && !blocked, loginUrl,
-            error: "当前 Agent 无法验证登录。请先重启画布，再点「验证登录」。",
+            error: "当前智能体版本不支持连接测试，请重启画布后再试。",
         };
     }
     return { ...data, verified, loginUrl };

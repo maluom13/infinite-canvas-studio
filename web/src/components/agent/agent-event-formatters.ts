@@ -10,6 +10,7 @@ export const REASONING_PLACEHOLDER = i18n.t("agent.events.analyzing");
 
 export type AgentEventPayload = {
     agent?: string;
+    messageId?: string;
     type?: string;
     threadId?: string;
     thread_id?: string;
@@ -58,11 +59,12 @@ export type AgentUserDetail = { kind: string; status: string; rows?: Array<{ lab
 export type AgentLogContext = { endpoint: string; connected: boolean; enabled: boolean; activity: string; waiting: boolean; sending: boolean; messages: number; pendingTool?: string };
 
 export function agentMessageToChatMessage(item: AgentChatItem, endpoint: string, token: string) {
-    return { ...item, meta: item.role === "user" || item.role === "assistant" ? undefined : item.meta, attachments: item.attachments?.map((attachment) => agentAttachmentToChatAttachment(attachment, endpoint, token)) };
+    const meta = item.role === "user" ? item.deliveryLabel : item.role === "assistant" ? undefined : item.meta;
+    return { ...item, meta, attachments: item.attachments?.map((attachment) => agentAttachmentToChatAttachment(attachment, endpoint, token)) };
 }
 
 export function agentAttachmentToChatAttachment(item: AgentMessageAttachment, endpoint: string, token: string): AgentChatAttachment {
-    return { id: item.id, name: item.name, url: resolveAgentMessageAssetUrl(endpoint, token, item.dataUrl || item.url) };
+    return { id: item.id, name: item.name, type: item.type, size: item.size, url: resolveAgentMessageAssetUrl(endpoint, token, item.dataUrl || item.url) };
 }
 
 export function formatAgentEvent(event: AgentEventPayload): Omit<AgentChatItem, "id"> | null {
@@ -426,6 +428,9 @@ export function workingActivity(item?: AgentChatItem) {
     const output = stringText(objectField(item?.detail, "output"));
     const key = `${item?.id || "waiting"}-${status}-${item?.text || ""}-${output.length}`;
     if (item?.role !== "tool") return { key, text: tr("thinking") };
+    // 工具摘要已经显示当前操作名和状态，下面只需保留等待计时。
+    if (objectField(item.detail, "kind") === "tool") return { key, text: ["inProgress", "in_progress", "running"].includes(status) ? "" : tr("thinking") };
+    if (["failed", "error", "cancelled", "canceled", "declined", "rejected"].includes(status)) return { key, text: tr("thinking") };
     if (["inProgress", "in_progress", "running", "pending"].includes(status)) return { key, text: tr("operationRunning", { operation: item.title || tr("toolOperation") }) };
     if (item.title === toolName("canvas_get_state")) return { key, text: tr("organizingCanvas") };
     return { key, text: tr("operationCompleted", { operation: item.title || tr("toolOperation") }) };

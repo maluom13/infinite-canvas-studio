@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import uuid
+from statistics import median
 
 from proxy import public_proxy
 
@@ -159,17 +160,44 @@ def _read(path: str, default):
         return default
 
 
-def _write(path: str, obj):
+def _write(path: str, obj, *, compact=False):
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=d)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(obj, f, ensure_ascii=False, indent=1)
+            if compact:
+                f.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+            else:
+                json.dump(obj, f, ensure_ascii=False, indent=1)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def _rank_short_video_accounts(candidates, seconds, now):
+    """同长度的真实用时加权轮换。空闲越久越优先，慢账号仍能轮到，不等待指定账号。"""
+    costs, failures = {}, {}
+    for account in candidates:
+        row = (account.get("video_capabilities") or {}).get(str(int(seconds))) or {}
+        samples = [s for s in row.get("samples") or []
+                   if isinstance(s, dict) and isinstance(s.get("elapsed"), (int, float)) and s["elapsed"] > 0]
+        times = [s["elapsed"] for s in samples if s.get("ok")]
+        if times:
+            # 快速报错不等于出片快，按每条成片分摊失败耗时。
+            costs[account["id"]] = median(times) + sum(s["elapsed"] for s in samples if not s.get("ok")) / len(times)
+        elif samples:
+            failures[account["id"]] = sum(s["elapsed"] for s in samples)
+    if not costs:
+        return
+    typical = median(costs.values())
+    # 新账号先试用，无对应时长样本的账号使用池内中位数。
+    def priority(a):
+        last = a.get("last_used") or 0
+        cost = costs.get(a["id"], typical) + failures.get(a["id"], 0)
+        return (not last, (now - last) / cost)
+    candidates.sort(key=priority, reverse=True)
 
 
 class Store:
@@ -237,7 +265,7 @@ class Store:
                      force_rotate: bool = False, exclude_id: str | None = None,
                      exclude_ids: set[str] | list[str] | None = None,
                      prefer_ids: set[str] | list[str] | None = None,
-                     record_use: bool = True) -> dict | None:
+                     record_use: bool = True, short_video_seconds: int | None = None) -> dict | None:
         """选择可用账号：优先复用当前已预热的健康账号（减少切号重连耗时），每满 15 次或遇错自动轮转。
         exclude_ids: 需要排除的账号 ID 集合（例如正在被其他并发线程占用的账号）。
         prefer_ids: 优先派给的账号 ID 集合（如 15 秒视频只在部分账号能出）。优先账号还在、只是忙（被占用）时
@@ -285,6 +313,8 @@ class Store:
                     elif any(a.get("ok") is not False for a in prefer_pool):
                         return None
             candidates.sort(key=lambda a: (a.get("last_used") or 0.0, a.get("use_count") or 0))
+            if short_video_seconds:
+                _rank_short_video_accounts(candidates, short_video_seconds, time.time())
             acc = candidates[0]
             self._sticky_id = acc["id"]
             self._sticky_count = 1
@@ -327,6 +357,8 @@ class Store:
                 row.setdefault("atLimit", row["success"])
             else:
                 row["success"] += 1
+                # 成功实测优先于缓存，保留清除标记，避免重启后从旧失败记录再导入。
+                account["weekly_video_limited_at"] = 0
             history[day] = row
             account["video_history"] = {d: history[d] for d in sorted(history)[-7:]}
             _write(self.cfg.accounts_file, self.accounts)
@@ -446,7 +478,7 @@ class Store:
                  "updated_at": int(time.time()), "result": None, "error": None,
                  "steps": [{"key": "submitted", "label": "已提交任务", "detail": "", "status": "done", "at": int(time.time())}]}
             self.tasks[tid] = t
-            _write(self.cfg.tasks_file, self.tasks)
+            _write(self.cfg.tasks_file, self.tasks, compact=True)
             return t
 
     def update_task(self, tid: str, **kw):
@@ -456,7 +488,7 @@ class Store:
                 return None
             t.update(kw)
             t["updated_at"] = int(time.time())
-            _write(self.cfg.tasks_file, self.tasks)
+            _write(self.cfg.tasks_file, self.tasks, compact=True)
             return t
 
     def get_task(self, tid: str) -> dict | None:
@@ -471,7 +503,7 @@ class Store:
         with _LOCK:
             if tid in self.tasks:
                 del self.tasks[tid]
-                _write(self.cfg.tasks_file, self.tasks)
+                _write(self.cfg.tasks_file, self.tasks, compact=True)
                 return True
             return False
 
@@ -482,5 +514,5 @@ class Store:
             keep_ids = {t["id"] for t in items[:keep]}
             removed = len(self.tasks) - len(keep_ids)
             self.tasks = {k: v for k, v in self.tasks.items() if k in keep_ids}
-            _write(self.cfg.tasks_file, self.tasks)
+            _write(self.cfg.tasks_file, self.tasks, compact=True)
             return max(0, removed)

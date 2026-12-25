@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Dropdown, Select as AntSelect, Tooltip } from "antd";
-import { ArrowUp, Check, ChevronUp, Cpu, Gauge, Hand, ImagePlus, LoaderCircle, Mic, RefreshCw, ShieldAlert, ShieldCheck, ShieldOff, Sparkles, Square, X } from "lucide-react";
+import { ArrowUp, Check, ChevronUp, Cpu, FileText, Gauge, Hand, LoaderCircle, Mic, RefreshCw, ShieldAlert, ShieldCheck, ShieldOff, SlidersHorizontal, Sparkles, Square, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { warmLocalDictation } from "@/services/api/local-asr";
 import { ModelPicker } from "@/components/model-picker";
 import { normalizeVideoShotValue, videoResolutionOptions, videoShotOptions } from "@/components/video-settings-panel";
 import { clampVideoSeconds, computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN } from "@/lib/media-size";
@@ -68,10 +69,12 @@ export function AgentChatComposer({
     disabled,
     sending,
     placeholder,
+    runningHint,
     theme,
     onPromptChange,
     onSubmit,
     onStop,
+    allowWhileSending = false,
     onAddFiles,
     onRemoveAttachment,
     confirmTools,
@@ -92,10 +95,12 @@ export function AgentChatComposer({
     disabled?: boolean;
     sending?: boolean;
     placeholder: string;
+    runningHint?: string | null;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     onPromptChange: (value: string) => void;
     onSubmit: () => void;
     onStop?: () => void;
+    allowWhileSending?: boolean;
     onAddFiles?: (files: FileList | File[] | null) => void | Promise<void>;
     onRemoveAttachment?: (id: string) => void;
     confirmTools?: boolean;
@@ -221,6 +226,7 @@ export function AgentChatComposer({
                 }
             };
             recorder.start();
+            warmLocalDictation();
             setRecording(true);
             setTranscribing(false);
             setVoiceError("");
@@ -284,16 +290,32 @@ export function AgentChatComposer({
         [t],
     );
     const imageCountOptions = useMemo(() => Array.from({ length: 8 }, (_, i) => ({ value: String(i + 1), label: `${i + 1}` })), []);
-    const [compact, setCompact] = useState(false);
-    const canSubmit = !blockSubmit && !disabled && !sending && Boolean(prompt.trim() || attachments.length || (!external && canvasReferences.length));
+    const [compact, setCompact] = useState(true);
+    const canSubmit = !blockSubmit && !disabled && (!sending || allowWhileSending) && Boolean(prompt.trim() || attachments.length || (!external && canvasReferences.length));
     return (
-        <div className="px-2 pb-2 pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-            {external && <button type="button" className="mb-2 flex w-full justify-between text-xs" style={{ color: theme.node.muted }}
-                aria-expanded={!compact} onClick={() => setCompact(!compact)}>
-                <span>画布生成参数 · {parseVideoResolution(config.vquality)} · {config.videoSeconds || "6"}s · 图片 {config.canvasImageCount || "1"} 张</span>
-                <span>{compact ? "展开" : "收起"}</span>
-            </button>}
-            {(!external || !compact) && <div className="mb-2 space-y-2 rounded-2xl border px-3 py-2.5" style={{ background: theme.node.panel, borderColor: theme.node.stroke }}>
+        <div className="px-2 pb-2 pt-2" onWheelCapture={(event) => event.stopPropagation()} onDragOver={(event) => {
+            if (!onAddFiles || !event.dataTransfer.types.includes("Files")) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+        }} onDrop={(event) => {
+            if (!onAddFiles || !event.dataTransfer.files.length) return;
+            event.preventDefault();
+            void onAddFiles(event.dataTransfer.files);
+        }}>
+            <button
+                type="button"
+                className="mb-1 flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 !text-xs hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: theme.node.muted }}
+                aria-expanded={!compact}
+                onClick={() => setCompact(!compact)}
+            >
+                <SlidersHorizontal className="size-3.5 shrink-0" />
+                <span className="shrink-0" style={{ color: theme.node.text }}>生成参数</span>
+                <span className="min-w-0 truncate tabular-nums">{parseVideoResolution(config.vquality)}p · {clampVideoSeconds(config.videoSeconds || "6")} 秒 · 图片 {config.canvasImageCount || "1"} 张</span>
+                <span className="ml-auto shrink-0">{compact ? "展开" : "收起"}</span>
+                <ChevronUp className={`size-3.5 shrink-0 transition-transform ${compact ? "rotate-180" : ""}`} />
+            </button>
+            {!compact && <div className="mb-2 space-y-2 rounded-2xl border px-3 py-2.5" style={{ background: theme.node.panel, borderColor: theme.node.stroke }}>
                 <div className="flex items-center gap-2">
                     <span className="w-16 shrink-0 text-xs" style={{ color: theme.node.muted }}>{t("agent.composer.agentVideo")}</span>
                     <div className="min-w-0 flex-1"><ModelPicker config={config} value={config.videoModel} capability="video" fullWidth onChange={(value) => updateConfig("videoModel", value)} onMissingConfig={(kind) => openConfigDialog(false, kind || "muse")} /></div>
@@ -347,8 +369,8 @@ export function AgentChatComposer({
                 {attachments.length ? (
                     <div className="thin-scrollbar mb-2 flex gap-2 overflow-x-auto pb-1">
                         {attachments.map((item) => (
-                            <div key={item.id} className="group relative size-14 shrink-0 overflow-hidden rounded-xl border" style={{ borderColor: theme.node.stroke }} title={item.name}>
-                                <img src={item.url} alt={item.name} className="size-full object-cover" />
+                                 <div key={item.id} className="group relative size-14 shrink-0 overflow-hidden rounded-xl border" style={{ borderColor: theme.node.stroke }} title={item.name}>
+                                 {(item.type || "").startsWith("image/") ? <img src={item.url} alt={item.name} className="size-full object-cover" /> : (item.type || "").startsWith("video/") ? <video src={item.url} muted className="size-full object-cover" /> : <div className="grid size-full place-items-center p-1 text-center text-[9px]" style={{ color: theme.node.muted }}><FileText className="size-5" /><span className="w-full truncate">{item.name}</span></div>}
                                 {onRemoveAttachment ? (
                                     <button type="button" className="absolute right-1 top-1 grid size-5 place-items-center rounded-full border opacity-0 shadow-sm transition group-hover:opacity-100" style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text }} onClick={() => onRemoveAttachment(item.id)} aria-label={t("agent.composer.removeImage")}>
                                         <X className="size-3" />
@@ -358,18 +380,24 @@ export function AgentChatComposer({
                         ))}
                     </div>
                 ) : null}
-                <AgentChatPromptInput value={prompt} disabled={disabled || sending} placeholder={placeholder} theme={theme} onChange={onPromptChange} onSubmit={() => { if (canSubmit) void onSubmit(); }} onAddFiles={onAddFiles} />
+                {allowWhileSending && sending && runningHint !== null ? (
+                    <div className="mb-2 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs leading-5" style={{ borderColor: theme.node.stroke, background: theme.node.panel, color: theme.node.muted }} role="status">
+                        <Hand className="size-3.5 shrink-0" />
+                        <span>{runningHint || t("agent.composer.runningSteerHint")}</span>
+                    </div>
+                ) : null}
+                <AgentChatPromptInput value={prompt} disabled={disabled || (sending && !allowWhileSending)} placeholder={placeholder} theme={theme} onChange={onPromptChange} onSubmit={() => { if (canSubmit) void onSubmit(); }} onAddFiles={onAddFiles} />
                 {voiceError ? <div role="alert" className="mt-2 text-xs text-red-500">{voiceError}</div> : null}
                 <div className="@container mt-2 flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1">
                         {onAddFiles ? (
                             <>
-                                <input ref={fileInputRef} hidden type="file" accept="image/*" multiple onChange={(event) => {
+                                 <input ref={fileInputRef} hidden type="file" accept="*/*" multiple onChange={(event) => {
                                     void onAddFiles(event.target.files);
                                     event.target.value = "";
                                 }} />
-                                <Tooltip title={t("agent.composer.uploadImage")}>
-                                    <Button type="text" shape="circle" className="!h-9 !w-9 !min-w-9" disabled={disabled || sending} style={{ color: theme.node.muted }} icon={<ImagePlus className="size-4" />} onClick={() => fileInputRef.current?.click()} aria-label={t("agent.composer.uploadImage")} />
+                                 <Tooltip title={t("agent.composer.uploadAttachment")}>
+                                     <Button type="text" shape="circle" className="!h-9 !w-9 !min-w-9" disabled={disabled || (sending && !allowWhileSending)} style={{ color: theme.node.muted }} icon={<FileText className="size-4" />} onClick={() => fileInputRef.current?.click()} aria-label={t("agent.composer.uploadAttachment")} />
                                 </Tooltip>
                             </>
                         ) : null}
@@ -382,9 +410,10 @@ export function AgentChatComposer({
                         <Tooltip title={recording ? t("agent.composer.voiceRecording") : transcribing ? t("agent.composer.voiceTranscribing") : t("agent.composer.voice")}><Button type="text" shape="circle" disabled={disabled || sending || transcribing} loading={transcribing} danger={recording} icon={recording ? <Square className="size-4" /> : <Mic className="size-4" />} onClick={() => void toggleVoice()} aria-label={recording ? t("agent.composer.voiceRecording") : t("agent.composer.voice")} /></Tooltip>
                         {sending && onStop ? (
                             <Tooltip title={t("agent.composer.stop")} placement="top"><Button danger shape="circle" className="!h-10 !w-10 !min-w-10" icon={<Square className="size-4" />} onClick={() => void onStop()} aria-label={t("agent.composer.stop")} /></Tooltip>
-                        ) : (
-                            <Tooltip title={t("agent.composer.send")} placement="top"><Button type="primary" shape="circle" className="!h-10 !w-10 !min-w-10" disabled={!canSubmit} icon={sending ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />} onClick={() => void onSubmit()} aria-label={t("agent.composer.send")} /></Tooltip>
-                        )}
+                        ) : null}
+                        {!sending || allowWhileSending || !onStop ? (
+                            <Tooltip title={allowWhileSending && sending ? t("agent.composer.sendSteer") : t("agent.composer.send")} placement="top"><Button type="primary" shape="circle" className="!h-10 !w-10 !min-w-10" disabled={!canSubmit} icon={sending && !allowWhileSending ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />} onClick={() => void onSubmit()} aria-label={allowWhileSending && sending ? t("agent.composer.sendSteer") : t("agent.composer.send")} /></Tooltip>
+                        ) : null}
                     </div>
                 </div>
             </div>

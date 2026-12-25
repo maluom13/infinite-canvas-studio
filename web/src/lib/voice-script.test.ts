@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assignVoices, edgeMoodTone, moodInstruction, parseTimelineSheet, parseVoiceScript } from "../../local/voice-script";
+import { assignVoices, edgeMoodTone, edgeStyleTone, moodInstruction, parseTimelineSheet, parseVoiceScript } from "../../local/voice-script";
 
 test("配全本：角色、语气、方括号、旁白、舞台说明", () => {
     const segments = parseVoiceScript(["夜里下着雨。", "林小满（低声）：别出声。", "【陈队】你们在干什么？", "（雨声渐大）", "旁白：他们都没动。", "", "现在是 10:30，链接 http://a.b"].join("\n"));
@@ -25,6 +25,9 @@ test("配全本：语气指令", () => {
     // CosyVoice 靠 <|endofprompt|> 划出「指令结束」，缺了它会把指令当台词念出来
     assert.ok(moodInstruction("温柔").endsWith("<|endofprompt|>"));
     assert.equal(moodInstruction(""), "");
+    const cinematic = moodInstruction("", "cinematic");
+    assert.match(cinematic, /电影旁白/);
+    assert.ok(cinematic.endsWith("<|endofprompt|>"));
 });
 
 test("配全本：Edge 语气映射成音高/音量偏移（它没有 instruct）", () => {
@@ -42,6 +45,7 @@ test("配全本：Edge 语气映射成音高/音量偏移（它没有 instruct�
     const odd = edgeMoodTone("说不清的感觉");
     assert.equal(odd.rate, "-5%");
     assert.notEqual(odd.pitch, "+0Hz");
+    assert.deepEqual(edgeStyleTone("悬疑低语"), { rate: "-8%", pitch: "-3Hz", volume: "-2%" });
 });
 
 test("配全本：解析配音时间轴供字幕片复用", () => {

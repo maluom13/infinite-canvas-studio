@@ -10,6 +10,7 @@ type MetadataMessage = { role: string; threadId: string; turnId: string; clientM
 
 const STORAGE_VERSION = 1;
 const MAX_PREVIEW_LENGTH = 500_000;
+const MAX_ATTACHMENT_DATA_URL_LENGTH = 40_000_000;
 const MAX_TEXT_LENGTH = 20_000;
 const MANIFEST_FILE = "manifest.json";
 const MESSAGE_ASSET_PREFIX = "agent-asset:";
@@ -100,7 +101,7 @@ export class MessageMetadataStore {
     readAsset(messageKey: string, assetFile: string) {
         return this.run(async () => {
             await this.ensureReady();
-            if (!/^[a-f0-9]{64}$/.test(messageKey) || !/^[a-f0-9]{64}\.(?:gif|jpe?g|png|webp)$/.test(assetFile)) return undefined;
+            if (!/^[a-f0-9]{64}$/.test(messageKey) || !/^[a-f0-9]{64}\.[a-z0-9]{1,8}$/.test(assetFile)) return undefined;
             try {
                 return { data: await fs.readFile(path.join(this.directory, "assets", messageKey, assetFile)), contentType: assetContentType(assetFile) };
             } catch (error) {
@@ -220,7 +221,7 @@ function normalizeAttachment(value: unknown, allowAsset: boolean): AgentAttachme
     const item = value as Record<string, unknown>;
     const id = text(item.id, 200);
     const name = text(item.name, 500);
-    const url = imagePreview(item.url, allowAsset);
+    const url = attachmentPreview(item.url, allowAsset);
     if (!id || !name || !url) return undefined;
     return { id, name, url, ...numberFields(item) };
 }
@@ -267,6 +268,17 @@ function imagePreview(value: unknown, allowAsset = false) {
     return url.length <= MAX_PREVIEW_LENGTH && /^data:image\/[a-z0-9.+-]+;base64,/i.test(url) ? url : "";
 }
 
+function attachmentPreview(value: unknown, allowAsset = false) {
+    if (typeof value !== "string") return "";
+    const url = value.trim();
+    if (allowAsset && new RegExp(`^${MESSAGE_ASSET_PREFIX}[a-f0-9]{64}/[a-f0-9]{64}\.[a-z0-9]{1,8}$`).test(url)) return url;
+    if (/^https?:\/\//i.test(url)) return url.length <= 5000 ? url : "";
+    const match = url.match(/^data:([a-z0-9][a-z0-9.+-]*\/[a-z0-9.+-]+);base64,/i);
+    if (!match) return "";
+    const maxLength = match[1].toLowerCase().startsWith("image/") ? MAX_PREVIEW_LENGTH : MAX_ATTACHMENT_DATA_URL_LENGTH;
+    return url.length <= maxLength ? url : "";
+}
+
 function remotePreview(value: unknown) {
     if (typeof value !== "string") return "";
     const url = value.trim();
@@ -282,10 +294,10 @@ function storageKey(value: string) {
 }
 
 async function persistMetadataPreviews(directory: string, clientMessageId: string, metadata: AgentMessageMetadata) {
-    const attachments = await Promise.all((metadata.attachments || []).map(async (item) => ({ ...item, url: await persistImagePreview(directory, clientMessageId, `attachment:${item.id}`, item.url) })));
+    const attachments = await Promise.all((metadata.attachments || []).map(async (item) => ({ ...item, url: await persistAttachmentAsset(directory, clientMessageId, `attachment:${item.id}`, item.url) })));
     const canvasReferences = await Promise.all((metadata.canvasReferences || []).map(async (item) => ({
         ...item,
-        ...(item.kind === "image" && item.previewUrl ? { previewUrl: await persistImagePreview(directory, clientMessageId, `reference:${item.nodeId}`, item.previewUrl) } : {}),
+        ...(item.kind === "image" && item.previewUrl ? { previewUrl: await persistAttachmentAsset(directory, clientMessageId, `reference:${item.nodeId}`, item.previewUrl) } : {}),
     })));
     return {
         ...(attachments.length ? { attachments } : {}),
@@ -294,30 +306,39 @@ async function persistMetadataPreviews(directory: string, clientMessageId: strin
     };
 }
 
-async function persistImagePreview(directory: string, clientMessageId: string, key: string, value: string) {
-    const match = value.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+async function persistAttachmentAsset(directory: string, clientMessageId: string, key: string, value: string) {
+    const match = value.match(/^data:([a-z0-9][a-z0-9.+-]*\/[a-z0-9.+-]+);base64,(.+)$/i);
     if (!match) return value;
-    const extension = imageExtension(match[1]);
-    if (!extension) throw new Error(`Unsupported message preview type: ${match[1]}`);
+    const extension = attachmentExtension(match[1]);
+    if (!extension) throw new Error(`Unsupported message attachment type: ${match[1]}`);
     const messageKey = storageKey(clientMessageId);
     const assetFile = `${storageKey(key)}.${extension}`;
     await writeFile(path.join(directory, "assets", messageKey, assetFile), Buffer.from(match[2], "base64"));
     return `${MESSAGE_ASSET_PREFIX}${messageKey}/${assetFile}`;
 }
 
-function imageExtension(contentType: string) {
+function attachmentExtension(contentType: string) {
     const type = contentType.toLowerCase();
-    if (type === "image/jpeg" || type === "image/jpg") return "jpg";
-    if (type === "image/png") return "png";
-    if (type === "image/webp") return "webp";
-    if (type === "image/gif") return "gif";
-    return "";
+    const byType: Record<string, string> = {
+        "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif",
+        "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/3gpp": "3gp",
+        "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/ogg": "ogg", "audio/webm": "webm",
+        "application/pdf": "pdf", "application/json": "json", "text/plain": "txt", "text/markdown": "md", "text/csv": "csv", "text/rtf": "rtf", "application/rtf": "rtf",
+        "application/msword": "doc", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    };
+    return byType[type] || (type.startsWith("text/") ? type.slice(5).replace(/[^a-z0-9]/g, "").slice(0, 8) || "txt" : "bin");
 }
 
 function assetContentType(file: string) {
     const extension = path.extname(file).slice(1).toLowerCase();
-    if (extension === "jpg" || extension === "jpeg") return "image/jpeg";
-    return `image/${extension}`;
+    const byExtension: Record<string, string> = {
+        jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif",
+        mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", "3gp": "video/3gpp",
+        mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", pdf: "application/pdf", json: "application/json",
+        txt: "text/plain", md: "text/markdown", csv: "text/csv", rtf: "application/rtf", doc: "application/msword",
+        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    };
+    return byExtension[extension] || "application/octet-stream";
 }
 
 async function readJson(file: string) {

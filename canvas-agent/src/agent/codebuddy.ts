@@ -13,7 +13,10 @@ import { logger } from "../utils/logger.js";
 import { errorMessage } from "../utils/value.js";
 import type { AgentEmit } from "./types.js";
 import { createWorkbuddyLogin } from "./codebuddy-login.js";
+import { WorkbuddyInput, workbuddyFiles, type WorkbuddyScope, type Delivery } from "./workbuddy-input.js";
 import { AUTH_FAILED_MESSAGE, PROBE_FAILED_MESSAGE, isLoginError, isLoginReply, parseLoginProbe, resultLoginFailed } from "./codebuddy-result.js";
+import { removeAgentAttachments, writeAgentAttachments } from "./attachment-files.js";
+import type { AgentAttachment } from "./types.js";
 export { resultLoginFailed, AUTH_FAILED_MESSAGE } from "./codebuddy-result.js";
 
 /** WorkBuddy 内置 CodeBuddy CLI 的运行位置。 */
@@ -23,7 +26,7 @@ export type CodebuddyRuntime = { nodePath: string; cliPath: string };
 export type CodebuddyStatus = { installed: boolean; loggedIn: boolean; verified: boolean; cliPath: string; version: string; account: string; error: string };
 
 /** 一次 WorkBuddy 对话执行的参数。 */
-export type CodebuddyRunOptions = { cwd?: string; model?: string; permissionMode?: string; messageText?: string; threadId?: string; resumeSessionId?: string; onSession?: (sessionId: string) => void; onAnswer?: (text: string) => void };
+export type CodebuddyRunOptions = WorkbuddyScope & { cwd?: string; messageId?: string; resumeSessionId?: string; getResumeSessionId?: () => string | undefined; attachments?: AgentAttachment[]; onStart?: () => void; onFinish?: () => void; onSession?: (sessionId: string) => void; onAnswer?: (text: string) => void };
 
 /** WorkBuddy 可选模型：CLI 的模型 ID 与中文展示名。 */
 export type CodebuddyModel = { model: string; displayName: string };
@@ -39,7 +42,16 @@ let cachedVersion: string | null = null;
 let modelLoad: Promise<CodebuddyModel[]> | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 let currentChild: ChildProcess | null = null;
-const login = createWorkbuddyLogin(sessionStamp);
+let activeInput: WorkbuddyInput | undefined;
+type WorkbuddyRequest = { threadId: string; messageId: string };
+const pendingTurns = new Set<WorkbuddyRequest>();
+let activeRequest: (WorkbuddyRequest & { turnId: string; accepted: string[] }) | undefined;
+
+/** 刷新后按消息编号恢复执行位置，不把提示词、附件或 CLI 会话凭据放进连接信息。 */
+export function workbuddyProgress() {
+    return { running: activeRequest, queue: [...pendingTurns] };
+}
+const login = createWorkbuddyLogin(sessionStamp, path.join(cliHomeDir(), "login-status.json"));
 
 const execFileAsync = promisify(execFile);
 
@@ -146,11 +158,63 @@ function defaultModel() {
     return cachedModels.some((item) => item.model === FALLBACK_MODEL) ? FALLBACK_MODEL : "";
 }
 
-/** 串行执行一次 WorkBuddy 对话，避免同一 CLI 会话被并发复用。 */
-export async function runCodebuddyTurn(prompt: string, emit: AgentEmit, options: CodebuddyRunOptions = {}) {
-    const task = queue.catch(() => undefined).then(() => runTurnNow(prompt, emit, options));
+/** 同一网页、画布、会话和模型的补充直接进入本轮。未被接收时才使用串行续接。 */
+export function submitCodebuddyTurn(prompt: string, emit: AgentEmit, options: CodebuddyRunOptions) {
+    const { threadId, messageId, clientId } = options;
+    const queueTurn = () => {
+        void runCodebuddyTurn(prompt, emit, options).catch((error) => {
+            logger.error("WorkBuddy turn failed", { error });
+            emit("agent_event", { agent: "workbuddy", type: "turn.completed", status: "failed", thread_id: threadId, messageId, error: { message: "WorkBuddy 启动失败，请检查附件和本机服务。" } });
+        });
+    };
+    if (activeInput?.matches(options)) {
+        activeInput.add(prompt, (status: Delivery) => {
+            if (status === "accepted" && messageId && activeRequest) activeRequest.accepted.push(messageId);
+            emit("agent_event", { agent: "workbuddy", type: "turn.steer", thread_id: threadId, turn_id: activeRequest?.turnId, messageId, sourceClientId: clientId, status });
+            if (status === "queued") queueTurn();
+        }, options.attachments);
+        return "steering";
+    }
+    const queued = isCodebuddyTurnBusy();
+    if (queued) emit("agent_event", { agent: "workbuddy", type: "turn.queued", thread_id: threadId, messageId });
+    queueTurn();
+    return queued ? "queued" : "started";
+}
+
+/** 不同任务仍然串行执行，避免同一 CLI 会话被并发复用。 */
+async function runCodebuddyTurn(prompt: string, emit: AgentEmit, options: CodebuddyRunOptions) {
+    const request = { threadId: options.threadId || DEFAULT_THREAD_ID, messageId: options.messageId || "" };
+    pendingTurns.add(request);
+    const task = queue.catch(() => undefined).then(async () => {
+        const input = new WorkbuddyInput(options);
+        activeInput = input;
+        try {
+            return await runTurnNow(prompt, (type, payload) => {
+                const event = payload as { type?: string; turn_id?: string };
+                if (event.type === "turn.started" && event.turn_id) {
+                    pendingTurns.delete(request);
+                    activeRequest = { ...request, turnId: event.turn_id, accepted: [] };
+                }
+                if (event.type === "turn.completed" || type === "agent_error") activeRequest = undefined;
+                emit(type, payload);
+            }, options, input);
+        } finally {
+            pendingTurns.delete(request);
+            activeRequest = undefined;
+            input.finish(false);
+            activeInput = undefined;
+            // 先释放当前任务的网页绑定，再让队列中的下一条引导启动。
+            // 避免上一条请求的 finally 把下一条刚绑定的网页解绑。
+            options.onFinish?.();
+        }
+    });
     queue = task;
     await task;
+}
+
+/** 是否有 WorkBuddy 任务正在执行或排队。用于把后续输入明确标记为引导。 */
+export function isCodebuddyTurnBusy() {
+    return pendingTurns.size > 0 || Boolean(activeInput);
 }
 
 /** 一次性文本生成（标题/标签这类短任务）：不挂画布 MCP，直接把 CLI 的标准输出返回。 */
@@ -161,7 +225,7 @@ export function runCodebuddyText(prompt: string, timeoutMs = 120000): Promise<st
     const model = defaultModel();
     const recordLogin = login.beginRequest();
     const args = [runtime.cliPath, "-p", "--output-format", "text", "--max-turns", "1", ...(model ? ["--model", model] : []), prompt];
-    return new Promise((resolve, reject) => {
+    return new Promise<string>((resolve, reject) => {
         const child = spawn(runtime.nodePath, args, { env: buildEnv(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
         let out = "";
         let err = "";
@@ -189,17 +253,21 @@ export function runCodebuddyText(prompt: string, timeoutMs = 120000): Promise<st
                 recordLogin(false);
                 return reject(new Error(AUTH_FAILED_MESSAGE));
             }
-            if (code === 0 && text) return resolve(text);
+            if (code === 0 && text) {
+                recordLogin(true);
+                return resolve(text);
+            }
             if (quotaExhausted(err)) return reject(new Error(QUOTA_EXCEEDED_MESSAGE));
             reject(new Error(failureDetail(err) || `CodeBuddy CLI 退出码 ${code}`));
         });
-    });
+    }).finally(() => recordLogin());
 }
 
 /** 中断正在执行的 WorkBuddy 对话。 */
 export function interruptCodebuddyTurn() {
     if (!currentChild) return false;
     const child = currentChild;
+    activeInput?.finish(false);
     currentChild = null;
     try {
         child.kill();
@@ -253,7 +321,7 @@ export async function openCodebuddyLogin(): Promise<WorkbuddyLoginResult> {
     if (!runtime) throw new Error("未找到 WorkBuddy 内置的 CodeBuddy CLI，请确认 WorkBuddy 已安装并至少启动过一次。");
     const bridge = await ensureServeBridge(runtime);
     if (!bridge.cookie) {
-        throw new Error("本地 CodeBuddy 服务没给会话凭据，登录走不下去。请先打开 WorkBuddy 客户端本体登录一次，回来点「验证登录」。");
+        throw new Error("无法打开登录页，请先在 WorkBuddy 客户端登录，再回到画布刷新状态。");
     }
 
     const method = (process.env.CANVAS_WORKBUDDY_LOGIN_METHOD || "internal").trim();
@@ -302,36 +370,54 @@ export async function openCodebuddyLogin(): Promise<WorkbuddyLoginResult> {
             openedLocally: true,
             hint: outdated
                 ? `已打开 WorkBuddy 本地登录页。当前 CodeBuddy CLI 是 ${version}，比支持扫码登录的版本（${ACCOUNT_LOGIN_MIN_VERSION}+）旧，建议先在 WorkBuddy 客户端里检查更新，再点「登录 WorkBuddy」。`
-                : "已打开 WorkBuddy 本地登录页，完成登录后回来点「验证登录」。",
+                : "已打开 WorkBuddy 本地登录页，完成登录后返回画布即可。",
         };
     }
-    throw new Error(`没能拿到 WorkBuddy 登录地址（${problems.join("；")}）。请在 WorkBuddy 客户端本体里登录一次，回来点「验证登录」。`);
+    throw new Error(`没能拿到 WorkBuddy 登录地址（${problems.join("；")}）。请在 WorkBuddy 客户端登录，再回到画布刷新状态。`);
 }
 
 /** 执行一次对话并把 CLI 的 stream-json 输出转换为画布事件。 */
-async function runTurnNow(prompt: string, emit: AgentEmit, options: CodebuddyRunOptions) {
-    const fullPrompt = buildPrompt(prompt, options.messageText);
-    if (!fullPrompt) return;
+async function runTurnNow(prompt: string, emit: AgentEmit, options: CodebuddyRunOptions, input: WorkbuddyInput) {
+    const written = await writeAgentAttachments(options.attachments || []);
+    const fullPrompt = `${prompt.trim()}${workbuddyFiles(written)}`;
+    if (!fullPrompt) {
+        await removeAgentAttachments(written);
+        return;
+    }
     const runtime = resolveCodebuddyRuntime();
     if (!runtime) {
-        emit("agent_error", { message: "未找到 WorkBuddy 内置的 CodeBuddy CLI，请确认 WorkBuddy 已安装并至少启动过一次。" });
+        await removeAgentAttachments(written);
+        emit("agent_error", { agent: "workbuddy", thread_id: options.threadId, messageId: options.messageId, message: "未找到 WorkBuddy 内置的 CodeBuddy CLI，请确认 WorkBuddy 已安装并至少启动过一次。" });
         return;
     }
     const threadId = options.threadId || DEFAULT_THREAD_ID;
     const turnId = `workbuddy-${Date.now()}`;
-    const ctx: TurnContext = { recordLogin: login.beginRequest(), emit, threadId, turnId, streamed: new Map(), completed: new Set(), toolNames: new Map(), started: false, onSession: options.onSession, onAnswer: options.onAnswer };
-    const args = buildArgs(runtime, fullPrompt, options);
+    // 后续引导可能在上一轮仍运行时提交。到真正启动 CLI 的时刻再读取会话号，
+    // 避免排队请求拿到旧的空 session，导致上下文丢失。
+    const effectiveOptions = {
+        ...options,
+        resumeSessionId: options.getResumeSessionId?.() || options.resumeSessionId,
+    };
+    const args = buildArgs(runtime, effectiveOptions);
+    const ctx: TurnContext = { input, textIndex: 0, recordLogin: login.beginRequest(), emit, threadId, turnId, streamed: new Map(), completed: new Set(), toolNames: new Map(), started: false, onSession: options.onSession, onAnswer: options.onAnswer };
     logger.info("CodeBuddy turn started", { threadId, turnId, model: options.model || "default", promptLength: fullPrompt.length, cwd: options.cwd || process.cwd() });
     let child: ChildProcess;
     try {
-        child = spawn(runtime.nodePath, args, { cwd: options.cwd || process.cwd(), env: buildEnv(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        const env = buildEnv();
+        // 画布工具固定，直接提供接口，避免每次先搜索工具再委托执行。
+        env.CODEBUDDY_DEFER_TOOL_LOADING ??= "false";
+        child = spawn(runtime.nodePath, args, { cwd: options.cwd || process.cwd(), env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     } catch (error) {
-        emit("agent_error", { message: errorMessage(error) });
+        ctx.recordLogin();
+        await removeAgentAttachments(written);
+        emit("agent_error", { agent: "workbuddy", thread_id: threadId, messageId: options.messageId, message: errorMessage(error) });
         return;
     }
     currentChild = child;
-    emit("agent_event", { agent: "workbuddy", type: "turn.started", thread_id: threadId, turn_id: turnId });
+    options.onStart?.();
+    emit("agent_event", { agent: "workbuddy", type: "turn.started", thread_id: threadId, turn_id: turnId, messageId: options.messageId });
     ctx.started = true;
+    try {
     await new Promise<void>((resolve) => {
         let buffer = "";
         let stderrTail = "";
@@ -361,7 +447,7 @@ async function runTurnNow(prompt: string, emit: AgentEmit, options: CodebuddyRun
         });
         child.on("error", (error) => {
             raw.flush();
-            emit("agent_error", { message: error.message });
+            emit("agent_error", { agent: "workbuddy", thread_id: threadId, turn_id: turnId, messageId: options.messageId, message: error.message });
         });
         child.on("close", (code) => {
             raw.flush();
@@ -379,7 +465,12 @@ async function runTurnNow(prompt: string, emit: AgentEmit, options: CodebuddyRun
             logger.info("CodeBuddy turn finished", { threadId, turnId, code });
             resolve();
         });
+        input.start(child.stdin!, fullPrompt);
     });
+    } finally {
+        ctx.recordLogin();
+        await removeAgentAttachments(written);
+    }
 }
 
 /** 从 stderr 里挑一行最能说明问题的内容，避免把整段堆栈糊到聊天里。 */
@@ -393,7 +484,7 @@ function failureDetail(text: string) {
     return (hit || lines[lines.length - 1] || "").slice(0, 300);
 }
 
-type TurnContext = { recordLogin: (success: boolean) => void; emit: AgentEmit; threadId: string; turnId: string; streamed: Map<number, string>; completed: Set<string>; toolNames: Map<string, string>; started: boolean; finished?: boolean; authFailed?: boolean; quotaExceeded?: boolean; sessionId?: string; onSession?: (sessionId: string) => void; onAnswer?: (text: string) => void };
+type TurnContext = { input: WorkbuddyInput; textIndex: number; lastAnswer?: string; recordLogin: (success?: boolean) => void; emit: AgentEmit; threadId: string; turnId: string; streamed: Map<number, string>; completed: Set<string>; toolNames: Map<string, string>; started: boolean; finished?: boolean; authFailed?: boolean; quotaExceeded?: boolean; sessionId?: string; onSession?: (sessionId: string) => void; onAnswer?: (text: string) => void };
 
 /** 模型额度耗尽时的提示：CLI 会按 retry-after 长时间重试，直接换模型更快。 */
 const QUOTA_EXCEEDED_MESSAGE = "所选模型额度已用尽（429），请在输入框上方换一个模型再试，例如 DeepSeek-V4.1-Flash。";
@@ -429,6 +520,10 @@ function handleStreamLine(line: string, ctx: TurnContext) {
         return;
     }
     const type = String(event.type || "");
+    if (type === "control_response") {
+        ctx.input.acknowledge(event.response);
+        return;
+    }
     if (type === "stream_event") {
         handlePartial(event.event as StreamEvent | undefined, ctx);
         return;
@@ -438,6 +533,7 @@ function handleStreamLine(line: string, ctx: TurnContext) {
         return;
     }
     if (type === "user") {
+        if (event.isReplay) ctx.input.ready(String(event.session_id || ctx.sessionId || ""));
         handleToolResult(event, ctx);
         return;
     }
@@ -457,6 +553,12 @@ function handleStreamLine(line: string, ctx: TurnContext) {
 
 /** 处理流式增量文本，避免与完整 assistant 消息重复渲染。 */
 function handlePartial(event: StreamEvent | undefined, ctx: TurnContext) {
+    if (event?.type === "message_start") {
+        ctx.input.ready(ctx.sessionId || "");
+        ctx.streamed.clear();
+        ctx.textIndex++;
+        return;
+    }
     if (!event || event.type !== "content_block_delta") return;
     const delta = event.delta as StreamEvent | undefined;
     if (!delta || delta.type !== "text_delta") return;
@@ -464,7 +566,7 @@ function handlePartial(event: StreamEvent | undefined, ctx: TurnContext) {
     if (!value) return;
     const index = Number(event.index || 0);
     ctx.streamed.set(index, (ctx.streamed.get(index) || "") + value);
-    ctx.emit("agent_event", { agent: "workbuddy", type: "item.updated", thread_id: ctx.threadId, turn_id: ctx.turnId, item: { id: `${ctx.turnId}:text:${index}`, type: "agent_message", delta: value, text: ctx.streamed.get(index) } });
+    ctx.emit("agent_event", { agent: "workbuddy", type: "item.updated", thread_id: ctx.threadId, turn_id: ctx.turnId, item: { id: `${ctx.turnId}:text:${ctx.textIndex}`, type: "agent_message", delta: value, text: [...ctx.streamed.values()].join("\n\n") } });
 }
 
 /** 处理完整 assistant 消息中的文本与工具调用块。 */
@@ -480,9 +582,8 @@ function handleAssistant(event: StreamEvent, ctx: TurnContext) {
                 markAuthFailed(ctx);
                 return;
             }
-            const streamed = ctx.streamed.get(index);
-            if (streamed && streamed.length >= value.length) return;
-            ctx.emit("agent_event", { agent: "workbuddy", type: "item.completed", thread_id: ctx.threadId, turn_id: ctx.turnId, item: { id: `${ctx.turnId}:text:${index}`, type: "agent_message", text: value } });
+            ctx.lastAnswer = [...ctx.streamed.values()].join("\n\n") || value;
+            ctx.emit("agent_event", { agent: "workbuddy", type: "item.completed", thread_id: ctx.threadId, turn_id: ctx.turnId, item: { id: `${ctx.turnId}:text:${ctx.textIndex}`, type: "agent_message", text: ctx.lastAnswer } });
             return;
         }
         if (block.type === "tool_use") {
@@ -526,13 +627,14 @@ function handleResult(event: StreamEvent, ctx: TurnContext) {
     }
     if (quotaExhausted(errorText)) ctx.quotaExceeded = true;
     const failed = event.subtype !== "success" || Boolean(event.is_error || ctx.authFailed || ctx.quotaExceeded);
-    if (resultText && !ctx.streamed.size && !failed) {
-        ctx.emit("agent_event", { agent: "workbuddy", type: "item.completed", thread_id: ctx.threadId, turn_id: ctx.turnId, item: { id: `${ctx.turnId}:text:final`, type: "agent_message", text: resultText } });
+    ctx.input.finish(!failed);
+    if (resultText && resultText.trim() !== ctx.lastAnswer?.trim() && !failed) {
+        ctx.emit("agent_event", { agent: "workbuddy", type: "item.completed", thread_id: ctx.threadId, turn_id: ctx.turnId, item: { id: `${ctx.turnId}:text:${ctx.textIndex}`, type: "agent_message", text: resultText } });
     }
     // 记录本轮回答，供历史会话回看
     if (!failed) {
         ctx.recordLogin(true);
-        const answer = resultText.trim() || [...ctx.streamed.values()].join("\n\n").trim();
+        const answer = resultText.trim() || ctx.lastAnswer?.trim() || [...ctx.streamed.values()].join("\n\n").trim();
         if (answer) ctx.onAnswer?.(answer);
     }
     const failureMessage = ctx.authFailed ? AUTH_FAILED_MESSAGE : ctx.quotaExceeded ? QUOTA_EXCEEDED_MESSAGE
@@ -542,10 +644,15 @@ function handleResult(event: StreamEvent, ctx: TurnContext) {
 }
 
 /** 生成 CodeBuddy CLI 的启动参数。 */
-function buildArgs(runtime: CodebuddyRuntime, prompt: string, options: CodebuddyRunOptions) {
+function buildArgs(runtime: CodebuddyRuntime, options: CodebuddyRunOptions) {
     const args = [
         runtime.cliPath,
         "-p",
+        "--input-format",
+        "stream-json",
+        "--replay-user-messages",
+        "--append-system-prompt",
+        AGENT_PROMPT,
         "--output-format",
         "stream-json",
         "--verbose",
@@ -563,23 +670,14 @@ function buildArgs(runtime: CodebuddyRuntime, prompt: string, options: Codebuddy
     // 继续历史会话：CLI 会带上之前的上下文
     const resume = String(options.resumeSessionId || "").trim();
     if (resume) args.push("--resume", resume);
-    args.push(prompt);
     return args;
-}
-
-/** 构造注入画布 MCP 与助手说明的完整提示词。 */
-function buildPrompt(prompt: string, messageText?: string) {
-    const text = prompt.trim();
-    if (!text) return "";
-    const prefix = messageText && messageText !== text ? `（网页展示的附件说明：${messageText}）\n\n` : "";
-    return `${AGENT_PROMPT}\n\n${prefix}用户请求：${text}`;
 }
 
 /** 指向本地 canvas-agent 的 MCP 配置，复用同一套画布工具。 */
 function mcpConfig() {
     const home = process.env.CANVAS_AGENT_HOME;
     const server: Record<string, unknown> = { command: process.execPath, args: [canvasAgentEntry(), "mcp"] };
-    if (home) server.env = { CANVAS_AGENT_HOME: home };
+    server.env = { ...(home && { CANVAS_AGENT_HOME: home }), CANVAS_WORKBUDDY_MCP: "1" };
     return { mcpServers: { "infinite-canvas": server } };
 }
 
@@ -764,7 +862,7 @@ function toolServer(name: string) {
 }
 
 function toolLabel(name: string) {
-    return name.replace(/^mcp__[^_]+(?:__)?/, "") || name;
+    return name.replace(/^mcp__.+?__/, "") || name;
 }
 
 /** 提取工具结果的简短文本，避免把大段内容塞进事件。 */
@@ -780,8 +878,7 @@ function summarizeToolContent(content: unknown) {
 
 /** 探测 WorkBuddy 内置 CodeBuddy CLI 的实际路径。 */
 function detectRuntime(): CodebuddyRuntime | null {
-    const candidates = [...envCandidates(), ...installCandidates(), ...runningCandidates()];
-    const cliPath = candidates.find((item) => item && isFile(item));
+    const cliPath = envCandidates().find(isFile) || installCandidates().find(isFile) || runningCandidates().find(isFile);
     if (!cliPath) return null;
     return { nodePath: process.execPath, cliPath };
 }
