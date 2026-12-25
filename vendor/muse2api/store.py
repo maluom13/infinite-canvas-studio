@@ -470,15 +470,18 @@ class Store:
                 "expiring": expiring, "expired": expired}
 
     # ---------- 任务 ----------
-    def create_task(self, kind: str, prompt: str) -> dict:
+    def create_task(self, kind: str, prompt: str, *, api_prompt: str | None = None) -> dict:
         with _LOCK:
             tid = "task_" + uuid.uuid4().hex[:20]
             t = {"id": tid, "object": "task", "kind": kind, "prompt": prompt,
                  "status": "queued", "created_at": int(time.time()),
                  "updated_at": int(time.time()), "result": None, "error": None,
                  "steps": [{"key": "submitted", "label": "已提交任务", "detail": "", "status": "done", "at": int(time.time())}]}
+            if api_prompt is not None:
+                t.update(api_prompt=api_prompt, queue_elapsed=0.0, progress=10)
+            # 一次写入完整初始状态，落盘失败时不向查询接口暴露未启动的任务。
+            _write(self.cfg.tasks_file, {**self.tasks, tid: t}, compact=True)
             self.tasks[tid] = t
-            _write(self.cfg.tasks_file, self.tasks, compact=True)
             return t
 
     def update_task(self, tid: str, **kw):

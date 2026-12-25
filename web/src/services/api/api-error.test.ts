@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { toChineseErrorMessage } from "./api-error";
+import { formatApiError, toChineseErrorMessage } from "./api-error";
+
+test("视频服务异常区分提交、查询和本地保存失败", () => {
+    assert.match(formatApiError(500, "Internal Server Error", "", "submit"), /避免重复提交/);
+    assert.match(formatApiError(502, "Bad Gateway", "", "query"), /继续查询原任务/);
+    const detail = "视频任务保存失败，尚未发送给 Muse。";
+    assert.equal(formatApiError(503, { detail }, "", "submit"), detail);
+    assert.doesNotMatch(formatApiError(500, "Internal Server Error", ""), /Internal/);
+});
 
 test("常见浏览器和 Codex 重连错误全部显示中文", () => {
     assert.match(toChineseErrorMessage("fetch failed"), /网络请求失败/);

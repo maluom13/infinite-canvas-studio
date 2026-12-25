@@ -93,8 +93,16 @@ export function explainStatus(status: number | undefined, message: string): stri
 }
 
 /** 组合成最终展示给用户的错误：原文 + 人话解释 + 错误码。 */
-export function formatApiError(status: number | undefined, raw: unknown, fallback: string): string {
+export function formatApiError(status: number | undefined, raw: unknown, fallback: string, museStage?: "submit" | "query"): string {
     const message = extractApiMessage(raw);
+    if (status && status >= 500 && status < 600) {
+        if (museStage && /尚未发送给 Muse/.test(message)) return message;
+        if (!message || /^(internal server error|bad gateway|service unavailable|gateway timeout)$/i.test(message)) {
+            if (museStage === "submit") return `视频提交未确认（${status}）。请先核对画布任务和 Muse 生成记录，避免重复提交。`;
+            if (museStage === "query") return `暂时无法取回视频进度或文件（${status}）。已保留任务编号，点击节点的「重试」可继续查询原任务。`;
+            return `服务暂时不可用（${status}），请稍后重试。`;
+        }
+    }
     const code = extractApiCode(raw);
     const explanation = explainStatus(status, message);
     const parts: string[] = [];

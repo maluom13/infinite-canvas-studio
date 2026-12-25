@@ -273,7 +273,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
         if (!created.id) throw new Error(apiText("noVideoTaskId"));
         return { id: created.id, provider: "openai", model, diagnostics: videoDiagnostics(created) };
     } catch (error) {
-        throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+        throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed"), /muse/i.test(model) ? "submit" : undefined));
     }
 }
 
@@ -309,7 +309,7 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         }
         return { status: "pending", diagnostics };
     } catch (error) {
-        throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
+        throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed"), /muse/i.test(task.model) ? "query" : undefined));
     }
 }
 
@@ -530,12 +530,12 @@ function readApiErrorMessage(value: unknown): string {
     );
 }
 
-function readAxiosError(error: unknown, fallback: string) {
+function readAxiosError(error: unknown, fallback: string, museStage?: "submit" | "query") {
     if (axios.isCancel(error)) return apiText("requestCanceled");
     if (axios.isAxiosError(error)) {
         if (!error.response && error.code === "ERR_NETWORK") return apiText("videoServiceUnavailable");
         // 把服务端返回的原因和错误码一起带出来，不要只显示「视频任务创建失败（404）」。
-        return formatApiError(error.response?.status, error.response?.data, fallback);
+        return formatApiError(error.response?.status, error.response?.data, fallback, museStage);
     }
     if (error instanceof DOMException && error.name === "AbortError") return apiText("requestCanceled");
     return error instanceof Error ? formatApiError(undefined, error.message, fallback) : fallback;

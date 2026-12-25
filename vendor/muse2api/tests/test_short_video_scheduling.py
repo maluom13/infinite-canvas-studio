@@ -1,4 +1,5 @@
 """Offline tests for short-clip dispatch and parallel timing records."""
+import asyncio
 import json
 import os
 import sys
@@ -15,6 +16,7 @@ home = tempfile.TemporaryDirectory()
 os.environ.update(MUSE2API_HOME=home.name, MUSE2API_PROFILE_ROOT=home.name,
                   MUSE2API_KEY="offline-test", MUSE2API_AUTO_UPDATE="0")
 import app
+import store
 import video_daily
 from generation_timing import TaskTiming
 from store import VIDEO_QUOTA_CACHE_TTL
@@ -28,6 +30,40 @@ class ShortVideoTests(unittest.TestCase):
         self.a, self.b = [self.db.add_account({"hatch_sess": n}, n)["id"] for n in ("a", "b")]
         self.pool = app.AccountPoolManager(self.db)
         self.now = int(time.time())
+
+    def submit_video(self):
+        from types import SimpleNamespace
+        req = SimpleNamespace(prompt="测试", timeout=60, duration=5)
+        with patch.object(app, "_parse_video_request", return_value=(req, "")), \
+                patch.object(app, "_video_references", return_value=[]), \
+                patch.object(app, "_prepare_reference_images", return_value=[]), \
+                patch.object(app, "_validated_video_prompt", return_value="完整提示"):
+            return asyncio.run(app.create_video(None))
+
+    def test_initial_video_state_saved_once(self):
+        with patch.object(store, "_write", wraps=store._write) as write, \
+                patch.object(app, "_start_video_worker") as start:
+            tid = self.submit_video()["id"]
+            write.assert_called_once()
+            start.assert_called_once()
+            saved = json.loads(Path(self.db.cfg.tasks_file).read_text(encoding="utf-8"))[tid]
+            self.assertEqual((saved["api_prompt"], saved["progress"], saved["queue_elapsed"]), ("完整提示", 10, 0))
+
+    def test_save_failure_does_not_enqueue(self):
+        with patch.object(store, "_write", side_effect=PermissionError()), \
+                patch.object(app, "_start_video_worker") as start, self.assertLogs(app.log), \
+                self.assertRaises(app.HTTPException) as raised:
+            self.submit_video()
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertIn("尚未发送", raised.exception.detail)
+        self.assertFalse(self.db.tasks)
+        start.assert_not_called()
+
+    def test_failed_worker_is_not_queued(self):
+        with patch.object(app, "_start_video_worker", side_effect=RuntimeError()), \
+                self.assertLogs(app.log), self.assertRaises(app.HTTPException):
+            self.submit_video()
+        self.assertEqual(next(iter(self.db.tasks.values()))["status"], "failed")
 
     def pick(self, **kwargs):
         return self.pool.acquire(timeout=0.2, record_use=False, video=True,

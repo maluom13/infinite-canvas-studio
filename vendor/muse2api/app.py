@@ -2432,12 +2432,21 @@ async def create_video(request: Request, _=Depends(auth)):
 
     prompt = _validated_video_prompt(req, ref_images, frames_note)
     timeout = req.timeout or _video_timeout(req.duration)
-    task = store.create_task("video", req.prompt)
-    store.update_task(task["id"], api_prompt=prompt, queue_elapsed=0.0)
-
-    store.update_task(task["id"], progress=10)
-
-    _start_video_worker(task, prompt, ref_images, timeout, req.duration)
+    try:
+        task = store.create_task("video", req.prompt, api_prompt=prompt)
+    except OSError as exc:
+        log.exception("创建本地视频任务失败")
+        raise HTTPException(503, "视频任务保存失败，尚未发送给 Muse。请检查磁盘空间和目录写入权限后重试。") from exc
+    try:
+        _start_video_worker(task, prompt, ref_images, timeout, req.duration)
+    except (RuntimeError, OSError) as exc:
+        log.exception("视频任务 %s 无法启动", task["id"])
+        message = "本机视频任务启动失败，尚未发送给 Muse。请稍后重试。"
+        try:
+            store.update_task(task["id"], status="failed", error=message)
+        except OSError:
+            log.exception("无法保存视频任务的失败状态")
+        raise HTTPException(503, message) from exc
     return {"id": task["id"], "task_id": task["id"], "object": "video.task", "status": "queued",
             "progress": 10, "created_at": task["created_at"]}
 
