@@ -616,25 +616,17 @@ function storyboardLayout(nodes: CanvasNodeData[], parents: Map<string, string[]
     // 每条制作链独占一行，提示词、配置、多个成片分别对齐。没有归属的素材另放在末尾。
     type Row = typeof rows[number];
     const groups = new Map<number, Row[][]>();
-    const offsets = [0, 0, 0], spans = [0, 0, 0];
     for (const row of rows) {
         const targets = row.cells.flatMap(n => children.get(n.id) || []).map(id => shots.get(id) ?? Infinity);
         const key = row.shot ?? Math.min(...targets);
         const lanes = groups.get(key) ?? [[], [], []];
-        const lane = row.role ? 0 : row.video ? 2 : 1;
-        lanes[lane].push(row);
+        lanes[row.role ? 0 : row.video ? 2 : 1].push(row);
         groups.set(key, lanes);
-        const index = row.cells.indexOf(row.config);
-        offsets[lane] = Math.max(offsets[lane], index);
-        spans[lane] = Math.max(spans[lane], row.cells.length - index);
     }
-    const width = Math.max(...nodes.map(n => n.width)) + COLUMN_GAP;
-    const height = Math.max(...nodes.map(n => n.height)) + ROW_GAP;
-    const positions = new Map<string, { x: number; y: number }>();
-    let bottom = 0;
-    for (const key of [...groups.keys()].sort((a, b) => a - b)) {
+    // 以视频配置为横向锚点。按实际尺寸排素材，不让某镜的多个候选撑宽所有镜头。
+    const blocks = [...groups.keys()].sort((a, b) => a - b).map(key => {
         const lanes = groups.get(key)!;
-        let col = 0;
+        const lines = Array.from({ length: Math.max(...lanes.map(lane => lane.length)) }, () => [] as CanvasNodeData[]);
         lanes.forEach((lane, index) => {
             const occupied = new Set<number>();
             for (const row of lane) {
@@ -643,12 +635,61 @@ function storyboardLayout(nodes: CanvasNodeData[], parents: Map<string, string[]
                 if (slot < 0 || occupied.has(slot)) slot = 0;
                 while (occupied.has(slot)) slot++;
                 occupied.add(slot);
-                const start = col + offsets[index] - row.cells.indexOf(row.config);
-                row.cells.forEach((n, i) => positions.set(n.id, { x: (start + i) * width, y: bottom + slot * height }));
+                lines[slot].push(...row.cells);
             }
-            col += offsets[index] + spans[index];
         });
-        bottom += Math.max(...lanes.map(lane => lane.length)) * height + ROW_GAP;
+        const cells: { id: string; x: number; y: number }[] = [];
+        let height = 0, left = 0, right = 0;
+        lines.forEach((line, i) => {
+            const anchor = lanes[2][i]?.config;
+            const before = anchor ? line.slice(0, line.indexOf(anchor)) : line;
+            let x = -before.reduce((sum, n) => sum + n.width + COLUMN_GAP, 0);
+            left = Math.min(left, x);
+            for (const n of line) {
+                cells.push({ id: n.id, x, y: height });
+                x += n.width + COLUMN_GAP;
+            }
+            right = Math.max(right, x);
+            height += Math.max(...line.map(n => n.height)) + ROW_GAP;
+        });
+        return { cells, left, right, height: height + ROW_GAP };
+    });
+    // 按实际镜组高度均分，先从上到下再向右。选择横屏全览下能看得最大的方案。
+    const total = blocks.reduce((sum, b) => sum + b.height, 0);
+    const positions = new Map<string, { x: number; y: number }>();
+    let best = Infinity;
+    const aspect = 16 / 10;
+    const minWidth = Math.min(...blocks.map(b => b.right - b.left));
+    for (let count = 1; count <= blocks.length && count * minWidth / aspect < best; count++) {
+        let start = 0, remaining = total, x = 0, tallest = 0;
+        const columns = [];
+        for (let k = count; k > 0; k--) {
+            const target = remaining / k;
+            let end = start, height = 0, left = 0, right = 0;
+            while (end <= blocks.length - k) {
+                const b = blocks[end];
+                if (end > start && k > 1 && height + b.height / 2 > target) break;
+                height += b.height;
+                left = Math.min(left, b.left);
+                right = Math.max(right, b.right);
+                end++;
+            }
+            columns.push({ start, end, anchor: x - left });
+            x += right - left + COLUMN_GAP * 2;
+            tallest = Math.max(tallest, height);
+            remaining -= height;
+            start = end;
+        }
+        const score = Math.max((x - COLUMN_GAP * 2) / aspect, tallest);
+        if (score >= best) continue;
+        best = score;
+        for (const col of columns) {
+            let y = 0;
+            for (const b of blocks.slice(col.start, col.end)) {
+                for (const cell of b.cells) positions.set(cell.id, { x: col.anchor + cell.x, y: y + cell.y });
+                y += b.height;
+            }
+        }
     }
     const left = Math.min(...nodes.map(n => n.position.x));
     const top = Math.min(...nodes.map(n => n.position.y));

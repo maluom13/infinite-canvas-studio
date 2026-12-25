@@ -38,6 +38,30 @@ test("漫剧按镜号聚合多个版本，角色共享，尾帧和配音归到�
     expect(organizeLayout(result, edges, new Set<string>())).toEqual(result);
 });
 
+test("长漫剧按镜号分栏，同镜候选同行，连续整理位置不变", () => {
+    const nodes: CanvasNodeData[] = [];
+    const edges: CanvasConnection[] = [];
+    for (let i = 1; i <= 40; i++) {
+        const scene = "场景图分镜" + i, config = i + " 正片";
+        nodes.push(node(scene, CanvasNodeType.Config, 0, 0), node(config, CanvasNodeType.Config, 0, 0));
+        edges.push(link(scene, config));
+        for (const suffix of ["原片", "候选"]) {
+            nodes.push(node(config + suffix, CanvasNodeType.Video, 0, 0, 420, 260));
+            edges.push(link(config, config + suffix));
+        }
+    }
+    const result = organizeLayout(nodes, edges, new Set())!;
+    const configs = result.filter(n => n.title.endsWith("正片"));
+    expect(new Set(configs.map(n => n.position.x)).size).toBeGreaterThan(1);
+    expect([...configs].sort((a,b) => a.position.x - b.position.x || a.position.y - b.position.y)).toEqual(configs);
+    for (const [i, n] of result.entries()) {
+        expect(n.position.y).toBe(configs[Math.floor(i / 4)].position.y);
+        expect(result.slice(i + 1).some(b => n.position.x < b.position.x + b.width && b.position.x < n.position.x + n.width &&
+            n.position.y < b.position.y + b.height && b.position.y < n.position.y + n.height)).toBe(false);
+    }
+    expect(organizeLayout(result, edges, new Set())).toEqual(result);
+});
+
 test("连续整理不会把远离原点的节点或纯散图网格移走", () => {
     const nodes = [node("a", CanvasNodeType.Image, -2500, 4100), node("b", CanvasNodeType.Image, -1600, 4500)];
     for (const edges of [[], [link("a", "b")]]) {
