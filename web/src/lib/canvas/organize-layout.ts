@@ -577,6 +577,87 @@ function productLayout(
     return points;
 }
 
+/** 漫剧按镜号排版。共享角色跨镜引用时，不能把被引用的所有镜头合成一个连通块。 */
+function storyboardLayout(nodes: CanvasNodeData[], parents: Map<string, string[]>, children: Map<string, string[]>) {
+    const configs = nodes.filter(n => n.type === CanvasNodeType.Config);
+    if (!configs.some(n => /角色三视图|角色设定|场景图|配音\d/.test(n.title))) return null;
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const getNodes = (ids?: string[]) => (ids || []).map(id => byId.get(id)!);
+    const shotOf = (title: string) => {
+        const match = /(?:分镜|第|配音)\s*0*(\d+)(?!\d)|^0*(\d+)(?=[A-Za-z]?\s|[·｜、])|[（(]0*(\d+)(?=镜|\/)/.exec(title);
+        return match ? Number(match[1] || match[2] || match[3]) : undefined;
+    };
+    const assigned = new Set<string>();
+    const rows = configs.map(config => {
+        const inputs = getNodes(parents.get(config.id));
+        const outputs = getNodes(children.get(config.id)).filter(n => n.type !== CanvasNodeType.Config && !assigned.has(n.id));
+        const prompts = inputs.filter(n => n.type === CanvasNodeType.Text && children.get(n.id)?.length === 1 && !parents.has(n.id));
+        const cells = [...prompts, config, ...outputs];
+        cells.forEach(n => assigned.add(n.id));
+        const video = outputs.some(n => n.type === CanvasNodeType.Video);
+        const shot = shotOf(config.title) ?? (video ? shotOf(outputs[0]?.title || "") : undefined);
+        return { cells, config, shot, video, role: /^角色/.test(config.title) };
+    });
+    const shots = new Map(rows.filter(r => r.video && r.shot).map(r => [r.config.id, r.shot!]));
+    if (new Set(shots.values()).size < 2) return null;
+    for (const node of nodes) {
+        if (assigned.has(node.id)) continue;
+        const targets = children.get(node.id) || [];
+        const source = getNodes(parents.get(node.id))[0];
+        const upstream = source && rows.find(row => row.cells.includes(source));
+        const shot = Math.min(...targets.map(id => shots.get(id) ?? Infinity));
+        if (shot === Infinity && upstream && children.get(source.id)?.length === 1) {
+            upstream.cells.push(node);
+        } else {
+            rows.push({ cells: [node], config: node, video: false, role: false,
+                shot: Number.isFinite(shot) ? shot : shotOf(node.title) });
+        }
+    }
+    // 每条制作链独占一行，提示词、配置、多个成片分别对齐。没有归属的素材另放在末尾。
+    type Row = typeof rows[number];
+    const groups = new Map<number, Row[][]>();
+    const offsets = [0, 0, 0], spans = [0, 0, 0];
+    for (const row of rows) {
+        const targets = row.cells.flatMap(n => children.get(n.id) || []).map(id => shots.get(id) ?? Infinity);
+        const key = row.shot ?? Math.min(...targets);
+        const lanes = groups.get(key) ?? [[], [], []];
+        const lane = row.role ? 0 : row.video ? 2 : 1;
+        lanes[lane].push(row);
+        groups.set(key, lanes);
+        const index = row.cells.indexOf(row.config);
+        offsets[lane] = Math.max(offsets[lane], index);
+        spans[lane] = Math.max(spans[lane], row.cells.length - index);
+    }
+    const width = Math.max(...nodes.map(n => n.width)) + COLUMN_GAP;
+    const height = Math.max(...nodes.map(n => n.height)) + ROW_GAP;
+    const positions = new Map<string, { x: number; y: number }>();
+    let bottom = 0;
+    for (const key of [...groups.keys()].sort((a, b) => a - b)) {
+        const lanes = groups.get(key)!;
+        let col = 0;
+        lanes.forEach((lane, index) => {
+            const occupied = new Set<number>();
+            for (const row of lane) {
+                const targets = new Set(row.cells.flatMap(n => children.get(n.id) || []));
+                let slot = index === 2 ? -1 : lanes[2].findIndex(video => targets.has(video.config.id));
+                if (slot < 0 || occupied.has(slot)) slot = 0;
+                while (occupied.has(slot)) slot++;
+                occupied.add(slot);
+                const start = col + offsets[index] - row.cells.indexOf(row.config);
+                row.cells.forEach((n, i) => positions.set(n.id, { x: (start + i) * width, y: bottom + slot * height }));
+            }
+            col += offsets[index] + spans[index];
+        });
+        bottom += Math.max(...lanes.map(lane => lane.length)) * height + ROW_GAP;
+    }
+    const left = Math.min(...nodes.map(n => n.position.x));
+    const top = Math.min(...nodes.map(n => n.position.y));
+    return nodes.map(n => {
+        const p = positions.get(n.id)!;
+        return { ...n, position: { x: left + p.x, y: top + p.y } };
+    });
+}
+
 function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnection[]) {
     if (chosen.length < 2) return null;
     const ids = new Set(chosen.map((node) => node.id));
@@ -607,6 +688,9 @@ function organizeLooseLayout(chosen: CanvasNodeData[], connections: CanvasConnec
         ].filter(Boolean).join("\n");
         for (const match of text.matchAll(/@\[node:([A-Za-z0-9_-]+)\]/g)) link(match[1], node.id);
     }
+
+    const storyboard = storyboardLayout(chosen, parents, children);
+    if (storyboard) return storyboard;
 
     // 连通分量：有关联的算一条链，完全孤立的单独收
     const seen = new Set<string>();

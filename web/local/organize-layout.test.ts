@@ -15,6 +15,29 @@ function chain(count: number) {
     return { nodes, links };
 }
 
+test("漫剧按镜号聚合多个版本，角色共享，尾帧和配音归到引用镜头", () => {
+    const { Config, Image, Video, Text, Audio } = CanvasNodeType;
+    const nodes = [
+        node("角色三视图", Config, 0, 0), node("角色", Image, 0, 0),
+        node("10 新版", Config, 0, 0), node("新片", Video, 0, 0),
+        node("02 叩桌", Config, 0, 0), node("第二镜", Video, 0, 0),
+        node("10 旧版", Config, 0, 0), node("旧片", Video, 0, 0),
+        node("台词", Text, 0, 0), node("配音02", Config, 0, 0), node("原声", Audio, 0, 0),
+        node("尾帧", Image, 0, 0),
+    ];
+    const edges = [[0,1],[1,2],[1,4],[1,6],[2,3],[4,5],[6,7],[8,9],[9,10],[10,4],[5,11],[11,2]]
+        .map(([i,j]) => link(nodes[i].id, nodes[j].id));
+    const result = organizeLayout(nodes, edges, new Set<string>())!;
+    const p = result.map(n => n.position);
+    expect(p[4].y).toBeLessThan(p[2].y);
+    expect(p[2].y).toBeLessThan(p[6].y);
+    expect(p[2].x).toBe(p[4].x);
+    expect(p[11].y).toBe(p[2].y);
+    expect(p[10].y).toBe(p[4].y);
+    expect(new Set(p.map(pos => JSON.stringify(pos))).size).toBe(nodes.length);
+    expect(organizeLayout(result, edges, new Set<string>())).toEqual(result);
+});
+
 test("连续整理不会把远离原点的节点或纯散图网格移走", () => {
     const nodes = [node("a", CanvasNodeType.Image, -2500, 4100), node("b", CanvasNodeType.Image, -1600, 4500)];
     for (const edges of [[], [link("a", "b")]]) {
