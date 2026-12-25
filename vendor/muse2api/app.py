@@ -1774,12 +1774,17 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                     engine_kwargs["stop_event"] = stop_event
                 if cancelled():
                     raise MuseCancelledError("另一路并行生成已先出片，本路已取消")
-                _generation_callback(on_step, "submit", "已提交 Muse 生成", "正在等待媒体生成", "process", cur_acc["id"], attempt + 1)
+                if on_step and kind == "video":
+                    def stage(key, label, detail):
+                        _generation_callback(on_step, key, label, detail, "process", cur_acc["id"], attempt + 1)
+                    engine_kwargs["on_stage"] = stage
+                    stage("upload", "正在准备生成请求", "打开会话并处理参考素材")
                 res = engine.generate(cur_acc["cookies"], prompt, expect=kind,
                                       timeout=remaining, expires=cur_acc.get("cookies_exp"),
                                       account_id=cur_acc["id"], on_progress=on_progress,
                                       reference_image=reference_image, **engine_kwargs)
                 if requested_duration:
+                    _generation_callback(on_step, "received", "已取回本地视频", "正在核对成片时长", "done", cur_acc["id"], attempt + 1)
                     res = _normalize_video_duration(res, requested_duration)
                 if kind == "video" and res.get("kind") == "video" and res.get("filename"):
                     _generation_callback(on_step, "submit", "Muse 生成完成", "已返回可播放视频", "done", cur_acc["id"], attempt + 1)

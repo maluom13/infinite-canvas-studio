@@ -15,7 +15,8 @@ import video_daily
 
 class VideoPauseTests(unittest.TestCase):
     def test_weekly_video_cap_does_not_resume_tomorrow(self):
-        for error in ("Muse：你已达到每周视频生成数量上限。立即升级", "weekly video generation limit",
+        for error in ("视频生成额度已达近 7 天上限", "过去 7 天的视频额度昨天已经用完了",
+                      "Muse：你已达到每周视频生成数量上限。立即升级", "weekly video generation limit",
                       "weekly limit for video generation", "Muse 该账号本周视频次数已用完"):
             self.assertTrue(video_daily.weekly_video_limit(error))
             self.assertFalse(video_daily.recoverable_limit(error))

@@ -109,3 +109,23 @@ else:
 # No observed submission lifecycle must not trigger the early no-thread error.
 assert wait_case([{"stop": False, "tail": "", "path": "/thread/new"}], timeout=20) is None
 print("PASS: explicit refusal propagated; idle no-thread stopped; normal wait preserved")
+
+# A previous card or an empty player can follow the new video in DOM order.
+with tempfile.TemporaryDirectory() as directory:
+    e = engine_module.MuseEngine(SimpleNamespace(profile_dir=directory, media_dir=directory))
+    e._scroll_bottom = lambda: None
+    e._agent_count = lambda: 0
+    e._send = lambda prompt: "clicked"
+    old = {"src": "blob:old", "vSrc": "blob:old", "hasVideo": True}
+    new = {"src": "https://example.invalid/clip.MP4?sign=fixture", "w": 640, "h": 360}
+    cover = {"src": "blob:cover", "tid": "presentation-video", "hasImg": True}
+    e.extract_bytes = lambda src, expect: (b"fixture", "video/mp4", src)
+    events = []
+    with patch.object(e, "attachments", side_effect=[[old], [new, old, cover]]), \
+            patch.object(e, "_full_video_src", side_effect=AssertionError("unnecessary viewer")), \
+            patch.object(engine_module.time, "monotonic", return_value=0, create=True):
+        result = e._generate_attached("test", "video", float("inf"), None, None, set(),
+                                      lambda key, *_: events.append(key))
+    assert events == ["submit", "retrieve"], events
+    assert result["kind"] == "video" and Path(result["path"]).read_bytes() == b"fixture"
+    print("PASS: signed video returned immediately ahead of unrelated old player and cover")

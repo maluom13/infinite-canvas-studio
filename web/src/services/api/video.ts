@@ -129,7 +129,7 @@ export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGe
         if (state.status === "completed") return state.result;
         if (state.status === "failed") throw videoTaskFailed(state.error);
         if (attempt === maxAttempts - 1) throw new Error(apiText("videoTimeout", { provider: "" }));
-        await delay(2500, options?.signal);
+        await delay(2500, options?.signal, /muse/i.test(task.model));
     }
     throw new Error(apiText("videoTimeout", { provider: "" }));
 }
@@ -284,7 +284,16 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         if (video.status === "waiting_quota" && video.resume_day && /muse/i.test(task.model))
             return { status: "pending", resumeDay: video.resume_day, diagnostics };
         const url = videoResultUrl(video);
-        if (url) return { status: "completed", result: { ...(await videoResultFromUrl(url, options)), taskId: task.id, diagnostics }, diagnostics };
+        if (url) {
+            const received = Date.now();
+            const media = await videoResultFromUrl(url, options);
+            if (diagnostics && /muse/i.test(task.model)) {
+                const steps = diagnostics.steps ??= [];
+                steps.push({ key: "canvas_result", label: "画布收到视频地址", at: received / 1000 });
+                if (media.blob) steps.push({ key: "canvas_media", label: "画布已读取视频文件", at: Date.now() / 1000 });
+            }
+            return { status: "completed", result: { ...media, taskId: task.id, diagnostics }, diagnostics };
+        }
         if (video.status === "completed") {
             const content = await axios.get<Blob>(aiApiUrl(config, `/videos/${task.id}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });
             await assertVideoBlob(content.data);
@@ -548,20 +557,25 @@ function isPublicMediaUrl(value: string) {
     return /^https?:\/\//i.test(value || "");
 }
 
-function delay(ms: number, signal?: AbortSignal) {
+function delay(ms: number, signal?: AbortSignal, wakeOnVisible = false) {
     return new Promise<void>((resolve, reject) => {
         if (signal?.aborted) {
             reject(new DOMException("Aborted", "AbortError"));
             return;
         }
-        const timer = setTimeout(resolve, ms);
-        signal?.addEventListener(
-            "abort",
-            () => {
-                clearTimeout(timer);
-                reject(new DOMException("Aborted", "AbortError"));
-            },
-            { once: true },
-        );
+        const page = wakeOnVisible && typeof document !== "undefined" ? document : undefined;
+        const timer = setTimeout(finish, ms);
+        function finish() {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", finish);
+            page?.removeEventListener("visibilitychange", onVisible);
+            if (signal?.aborted) reject(new DOMException("Aborted", "AbortError"));
+            else resolve();
+        }
+        function onVisible() {
+            if (!page?.hidden) finish();
+        }
+        signal?.addEventListener("abort", finish, { once: true });
+        page?.addEventListener("visibilitychange", onVisible);
     });
 }

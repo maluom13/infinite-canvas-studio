@@ -1077,7 +1077,8 @@ class MuseEngine:
         "  var img = el.querySelector('img') || (el.tagName === 'IMG' ? el : null);"
         "  var isVid = (tid || '').includes('video') || !!v;"
         "  var primary = isVid ? (v || img) : (img || v);"
-        "  var src = primary ? (primary.currentSrc || primary.src || '') : '';"
+        "  var videoSrc = v && (v.currentSrc || v.src || v.querySelector('source[src]')?.src) || '';"
+        "  var src = videoSrc || (primary && primary.src) || (img && (img.currentSrc || img.src)) || '';"
         "  if(src && !seen.has(src)){"
         "    seen.add(src);"
         "    list.push({"
@@ -1085,7 +1086,7 @@ class MuseEngine:
         "      hasVideo: !!v,"
         "      hasImg: !!img,"
         "      src: src,"
-        "      vSrc: v ? (v.currentSrc || v.src || '') : '',"
+        "      vSrc: videoSrc,"
         "      iSrc: img ? (img.currentSrc || img.src || '') : '',"
         "      w: primary ? (primary.videoWidth || primary.naturalWidth || 0) : 0,"
         "      h: primary ? (primary.videoHeight || primary.naturalHeight || 0) : 0"
@@ -1310,15 +1311,12 @@ class MuseEngine:
                 src = a.get("src") or ""
                 v_src = a.get("vSrc") or ""
                 if expect == "video":
-                    # tid 含 "video" 不足以命中：muse 会先把 data-testid 标成
-                    # ...-presentation-video，此时 <video> 可能尚未挂上，_ATT_JS 的
-                    # primary = v || img 会退回封面 img，src/w/h 全是静帧。
-                    # 只认真正的视频源（vSrc / hasVideo / 视频扩展名）。
-                    is_match = (
-                        has_video
-                        or bool(v_src)
-                        or src.endswith((".mp4", ".webm", ".mov"))
-                    )
+                    # 旧视频和空播放器不能盖住已经可取的新结果。签名参数保留给下载使用。
+                    path = src.split("?", 1)[0].split("#", 1)[0].lower()
+                    if not v_src and path.endswith((".mp4", ".webm", ".mov")) and not a.get("hasImg"):
+                        a = dict(a, vSrc=src)
+                        v_src = src
+                    is_match = bool(v_src and v_src not in baseline_sources)
                 else:
                     is_match = ("image" in tid) or (not has_video and not src.endswith((".mp4", ".webm", ".mov")))
                 if is_match:
@@ -1330,13 +1328,7 @@ class MuseEngine:
                 v_src = att.get("vSrc") or ""
                 w = att.get("w", 0) or 0
                 h = att.get("h", 0) or 0
-                # 视频任务禁止用封面 src 冒充成品；无 vSrc 时仅接受显式视频后缀的 src
-                if expect == "video":
-                    check_src = v_src if v_src else (
-                        src if src.endswith((".mp4", ".webm", ".mov")) else ""
-                    )
-                else:
-                    check_src = src
+                check_src = v_src if expect == "video" else src
                 if check_src and check_src not in baseline_sources:
                     if w > 0 and h > 0:
                         return att
@@ -1563,13 +1555,13 @@ class MuseEngine:
         var r = await fetch(u);
         if(!r.ok) return JSON.stringify({ok:false,err:'media-http-'+r.status});
         var b = await r.blob();
-        var ab = await b.arrayBuffer();
-        var bytes = new Uint8Array(ab);
-        var s = '';
-        for(var i=0; i<bytes.length; i+=65536){
-          s += String.fromCharCode.apply(null, bytes.subarray(i, i+65536));
-        }
-        return JSON.stringify({ok:true, mime:b.type||'', size:b.size, url:u, b64:btoa(s)});
+        var encoded = await new Promise(function(resolve,reject) {
+          var reader = new FileReader();
+          reader.onload = function(){ resolve(reader.result.slice(reader.result.indexOf(',')+1)); };
+          reader.onerror = function(){ reject(reader.error); };
+          reader.readAsDataURL(b);
+        });
+        return JSON.stringify({ok:true, mime:b.type||'', size:b.size, url:u, b64:encoded});
       }catch(e){
         return JSON.stringify({ok:false, err:String(e)});
       }
@@ -2128,24 +2120,26 @@ class MuseEngine:
                  timeout: int = 240, expires: dict | None = None, account_id: str | None = None,
                  on_progress=None, reference_image: str | None = None,
                  reference_images: list[str] | None = None,
-                 stop_event=None) -> dict:
+                 stop_event=None, on_stage=None) -> dict:
         deadline = time.monotonic() + timeout
         self.ensure_page(cookies, expires, account_id=account_id)
         self.reset_thread(for_chat=False)
         self._scroll_bottom()
         refs = list(reference_images or ([] if not reference_image else [reference_image]))
+        if on_stage and refs:
+            on_stage("references", "正在上传参考素材", f"共 {len(refs)} 个素材，等待上传确认")
         upload = self._attach_images(refs) if refs else None
         if not refs:
             self._clear_attachments()
         try:
             return self._generate_attached(prompt, expect, deadline, on_progress,
-                                           stop_event, (upload or {}).get("hashes") or set())
+                                           stop_event, (upload or {}).get("hashes") or set(), on_stage)
         finally:
             if upload:
                 shutil.rmtree(upload["dir"], ignore_errors=True)
 
     def _generate_attached(self, prompt: str, expect: str, deadline: float,
-                           on_progress, stop_event, upload_hashes: set) -> dict:
+                           on_progress, stop_event, upload_hashes: set, on_stage=None) -> dict:
         atts_before = self.attachments()
         baseline_sources = {a.get(k) for a in atts_before for k in ("src", "vSrc", "iSrc") if a.get(k)}
         base = atts_before[-1] if atts_before else {}
@@ -2155,6 +2149,8 @@ class MuseEngine:
             raise MuseGenerationError("任务准备超时，已停止发送")
         if self._send(prompt) not in ("clicked", "enter-sent"):
             raise MuseGenerationError("提示词发送未确认，已停止生成")
+        if on_stage:
+            on_stage("submit", "已发送生成请求", "等待 Muse 返回视频")
         os.makedirs(self.cfg.media_dir, exist_ok=True)
         # 页面若把刚上传的素材渲染成"结果"，按哈希识别出来并继续等待真正的成品
         while time.monotonic() < deadline:
@@ -2171,6 +2167,11 @@ class MuseEngine:
 
             data = mime = url = None
             selected_src = (att.get("vSrc") if expect == "video" else None) or att.get("src") or ""
+            if on_stage:
+                if att.get("_posterOnly"):
+                    on_stage("poster", "已发现视频封面", "正在打开对应播放器")
+                else:
+                    on_stage("retrieve", "已发现视频地址", "正在读取视频文件")
             out_w, out_h = att.get("w"), att.get("h")
             full = self._full_image_src(att) if expect == "image" else None
             if full:
@@ -2185,6 +2186,8 @@ class MuseEngine:
             elif expect == "video" and (att.get("_posterOnly") or not att.get("vSrc")):
                 full_vid = self._full_video_src(att, baseline_sources)
                 if full_vid and full_vid.get("src"):
+                    if on_stage:
+                        on_stage("retrieve", "已发现视频地址", "正在从播放器读取视频")
                     try:
                         data, mime, url = self.extract_bytes(full_vid["src"], expect="video")
                         if full_vid.get("w") and full_vid.get("h"):
@@ -2214,6 +2217,8 @@ class MuseEngine:
                     try:
                         player = self._full_video_src(att, baseline_sources, timeout=min(12, remaining))
                         if player and player.get("src"):
+                            if on_stage:
+                                on_stage("retrieve", "已重新获取视频地址", "正在读取视频文件")
                             data, mime, url = self.extract_bytes(player["src"], expect="video")
                             if data:
                                 out_w, out_h = player.get("w") or out_w, player.get("h") or out_h
@@ -2244,6 +2249,8 @@ class MuseEngine:
                         "w": out_w, "h": out_h}
 
             try:
+                if on_stage:
+                    on_stage("download", "正在从视频卡片下载", "播放器未返回文件")
                 path = self._download_fallback(selected_src)
             except Exception as exc:
                 if expect != "video":
