@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
     classifyAccountNote,
+    videoTimeoutsToday,
     getQuotaFreshness,
     hasWeeklyResetPassed,
     isMuseAccountUsable,
@@ -10,6 +11,13 @@ import {
     summarizeMuseAccounts,
     type MuseAccountInfo,
 } from "./muse-account-health";
+
+test("今日超时不跨日，不影响可用状态", () => {
+    const account = { ready: true, videoDays: [{ day: "2026-12-25", timeouts: 2 }] };
+    assert.equal(videoTimeoutsToday(account, "2026-12-25"), 2);
+    assert.equal(videoTimeoutsToday(account, "2026-12-26"), 0);
+    assert.equal(isMuseAccountUsable(account), true);
+});
 
 test("classifyAccountNote：不把「会话正常 (VM: UNKNOWN)」误判成异常", () => {
     assert.equal(classifyAccountNote("会话正常 (VM: UNKNOWN)", "ok"), "ok");

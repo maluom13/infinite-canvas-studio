@@ -69,6 +69,23 @@ class ShortVideoTests(unittest.TestCase):
         return self.pool.acquire(timeout=0.2, record_use=False, video=True,
                                  short_video_seconds=5, **kwargs)["id"]
 
+    def test_unsent_switches_but_uncertain_never_resubmits(self):
+        result = {"filename": "ok.mp4", "kind": "video", "size": 8}
+        with patch.object(app, "ACCOUNT_POOL", self.pool), patch.object(app, "_bind_account_proxy"), \
+                patch.object(app, "_renew_and_persist", return_value=None), patch.object(app, "_sync_cookies"), \
+                patch.object(app.engine, "start"), patch.object(app.engine, "close_current_page"), \
+                patch.object(app.engine, "generate", side_effect=[
+                    app.MuseVideoUnsent("未发出"), result, app.MuseVideoTimeout("等待视频超时")]) as generate:
+            app._run_generation_locked("时长严格为 5 秒", "video", 60)
+            self.assertNotEqual(*[call.kwargs["account_id"] for call in generate.call_args_list])
+            with self.assertRaises(app.MuseVideoTimeout):
+                app._run_generation_locked("时长严格为 5 秒", "video", 60)
+            self.assertEqual(generate.call_count, 3)
+            aid = generate.call_args.kwargs["account_id"]
+            row = self.db.public_account(self.db.get_account(aid))["video_days"][0]
+            self.assertEqual(row["timeouts"], 1)
+            self.assertNotIn("firstLimit", row)
+
     def test_weekly_reply_affects_next_video_only_and_manual_success_recovers(self):
         error = app.MuseGenerationError("你已达到每周视频生成数量上限")
         result = {"filename": "ok.mp4", "kind": "video", "size": 8}

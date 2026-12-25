@@ -58,6 +58,7 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     REFERENCE_MIME_EXT, MuseAuthError, MuseEngine, MuseGenerationError,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
 from engine import MuseProxyError, MuseServiceBusyError, MuseSessionUnavailable, MuseRetrievalError
+from engine import MuseVideoTimeout, MuseVideoUnsent
 import video_daily
 from store import Store, account_expiry, min_expiry, quota_cache_stale, video_quota_blocked
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
@@ -1501,10 +1502,11 @@ def _fast_video_account(tasks, directory, allowed=None):
 
 
 def _record_video_outcome(aid, error=None):
-    if error is not None and not video_daily.daily_limit(error):
+    timed_out = isinstance(error, (MuseVideoTimeout, TimeoutError)) or (error is not None and "超时" in str(error))
+    if error is not None and not timed_out and not video_daily.daily_limit(error):
         return
     try:
-        store.record_video(aid, limited=error is not None)
+        store.record_video(aid, limited=error is not None and not timed_out, timed_out=timed_out)
     except Exception:
         # A stats write must never cause a paid generation to be retried.
         print("[Muse] video statistics write failed")
@@ -1819,7 +1821,14 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                         attempt_limit += 1
                         continue
                 if isinstance(exc, MuseRetrievalError):
+                    _generation_callback(on_step, "verify", "请核对原账号作品", str(exc), "error", cur_acc["id"], attempt + 1)
                     raise
+                if isinstance(exc, MuseVideoUnsent):
+                    switch_account_after_failure = True
+                    last_exc = exc
+                    if on_error:
+                        on_error(str(exc))
+                    continue
                 if isinstance(exc, MuseServiceBusyError):
                     _note_overload()
                 switch_account_after_failure = _should_switch_muse_account(exc)

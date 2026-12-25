@@ -187,7 +187,7 @@ type RawAccount = {
     expires_at?: number | null;
     expires_estimated?: boolean;
     use_count?: number;
-    video_days?: {day:string;success:number;firstLimit?:string;atLimit?:number}[];
+    video_days?: {day:string;success:number;firstLimit?:string;atLimit?:number;timeouts?:number}[];
     weekly_video_limited_at?: number;
     last_used?: number | null;
     last_keepalive?: number | null;
@@ -269,7 +269,7 @@ function normalizeAccount(account: RawAccount) {
         expiresAt,
         expiresEstimated: Boolean(account.expires_estimated),
         weeklyVideoLimitedAt: account.weekly_video_limited_at,
-        videoDays: Array.isArray(account.video_days) ? account.video_days.slice(0,7).map(({day,success,firstLimit,atLimit})=>({day,success,firstLimit,atLimit})) : undefined,
+        videoDays: Array.isArray(account.video_days) ? account.video_days.slice(0,7).map(({day,success,firstLimit,atLimit,timeouts})=>({day,success,firstLimit,atLimit,timeouts})) : undefined,
         useCount: typeof account.use_count === "number" ? account.use_count : 0,
         lastUsed: time(account.last_used),
         // 下面这些以前全被丢掉了，面板只能显示「已用几次」——客户说信息太少就是这里

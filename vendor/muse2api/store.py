@@ -342,7 +342,7 @@ class Store:
                     a["checked_at"] = now_ts
             _write(self.cfg.accounts_file, self.accounts)
 
-    def record_video(self, aid: str, limited: bool = False):
+    def record_video(self, aid: str, limited: bool = False, *, timed_out: bool = False):
         """Count local video outcomes, not quota or billing units."""
         with _LOCK:
             account = self.get_account(aid)
@@ -352,7 +352,9 @@ class Store:
             day = time.strftime("%Y-%m-%d", now)
             history = dict(account.get("video_history", {}))
             row = dict(history.get(day, {"success": 0}))
-            if limited:
+            if timed_out:
+                row["timeouts"] = row.get("timeouts", 0) + 1
+            elif limited:
                 row.setdefault("firstLimit", time.strftime("%H:%M:%S", now))
                 row.setdefault("atLimit", row["success"])
             else:

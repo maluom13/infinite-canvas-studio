@@ -11,12 +11,12 @@ spec=importlib.util.spec_from_file_location('candidate',source)
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 from types import SimpleNamespace
 # snap Chromium needs a non-hidden writable profile under HOME, not /tmp.
-with tempfile.TemporaryDirectory(prefix='muse-media-test-', dir=Path.home(), ignore_cleanup_errors=True) as tmp:
+with tempfile.TemporaryDirectory(prefix='muse-media-test-', dir=os.environ.get('CODEX_HOME') or Path.home(), ignore_cleanup_errors=True) as tmp:
  with socket.socket() as sock:
   sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
  chromium=os.environ.get('MUSE2API_CHROMIUM') or next((shutil.which(n) for n in ('chromium','chromium-browser','google-chrome') if shutil.which(n)),None)
  if not chromium: raise SystemExit('Chromium required; set MUSE2API_CHROMIUM to its executable.')
- cfg=SimpleNamespace(chromium=chromium,cdp_port=port,home_dir=str(Path.home()),extra_path='',profile_dir=tmp+'/profile',data_dir=tmp,download_dir=tmp+'/downloads')
+ cfg=SimpleNamespace(chromium=chromium,cdp_port=port,home_dir=str(Path.home()),extra_path='',profile_dir=str(Path(tmp)/'profile'),data_dir=tmp,download_dir=str(Path(tmp)/'downloads'))
  Path(cfg.download_dir).mkdir()
  engine=module.MuseEngine(cfg)
  try:

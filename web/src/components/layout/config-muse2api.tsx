@@ -6,6 +6,7 @@ import {
     classifyAccountNote,
     getQuotaFreshness,
     groupMuseAccounts,
+    videoTimeoutsToday,
     isWeeklyQuotaExhausted,
     hasMuseExtraQuota,
     sortMuseAccounts,
@@ -38,7 +39,7 @@ type Account = {
     expiresEstimated?: boolean;
     useCount?: number;
     videoHistoryOnly?: boolean;
-    videoDays?: {day:string;success:number;firstLimit?:string;atLimit?:number}[];
+    videoDays?: {day:string;success:number;firstLimit?:string;atLimit?:number;timeouts?:number}[];
     lastUsed?: number | null;
     note?: string;
     createdAt?: number | null;
@@ -78,7 +79,9 @@ function MuseDispatch({ accounts, tasks }: { accounts: Account[]; tasks: Dispatc
                     <span>{task.account ? (task.status === "waiting_quota" ? "上次 " : "") + (task.accountLabel ? `${task.accountLabel} · ${task.account.slice(0, 8)}` : labels.get(task.account) || task.account.slice(0,8)) : "未分配账号"}</span>
                     {task.attempt > 1 && <span>第 {task.attempt} 次尝试</span>}
                     <span className="ml-auto">{task.waitReason || states[task.status]}
-                        {task.status === "processing" && task.progress != null && ` ${task.progress}%`}
+                        {task.status === "processing" && (task.kind === "video"
+                            ? task.stage && !task.stage.includes("%") ? ` · ${task.stage}` : ""
+                            : task.progress != null && ` ${task.progress}%`)}
                         {task.status === "waiting_quota" && task.resumeDay && ` · ${task.resumeDay} 起重试`}
                     </span>
                 </div>
@@ -196,7 +199,7 @@ export function ConfigMuse2api() {
     const [stats, setStats] = useState<Stats | null>(null);
     // 账号卡片排序：默认按「剩余额度多的排前面」，也可以按剩余有效期、最近使用排
     const [orderBy, setOrderBy] = useState<"quota" | "expiry" | "recent">("quota");
-    const [accountGroup, setAccountGroup] = useState<keyof ReturnType<typeof groupMuseAccounts> | "all" | null>(null);
+    const [accountGroup, setAccountGroup] = useState<keyof ReturnType<typeof groupMuseAccounts> | "timeouts" | "all" | null>(null);
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState("");
     const [testSeconds,setTestSeconds] = useState(5);
@@ -597,9 +600,12 @@ export function ConfigMuse2api() {
         ["limited", "额度已用完", "视频次数和词元分开计算。视频限额不影响有余额的账号生成图片。"],
         ["unknown", "额度待确认", "额度信息不完整或已过期。查额度后会自动重新分区。"],
         ["offline", "异常或停用", "检查登录、工作区或启用状态。"],
+        ["timeouts", "今日超时", "按本机视频超时次数从多到少显示。超时不等于账号失效，不会自动停用。"],
         ["all", "全部", "按视频可用状态分组排序。"],
     ] as const;
-    const lists = { ...groups, all: sortedAccounts };
+    const timeouts = sortedAccounts.filter(a => videoTimeoutsToday(a) > 0)
+        .sort((a, b) => videoTimeoutsToday(b) - videoTimeoutsToday(a));
+    const lists = { ...groups, timeouts, all: sortedAccounts };
     const activeGroup = accountGroup ?? tabs.find(([key]) => lists[key].length)?.[0] ?? "available";
 
     if (!probeDone) {
@@ -900,6 +906,7 @@ export function ConfigMuse2api() {
                             <div className="flex flex-wrap items-center gap-2">
                                 <span className="min-w-0 truncate font-medium">{account.label || account.id?.slice(0, 8)}</span>
                                 {limit && <Tag color="warning">{limit}</Tag>}
+                                {videoTimeoutsToday(account) > 0 && <Tag color="warning">今日超时 {videoTimeoutsToday(account)} 次</Tag>}
                                 {account.enabled !== false && /工作区暂未分配|未返回 assigned/.test(account.note || "") ? <Tag color="warning">工作区未就绪</Tag> : account.ready && limit ? null : account.ready && weeklyExhausted ? (
                                     hasMuseExtraQuota(account.quota) ? <Tag color="success">周额度已满 · 赠送有余额</Tag> : <Tag color="warning">周额度已满 · 请核对赠送余额</Tag>
                                 ) : (
@@ -921,7 +928,7 @@ export function ConfigMuse2api() {
                                             : "未记录到今日限额"} · 查看记录
                                     </summary>
                                     <div className="mt-2 space-y-1 rounded-md border p-2">
-                                        {account.videoDays.map(row=><div key={row.day}>{row.day}　成功 {row.success} 条　{row.firstLimit ? "首次限额 "+row.firstLimit+" · 当时成功 "+row.atLimit+" 条" : "未记录限额"}</div>)}
+                                        {account.videoDays.map(row=><div key={row.day}>{row.day}　成功 {row.success} 条　{row.timeouts ? `超时 ${row.timeouts} 次　` : ""}{row.firstLimit ? "首次限额 "+row.firstLimit+" · 当时成功 "+row.atLimit+" 条" : "未记录限额"}</div>)}
                                         <p className="opacity-70">按本机日期，保留最近 7 个有记录的日期（含今天）。{account.videoHistoryOnly ? "按最近 1000 条本机任务估算，已删除或未记录的任务不计入。" : "统计本机 Muse 返回的视频，含测试和候选，不含官网操作。"}首次限额时的条数不代表官方上限。</p>
                                     </div>
                                 </details>

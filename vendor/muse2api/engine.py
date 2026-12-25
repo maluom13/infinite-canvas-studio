@@ -241,6 +241,14 @@ class MuseRetrievalError(MuseGenerationError):
     """An existing result must not be regenerated after a download failure."""
 
 
+class MuseVideoUnsent(MuseGenerationError):
+    """请求留在新会话输入框，允许在原有尝试次数内换号。"""
+
+
+class MuseVideoTimeout(MuseRetrievalError):
+    """已发送但结果未确认，不自动重发。"""
+
+
 class MuseModelRefusalError(MuseGenerationError):
     """Muse completed the turn with text instead of the requested media."""
 
@@ -1283,7 +1291,8 @@ class MuseEngine:
 
     def _wait_attachment(self, baseline_src: str, timeout: int, expect: str,
                          on_progress=None, base_agent_cnt: int = 0,
-                         base_att_cnt: int = 0, stop_event=None, baseline_sources=None) -> dict | None:
+                         base_att_cnt: int = 0, stop_event=None, baseline_sources=None,
+                         recovery=None, on_stage=None) -> dict | None:
         baseline_sources = set(baseline_sources or ()) | {baseline_src}
         deadline = time.time() + timeout
         t_start = time.time()
@@ -1297,12 +1306,22 @@ class MuseEngine:
         progress_sent = 0
         connection_lost = False
         resent = False
+        recovery = recovery if recovery is not None else {}
         while time.time() < deadline:
             if stop_event is not None and stop_event.is_set():
                 raise MuseGenerationError("客户端已断开连接，终止生成任务")
             time.sleep(0.6)
             self._scroll_bottom()
             atts = self.attachments()
+            if recovery.get("refreshed") or (atts and recovery.get("thread")):
+                try:
+                    location = self.page.js("location.origin + location.pathname")
+                except Exception:
+                    continue
+                if location != recovery["thread"]:
+                    if location:
+                        raise MuseRetrievalError("刷新后会话已变化，请核对原账号作品，未重新生成。")
+                    continue
             # 严格按期望类型挑选附件，绝不接受跨模态兜底（如将视频请求降级为图片封面）
             matching_atts = []
             for a in atts:
@@ -1364,6 +1383,10 @@ class MuseEngine:
             cur_txt = st.get("txt") or ""
             has_stop = bool(st.get("stop"))
             path = st.get("path") or ""
+            if expect == "video" and re.fullmatch(r"/thread/(?!new/?$)[a-zA-Z0-9_-]+/?", path):
+                thread = "https://muse.ai" + path
+                if recovery.setdefault("thread", thread) != thread:
+                    raise MuseRetrievalError("视频会话已变化，请核对原账号作品，未重新生成。")
             seen_stop = seen_stop or has_stop
             if expect == "video" and not att and not has_stop:
                 # 仅在生成完全结束（Stop 按钮消失）后，若聊天气泡里稳定出现新版 presentation-video 封面卡片，
@@ -1388,7 +1411,7 @@ class MuseEngine:
                     poster_src, poster_n = "", 0
             else:
                 poster_src, poster_n = "", 0
-            state = (cur_cnt, cur_txt, len(atts), has_stop, path)
+            state = (cur_cnt, cur_txt, len(atts), has_stop, path, connection_lost)
             if previous_state is None or state != previous_state:
                 last_activity = time.time()
                 previous_state = state
@@ -1406,13 +1429,26 @@ class MuseEngine:
 
             # COOL AI 2026-11-08：发出 25 秒后模型毫无回复、输入框里还留着附件 / 文字 = 这条消息没发出去。
             # 补点一次发送；60 秒仍没发出就报错，交给外层换号重试（以前要干等到总超时 10 分钟）。
-            if elapsed > 25.0 and cur_cnt == base_agent_cnt:
+            if elapsed > 25.0 and cur_cnt == base_agent_cnt and (
+                    expect != "video" or (path.rstrip("/") == "/thread/new" and not seen_stop
+                    and not recovery.get("thread") and not connection_lost
+                    and not re.search(r"Still sending|Delivery not confirmed|正在发送|未确认送达", tail, re.I))):
                 unsent = self._composer_unsent()
+                if expect == "video" and unsent:
+                    # 只剩上传附件不足以断定未发送，必须仍为本次完整文案，且没有用户消息气泡。
+                    try:
+                        check = "document.querySelector('textarea')?.value === " + json.dumps(recovery.get("prompt"))
+                        if not self.page.js(check) or self.page.js(self._USER_COUNT_JS) != "0":
+                            unsent = ""
+                    except Exception:
+                        unsent = ""
                 if unsent and not resent:
                     resent = True
                     log.warning("提示词发出 %.0f 秒后仍在输入框（%s），补点一次发送", elapsed, unsent)
                     self._click_send()
                 elif unsent and elapsed > 60.0:
+                    if expect == "video":
+                        raise MuseVideoUnsent("视频提示词仍在输入框，未发出本次请求")
                     raise MuseGenerationError("提示词没有发出去（%s 仍在输入框里），终止等待并换号重试" % unsent)
 
             if re.search(r"额度不足|积分不足|out of credits|达到上限|token limit", tail, re.I):
@@ -1420,8 +1456,10 @@ class MuseEngine:
             # A Stop button is also shown for messages never acknowledged by the gateway.
             if elapsed > 30.0 and cur_cnt == base_agent_cnt and re.search(
                     r"Still sending|Delivery not confirmed|正在发送|未确认送达", tail, re.I):
-                raise MuseGenerationError(
-                    "提示词未成功送达后端（Still sending / Delivery not confirmed），终止等待并重试")
+                if expect == "video" and not recovery.get("thread"):
+                    raise MuseRetrievalError("视频未成功送达或尚未确认，请先核对原账号作品，未自动重发。")
+                if expect != "video":
+                    raise MuseGenerationError("提示词未成功送达后端，终止等待并重试")
 
             refusal_source = cur_txt if cur_cnt > base_agent_cnt else (
                 tail if seen_stop and not has_stop and elapsed > 20.0 else "")
@@ -1456,17 +1494,40 @@ class MuseEngine:
             else:
                 txt_stable = 0
 
+            # 只刷新本次唯一会话，不重发、不重置期限；跳过已有附件的旧会话。
+            if (expect == "video" and not recovery.get("refreshed") and recovery.get("thread")
+                    and recovery["thread"] == "https://muse.ai" + path
+                    and not base_agent_cnt and not base_att_cnt and not matching_atts and not poster_src
+                    and (connection_lost or (seen_stop and not has_stop))
+                    and elapsed >= 180.0 and time.time() - last_activity >= 90.0
+                    and time.time() < deadline):
+                if stop_event is not None and stop_event.is_set():
+                    raise MuseRetrievalError("任务已取消，未刷新会话")
+                recovery["refreshed"] = True
+                if on_stage:
+                    on_stage("recover", "正在核对原会话", "页面断线或长时间无变化，只刷新一次，不重新生成")
+                try:
+                    if self.page.js("location.origin + location.pathname") != recovery["thread"]:
+                        raise MuseRetrievalError("无法核实原视频会话，已停止找回，请检查原账号作品。")
+                    self.page.send("Page.reload", {})
+                except MuseRetrievalError:
+                    raise
+                except Exception as exc:
+                    raise MuseRetrievalError("刷新原会话失败，请核对原账号作品，未重新生成。") from exc
+                continue
             # Muse accepted the click but never created a thread. Requiring a completed
             # Stop-button lifecycle, an idle page, no messages/attachments and /thread/new
             # avoids treating ordinary long video rendering as failure.
-            if (expect == "video" and seen_stop and not has_stop
+            if (expect == "video" and not recovery.get("thread") and seen_stop and not has_stop
                     and path.rstrip("/").endswith("/thread/new")
                     and cur_cnt <= base_agent_cnt and len(atts) <= base_att_cnt
                     and elapsed >= 180.0 and time.time() - last_activity >= 90.0):
-                raise MuseGenerationError(
+                raise MuseRetrievalError(
                     "Muse 未建立视频任务线程，页面在提交结束后持续无响应（已提前停止等待）")
         if connection_lost:
             self._debug_dump("no-attachment")
+            if expect == "video":
+                raise MuseVideoTimeout("等待视频超时，页面连接中断。请检查网络并核对原账号作品，未重新生成。")
             raise MuseGenerationError("等待结果超时，Muse 页面提示连接错误。请检查网络或代理，并先核对 Muse 历史作品，避免重复提交。")
         return None
 
@@ -2148,21 +2209,27 @@ class MuseEngine:
         if time.monotonic() >= deadline:
             raise MuseGenerationError("任务准备超时，已停止发送")
         if self._send(prompt) not in ("clicked", "enter-sent"):
+            if expect == "video":
+                raise MuseRetrievalError("发送状态未确认，请先核对原账号作品，未自动重发。")
             raise MuseGenerationError("提示词发送未确认，已停止生成")
         if on_stage:
             on_stage("submit", "已发送生成请求", "等待 Muse 返回视频")
         os.makedirs(self.cfg.media_dir, exist_ok=True)
         # 页面若把刚上传的素材渲染成"结果"，按哈希识别出来并继续等待真正的成品
+        recovery = {"prompt": prompt}
         while time.monotonic() < deadline:
             if stop_event is not None and stop_event.is_set():
                 raise MuseGenerationError("任务已取消")
             att = self._wait_attachment(
                 baseline_src, max(0, deadline - time.monotonic()), expect, on_progress=on_progress,
                 base_agent_cnt=base_agent_cnt, base_att_cnt=len(atts_before),
-                stop_event=stop_event, baseline_sources=baseline_sources
+                stop_event=stop_event, baseline_sources=baseline_sources, recovery=recovery, on_stage=on_stage
             )
             if not att:
                 self._debug_dump("no-attachment")
+                if expect == "video":
+                    note = "已刷新原会话，仍未发现成片" if recovery.get("refreshed") else "未发现成片"
+                    raise MuseVideoTimeout(f"等待视频超时，{note}。请先核对原账号作品，未重新生成。")
                 raise MuseGenerationError("等待生成超时，未出现新的生成结果")
 
             data = mime = url = None

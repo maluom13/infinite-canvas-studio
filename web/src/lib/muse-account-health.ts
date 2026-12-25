@@ -10,7 +10,7 @@ export type MuseQuotaInfo = {
 
 export type MuseAccountInfo = {
     weeklyVideoLimitedAt?: number;
-    videoDays?: { day: string; firstLimit?: string }[];
+    videoDays?: { day: string; firstLimit?: string; timeouts?: number }[];
     id?: string;
     label?: string;
     status?: string;
@@ -174,6 +174,10 @@ export function videoLimitReason(account: MuseAccountInfo, now = Date.now()) {
     if (at && at > 0 && at * 1000 <= now && now - at * 1000 <= STALE_QUOTA_MS) return "本周视频次数已用完";
     if (videoQuotaEmpty(account, now)) return "周额度和赠送额度已用完";
     return null;
+}
+
+export function videoTimeoutsToday(account: MuseAccountInfo, today = new Date().toLocaleDateString("sv-SE")) {
+    return account.videoDays?.find(row => row.day === today)?.timeouts ?? 0;
 }
 
 export function groupMuseAccounts<T extends MuseAccountInfo>(accounts: T[], now = Date.now()) {

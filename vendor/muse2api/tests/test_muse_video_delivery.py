@@ -110,6 +110,70 @@ else:
 assert wait_case([{"stop": False, "tail": "", "path": "/thread/new"}], timeout=20) is None
 print("PASS: explicit refusal propagated; idle no-thread stopped; normal wait preserved")
 
+
+def recovery_case(*, active=False, disconnected=False, result=False, redirect=False, old=False):
+    clock = FakeClock()
+    reloads, events = [], []
+    thread = "https://muse.ai/thread/shot-17"
+    def js(script):
+        if script == "location.origin + location.pathname":
+            return thread + "-other" if reloads and redirect else thread
+        return json.dumps({"path": "/thread/shot-17", "cnt": 1, "stop": active or clock.now < 10,
+                           "tail": "连接错误" if disconnected else ""})
+    def send(method, params):
+        assert method == "Page.reload" and params == {}
+        reloads.append(clock.now)
+    e = engine_module.MuseEngine(SimpleNamespace(profile_dir=tempfile.gettempdir()))
+    e.page = SimpleNamespace(js=js, send=send)
+    e._scroll_bottom = lambda: None
+    e._debug_dump = lambda *_: None
+    e._click_send = lambda: (_ for _ in ()).throw(AssertionError("unexpected resend"))
+    e.attachments = lambda: [{"src": "clip.mp4", "w": 640, "h": 360}] if result and reloads else []
+    with patch.object(engine_module, "time", clock):
+        try:
+            hit = e._wait_attachment("", 600, "video", base_att_cnt=int(old),
+                                     on_stage=lambda key, *_: events.append(key))
+        except engine_module.MuseRetrievalError:
+            assert redirect
+            hit = None
+    assert len(reloads) == (0 if old or (active and not disconnected) else 1)
+    assert events == ["recover"] * len(reloads)
+    assert not reloads or reloads[0] >= 180
+    assert clock.now < 601
+    assert bool(hit) == (result and not redirect)
+
+
+recovery_case(result=True)
+recovery_case(result=True, active=True, disconnected=True)
+recovery_case(result=True, redirect=True)
+recovery_case(active=True)
+recovery_case(old=True)
+recovery_case()
+print("PASS: single same-thread recovery, no resend, no deadline extension")
+
+for count, matches in [("0", True), ("1", True), ("0", False), (None, True)]:
+    e = engine_module.MuseEngine(SimpleNamespace(profile_dir=tempfile.gettempdir()))
+    def composer(script):
+        if script == e._USER_COUNT_JS:
+            return count
+        if "?.value ===" in script:
+            return matches
+        return json.dumps({"path": "/thread/new", "cnt": 0, "stop": False})
+    e.page = SimpleNamespace(js=composer)
+    e._scroll_bottom = lambda: None
+    e.attachments = lambda: []
+    e._composer_unsent = lambda: "提示词"
+    with patch.object(engine_module, "time", FakeClock()), patch.object(e, "_click_send") as click:
+        try:
+            e._wait_attachment("", 65, "video", recovery={"prompt": "test"})
+        except engine_module.MuseVideoUnsent:
+            assert matches and count == "0"
+            click.assert_called_once()
+        else:
+            assert not matches or count != "0"
+            click.assert_not_called()
+print("PASS: unsent requires matching draft and confirmed zero user messages")
+
 # A previous card or an empty player can follow the new video in DOM order.
 with tempfile.TemporaryDirectory() as directory:
     e = engine_module.MuseEngine(SimpleNamespace(profile_dir=directory, media_dir=directory))

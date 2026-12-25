@@ -72,7 +72,7 @@ class TaskTiming:
             task = self.store.get_task(self.task_id) or {}
             steps = list(task.get("steps") or [])
             steps.append(item)
-            self.store.update_task(self.task_id, steps=steps[-80:], **(updates or {}))
+            self.store.update_task(self.task_id, steps=steps[-80:], **{"stage": label, **(updates or {})})
             self._finished = key in ("completed", "failed", "waiting_quota")
 
     def queued(self, seconds):
@@ -106,8 +106,10 @@ class TaskTiming:
         if value == self._last_progress:
             return
         self._last_progress = value
-        self.step("generation", "视频生成中", f"进度 {value}%", "process",
-                  updates={"progress": value, "stage": f"生成中 {value}%"})
+        label = {15: "准备生成环境", 20: "等待页面响应", 25: "已观察到生成中标记", 40: "已收到回复，等待视频文件"}.get(value, "正在处理视频")
+        self.step("generation", label, "根据页面状态记录，非渲染百分比", "process",
+                  getattr(self._branch, "account", None), getattr(self._branch, "attempt", None),
+                  updates={"progress": value, "stage": label})
 
     def finish(self):
         total = time.monotonic() - self.created
