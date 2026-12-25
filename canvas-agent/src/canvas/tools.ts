@@ -47,7 +47,7 @@ export function canvasCapabilities(state: CanvasSnapshot | null) {
             { id: "video", name: "视频生成", entry: "canvas_generate_video", output: "视频节点", limits: "单段时长以当前模型返回为准，长视频应先拆分" },
             { id: "film", name: "剧本→分镜→分段视频", entry: "canvas_create_generation_flow", output: "剧本文本、分镜文本和多个视频配置" },
             { id: "audio", name: "配音和音频", entry: "canvas_generate_audio", output: "音频节点" },
-            { id: "edit", name: "时间线剪辑", entry: "canvas_get_state", output: "剪辑台可继续排序、裁剪、转场、字幕和合成" },
+            { id: "edit", name: "视频合成", entry: "canvas_get_state", output: "选中多段视频后，可在画布使用一键成片或合成成片" },
             { id: "publish", name: "平台发布准备", entry: "canvas_get_state", output: "标题、简介、标签、封面和平台预览" },
         ],
         referenceRules: [

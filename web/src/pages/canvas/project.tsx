@@ -20,7 +20,7 @@ function localVoiceLabel(name: string, customLabels: Record<string, string> = {}
     return customLabels[name] || labels[name] || `本地音色 · ${name.replace(/^local-/, "")}`;
 }
 import { ShotConsistencyModal, type ConsistencyRow } from "@/components/canvas/shot-consistency-modal";
-import { VideoTimelineEditor, type TimelineClip, type TimelineExportOptions, type TimelineMusic, type TimelineRatio, type TimelineVoice } from "@/components/canvas/video-timeline-editor";
+import type { TimelineClip, TimelineExportOptions, TimelineMusic, TimelineRatio, TimelineVoice } from "@/components/canvas/video-composition-types";
 import { PublicationDialog } from "./publication-dialog";
 import type { PublicationPlatform } from "@/services/api/publication";
 import { useBackgroundRemake, remakeCommand, remakeFilm } from "./use-background-remake";
@@ -890,7 +890,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [titleDraft, setTitleDraft] = useState("");
     const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
     const [consistency, setConsistency] = useState<{ open: boolean; loading: boolean; rows: ConsistencyRow[] }>({ open: false, loading: false, rows: [] });
-    const [timeline, setTimeline] = useState<{ open: boolean; clips: TimelineClip[]; ratio: TimelineRatio; exporting: boolean; musicOptions: Array<{ id: string; title: string; url: string; storageKey?: string }> }>({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
     /** 一键成片的参数面板：先把选中的视频/音频记下来，确认时再真正导出 */
     const [filmDialog, setFilmDialog] = useState<{
         open: boolean;
@@ -2044,45 +2043,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
     }, [message, selectedNodeIds, setNodes]);
 
-    /** 打开时间线：把选中的视频按从左到右铺成片段，带上封面与时长 */
-    const openTimeline = useCallback(async (playlist?:CanvasNodeData[]) => {
-        const allVideos = nodesRef.current.filter((node) => node.type === CanvasNodeType.Video && node.metadata?.content);
-        const selectedVideos = allVideos
-            .filter((node) => selectedNodeIds.has(node.id))
-            .sort((a, b) => a.position.x - b.position.x);
-        // 剪辑台允许单段视频直接进入。没有选中视频时，取画布中最后一批视频，减少用户先选节点的步骤。
-        const videos = playlist?.length
-            ? playlist
-            : selectedVideos.length
-              ? selectedVideos
-              : allVideos.slice(-8);
-        if (!videos.length) {
-            message.warning("当前画布还没有可剪辑的视频，请先生成或上传一段视频");
-            return;
-        }
-        const clips = await Promise.all(
-            videos.map(async (node, index) => {
-                const hasDuration = Boolean(node.metadata?.durationMs && node.metadata.durationMs > 0);
-                const duration = hasDuration ? Math.max(0.5, (node.metadata?.durationMs || 0) / 1000) : 10;
-                const thumb = node.metadata?.posterKey ? await resolveImageUrl(node.metadata.posterKey, "").catch(() => "") : "";
-                const url = await resolveMediaUrl(node.metadata?.storageKey,node.metadata?.content).catch(()=>node.metadata?.content||"");
-                return { id: node.id, title: node.title || `片段 ${index + 1}`, url, storageKey: node.metadata?.storageKey, thumb, duration, start: 0, end: duration, keepFull: !hasDuration };
-            }),
-        );
-        if (clips.some(c=>!c.url)) {message.warning("有视频无法读取，请检查原节点");return;}
-        const musicOptions = nodesRef.current
-            .filter((node) => node.type === CanvasNodeType.Audio && node.metadata?.content)
-            .slice(0, 20)
-            .map((node, index) => ({ id: node.id, title: node.title || `音频 ${index + 1}`, url: node.metadata?.content || "", storageKey: node.metadata?.storageKey }));
-        setTimeline({ open: true, clips, ratio: "keep", exporting: false, musicOptions });
-    }, [message, selectedNodeIds]);
-
-    /** 时间线导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
+    /** 成片导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
     const exportTimeline = useCallback(
         async (clips: TimelineClip[], options: TimelineExportOptions) => {
             const { ratio, transition, transitionStyle: style, voice, music, burnSubtitles, subtitleStyle, subtitleCues, introTitle, outroFade, letterbox } = options;
             if (!clips.length) return;
-            setTimeline((prev) => ({ ...prev, exporting: true }));
             const jobId = `stitch-${Date.now()}`;
             useCanvasJobsStore.getState().startJob(jobId, `合成成片 · ${clips.length} 段`, "正在上传片段并调用本地 ffmpeg 拼接…", 25);
             const hide = message.loading(`正在合成 ${clips.length} 段…（本地 ffmpeg）`, 0);
@@ -2174,12 +2139,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
                 setSelectedNodeIds(new Set([created.id]));
                 setSelectedConnectionId(null);
-                setTimeline({ open: false, clips: [], ratio: "keep", exporting: false, musicOptions: [] });
                 useCanvasJobsStore.getState().finishJob(jobId, `成片已就绪（${outWidth}×${outHeight}）`, created.id);
                 message.success("成片已生成");
                 return created;
             } catch (error) {
-                setTimeline((prev) => ({ ...prev, exporting: false }));
                 const errMsg = toChineseErrorMessage(error, "合成失败");
                 useCanvasJobsStore.getState().failJob(jobId, errMsg);
                 message.error(errMsg);
@@ -2193,7 +2156,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     /**
      * 一键成片：选中的视频按从左到右拼成一条竖屏成片；
      * 如果选里还带了音频节点，自动拿它当背景音乐（循环铺满 + 自动压低原声），
-     * 不用再进时间线一步步设。适合「生成好几段 10 秒 → 直接出带乐的成片」。
+     * 适合「生成好几段 10 秒 → 直接出带乐的成片」。
      */
     const oneClickFilm = useCallback(() => {
         const picked = nodesRef.current.filter((node) => selectedNodeIds.has(node.id) && node.metadata?.content);
@@ -8640,7 +8603,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
-            <CanvasSidePanel key={projectId} onTimeline={items=>void openTimeline(items)} nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onPublishVideo={(node, platforms) => { setPublishPlatforms(platforms); setPublishVideoNode(node); }} />
+            <CanvasSidePanel key={projectId} nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onPublishVideo={(node, platforms) => { setPublishPlatforms(platforms); setPublishVideoNode(node); }} />
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
                     title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
@@ -8939,7 +8902,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         onBeatSync={beatSyncedFilm}
                         canBatchFilm={selectedNodes.filter((node) => node.type === CanvasNodeType.Config && (node.metadata?.generationMode || "video") === "video").length >= 1}
                         onBatchFilm={batchFilm}
-                        onTimeline={()=>void openTimeline()}
                         canPromoFilm={studioReady}
                         onVoiceScript={runVoiceScript}
                         onCaption={runCaption}
@@ -8957,16 +8919,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     />
                 ) : null}
 
-                <VideoTimelineEditor
-                    open={timeline.open}
-                    clips={timeline.clips}
-                    ratio={timeline.ratio}
-                    musicOptions={timeline.musicOptions}
-                    exporting={timeline.exporting}
-                    onRatioChange={(value) => setTimeline((prev) => ({ ...prev, ratio: value }))}
-                    onClose={() => setTimeline((prev) => ({ ...prev, open: false }))}
-                    onExport={async (clips, options) => { await exportTimeline(clips, options); }}
-                />
                 <ShotConsistencyModal
                     open={consistency.open}
                     loading={consistency.loading}
@@ -9223,7 +9175,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     taskCount={batchQueueCount + canvasTasks.running.length + canvasTasks.paused.length}
                     onCharacters={() => setCharactersOpen(true)}
                     onFilmRemix={() => openFilmRemix()}
-                    onEditTimeline={() => void openTimeline()}
                     onFlowMusic={() => setFlowMusicOpen(true)}
                     onFreeBgm={() => setFreeBgmOpen(true)}
                     onAutoShortFilm={() => setAutoFilmOpen(true)}

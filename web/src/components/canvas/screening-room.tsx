@@ -6,8 +6,8 @@ import { resolveMediaUrl } from "@/services/file-storage";
 import type { CanvasNodeData } from "@/types/canvas";
 import "@/pages/canvas/studio-horizon.css";
 
-type Props={timeline:(nodes:CanvasNodeData[])=>void;videos:CanvasNodeData[];locate:(id:string)=>void;preview:(node:CanvasNodeData)=>void};
-export function ScreeningRoom({videos,locate,preview,timeline}:Props){
+type Props={videos:CanvasNodeData[];locate:(id:string)=>void;preview:(node:CanvasNodeData)=>void};
+export function ScreeningRoom({videos,locate,preview}:Props){
     const {id}=useParams();
     const {message}=App.useApp();
     const key="lj.screening."+id;
@@ -48,7 +48,7 @@ export function ScreeningRoom({videos,locate,preview,timeline}:Props){
     return <>
         <button disabled={!videos.length} onClick={()=>setOpen(true)}><Film size={14}/>放映室 · {videos.length}</button>
         <Modal open={open} onCancel={()=>setOpen(false)} width={1060} centered destroyOnHidden footer={null}
-            title={<div className="flex items-center gap-4">放映室 <Checkbox checked={onlyStars} onChange={e=>{setChosen(current?.id||"");setOnlyStars(e.target.checked);}}>只看星标</Checkbox>
+            title={<div className="flex items-center gap-4">放映室 <Checkbox checked={onlyStars} onChange={e=>{setChosen(current?.id||"");setOnlyStars(e.target.checked);}}>只看星标（{starred.length}）</Checkbox>
                 <Checkbox checked={continuous} onChange={e=>setContinuous(e.target.checked)}>连续播放</Checkbox></div>}>
             {current?<><div className="lj-reel">
                 {error?<div className="self-center text-center">视频暂时无法读取，请定位到原节点检查素材。</div>:
@@ -65,7 +65,6 @@ export function ScreeningRoom({videos,locate,preview,timeline}:Props){
                 <span>{index+1} / {list.length}</span>
                 <Button aria-label="下一个镜头" disabled={index+1>=list.length} onClick={()=>change(index+1)}><ChevronRight size={16}/></Button>
                 <Button onClick={toggle}><Star size={15} fill={stars.includes(current.id)?"#f4c46b":"none"}/>{stars.includes(current.id)?"取消星标":"标为优选"}</Button>
-                <Button disabled={starred.length<2} title="至少标记两段，进入时间线调整顺序和剪辑" onClick={()=>{player.current?.pause();setOpen(false);timeline(starred);}}>剪辑星标镜头 · {starred.length}</Button>
                 <Button className="ml-auto" onClick={()=>{setOpen(false);locate(current.id);}}><LocateFixed size={15}/>定位节点</Button>
                 <Button type="primary" disabled={error||source?.id!==current.id} onClick={()=>{player.current?.pause();setOpen(false);preview({...current,metadata:{...current.metadata,content:source?.url}});}}>发布预览</Button>
             </footer></>:<div className="py-14 text-center">{onlyStars?"还没有优选镜头，取消「只看星标」后即可挑选。":"暂无可播放的视频"}</div>}

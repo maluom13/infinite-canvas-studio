@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Clapperboard, Film, ScanEye, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, AudioLines, Group, MoveHorizontal, MoveVertical, Sparkles, Type, Ungroup, Wand2, Music, Layers } from "lucide-react";
+import { Clapperboard, ScanEye, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, AudioLines, Group, MoveHorizontal, MoveVertical, Sparkles, Type, Ungroup, Wand2, Music, Layers } from "lucide-react";
 import { Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -29,7 +29,6 @@ export function CanvasSelectionToolbar({
     onBatchFilm,
     canCheckConsistency,
     onCheckConsistency,
-    onTimeline,
     canPromoFilm,
     onVoiceScript,
     onCaption,
@@ -54,7 +53,6 @@ export function CanvasSelectionToolbar({
     onBatchFilm?: () => void;
     canCheckConsistency: boolean;
     onCheckConsistency: () => void;
-    onTimeline: () => void;
     canPromoFilm?: boolean;
     onVoiceScript?: () => void;
     onCaption?: () => void;
@@ -122,7 +120,6 @@ export function CanvasSelectionToolbar({
                     {hasAudioInSelection && onBeatSync ? <SelectionAction title="智能卡点：分析背景音乐的节拍，把选中的视频按节拍切成等长镜头铺满整首歌，导出带节拍的成片" label="智能卡点" icon={<Music className="size-4" />} onClick={onBeatSync} /> : null}
                     {canBatchFilm && onBatchFilm ? <SelectionAction title="批量生成成片：选中的每个视频「生成配置」都会依次出片，全部完成后按从左到右自动拼成一条带配乐的成片（Muse 串行出片，耗时较长）" label="批量成片" icon={<Layers className="size-4" />} onClick={onBatchFilm} /> : null}
                     {canStitch ? <SelectionAction title="按从左到右直接拼成一条成片（竖屏、响度归一）" label="合成成片" icon={<Clapperboard className="size-4" />} onClick={onStitch} /> : null}
-                    {canStitch ? <SelectionAction title="时间线剪辑：排序、掐头去尾、看总时长再导出" label="时间线" icon={<Film className="size-4" />} onClick={onTimeline} /> : null}
                     {canVoiceScript && onVoiceScript ? <SelectionAction title="配全本：把选中的多段台词按顺序合成多角色配音与时间轴" label="配全本" icon={<AudioLines className="size-4" />} onClick={onVoiceScript} /> : null}
                     {canCaption && onCaption ? <SelectionAction title="字幕片：按选中的文字/配音时间轴 + 音频排出竖版逐字字幕" label="字幕片" icon={<Type className="size-4" />} onClick={onCaption} /> : null}
                     {canPromo && onPromoFilm ? <SelectionAction title="15 秒片：把选中的 6~12 张画面排成 1080p60 卡片片" label="15 秒片" icon={<Sparkles className="size-4" />} onClick={onPromoFilm} /> : null}

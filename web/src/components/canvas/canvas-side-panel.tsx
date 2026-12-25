@@ -36,7 +36,6 @@ type Props = {
     onPreviewNode: (nodeId: string) => void;
     onHoverNode: (nodeId: string | null) => void;
     onInsertAsset: (payload: InsertAssetPayload) => void;
-    onTimeline: (nodes:CanvasNodeData[])=>void;
     onPublishVideo: (node: CanvasNodeData, platforms: PublicationPlatform[]) => void;
 };
 
@@ -56,7 +55,7 @@ const STATUS_COLOR: Record<string, string> = {
     idle: "transparent",
 };
 
-export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onPublishVideo, onTimeline }: Props) {
+export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset, onPublishVideo }: Props) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const tab = useCanvasSidePanelStore((state) => state.tab);
@@ -114,7 +113,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                 </div>
                 <div className="mt-2 min-h-0 flex-1 overflow-hidden">
                     {tab === "canvas" ? (
-                        <CanvasNodesTab onTimeline={onTimeline} onPublishVideo={onPublishVideo} nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} theme={theme} />
+                        <CanvasNodesTab onPublishVideo={onPublishVideo} nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} theme={theme} />
                     ) : tab === "assets" ? (
                         <CanvasAssetsTab onInsert={onInsertAsset} theme={theme} />
                     ) : tab === "prompts" ? (
@@ -149,7 +148,7 @@ function nodePreviewText(node: CanvasNodeData) {
     return getNodeDefinition(node.type)?.title || node.type;
 }
 
-function CanvasNodesTab({ onTimeline,onPublishVideo, nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, theme }: { onTimeline:Props["onTimeline"]; onPublishVideo:Props["onPublishVideo"]; nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; theme: CanvasTheme }) {
+function CanvasNodesTab({ onPublishVideo, nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, theme }: { onPublishVideo:Props["onPublishVideo"]; nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
@@ -264,7 +263,7 @@ function CanvasNodesTab({ onTimeline,onPublishVideo, nodes, selectedNodeIds, onF
                 <Input size="small" allowClear prefix={<Search className="size-3.5 text-stone-400" />} placeholder={t("canvas.sidePanel.searchNodes")} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
             </div>
             {nodes.length>0 && <div className="lj-reel-bar">
-                <ScreeningRoom timeline={onTimeline} videos={videos} locate={onFocusNode} preview={node=>onPublishVideo(node,[])}/>
+                <ScreeningRoom videos={videos} locate={onFocusNode} preview={node=>onPublishVideo(node,[])}/>
                 {[["loading","生成中"],["error","失败"]].map(([code,label])=>{
                     const count=nodes.filter(n=>n.metadata?.status===code).length;
                     return count||status===code?<button key={code} aria-pressed={status===code} onClick={()=>{setStatus(status===code?"":code);setTypeFilter("all");setKeyword("");}}>{label} {count}</button>:null;
