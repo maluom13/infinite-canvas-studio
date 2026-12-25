@@ -16,6 +16,7 @@ import {
 } from "@/lib/muse-account-health";
 import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 import { addedMuseAccount, parseMuseLogin } from "@/lib/muse-login";
+import { MuseLoginCopy } from "./muse-login-copy";
 
 /**
  * Muse 账号区。
@@ -318,6 +319,10 @@ export function ConfigMuse2api() {
 
     const startLogin = async (email?: string) => {
         if (busy || polling) return;
+        if (!email) {
+            setQuickOpen(false);
+            setLoginText("");
+        }
         if (/https?:\/\/|----/i.test(label)) {
             setMessage("请将邮箱和收件网址粘贴到「快捷登录」，备注中请勿填写网址。");
             return;
@@ -852,15 +857,16 @@ export function ConfigMuse2api() {
                 {login.email && <p className="select-text break-all text-sm">登录邮箱　{login.email}</p>}
                 {repeated && <p className="text-xs text-amber-500">本次打开面板后已用此邮箱添加过账号，请核对下方列表，避免重复登录。</p>}
                 <div className="flex flex-wrap items-center gap-2">
-                    <Button type="primary" disabled={!login.email || !!busy || polling} onClick={() => void startLogin(login.email)}>
+                    {!polling && <Button type="primary" disabled={!login.email || !!busy} onClick={() => void startLogin(login.email)}>
                         复制邮箱并打开登录窗口
-                    </Button>
+                    </Button>}
                     {login.url && <button type="button" className="break-all rounded-lg border border-current/25 px-3 py-1 text-sm hover:underline"
                         onClick={() => window.open(login.url!.href, "_blank", "noopener,noreferrer")}>
                         打开收件页 · {login.url.hostname}
                     </button>}
                 </div>
-                <p className="text-xs leading-5 opacity-70">在官网粘贴邮箱并请求验证码。核对收件网站域名后再打开，验证码只在官网登录窗口填写。画布不读取收件页，也不保存收件链接。</p>
+                {polling && <MuseLoginCopy />}
+                <p className="text-xs leading-5 opacity-70">在官网粘贴邮箱并请求验证码。核对收件网站域名后再打开。画布不读取收件页，也不保存收件链接。</p>
             </section>}
             {polling && <div role="status" className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 正在等待登录，完成后自动查询新账号额度。
