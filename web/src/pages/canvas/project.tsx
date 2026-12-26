@@ -10,7 +10,8 @@ import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistenc
 import type { CanvasSubtitleRequest } from "@/lib/canvas/canvas-agent-ops";
 
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
-type SubtitleStyleKey = "outline" | "bar" | "punch" | "yellow" | "minimal";
+import { SubtitleAppearancePanel } from "@/components/canvas/subtitle-appearance-panel";
+import { DEFAULT_SUBTITLE_APPEARANCE, normalizeSubtitleAppearance, type SubtitleAppearance, type SubtitleStyleKey } from "@/lib/subtitle-appearance";
 type SubtitleMode = "original" | "translate" | "burn" | "originalBurn";
 
 function localVoiceLabel(name: string, customLabels: Record<string, string> = {}) {
@@ -905,7 +906,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         running: boolean;
     }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "keep", transition: 0.35, transitionStyle: "dissolve", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
     /** 加字幕前的比例选择：默认保持原比例 */
-    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean; mode: SubtitleMode; targetLanguage: string; source: "auto" | "audio"; languages: string; keepSrt: boolean; pace: "short" | "whole"; bilingual: boolean; secondaryLanguage: string; secondaryCustom: string }>({ open: false, node: null, ratio: "keep", style: "outline", running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", languages: "zh,ko,fr,ja", keepSrt: false, pace: "short", bilingual: false, secondaryLanguage: "source", secondaryCustom: "" });
+    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; appearance: SubtitleAppearance; running: boolean; mode: SubtitleMode; targetLanguage: string; source: "auto" | "audio"; languages: string; keepSrt: boolean; pace: "short" | "whole"; bilingual: boolean; secondaryLanguage: string; secondaryCustom: string }>({ open: false, node: null, ratio: "keep", appearance: {...DEFAULT_SUBTITLE_APPEARANCE}, running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", languages: "zh,ko,fr,ja", keepSrt: false, pace: "short", bilingual: false, secondaryLanguage: "source", secondaryCustom: "" });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [isNodeResizing, setIsNodeResizing] = useState(false);
@@ -5588,11 +5589,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("这个节点还没有视频");
             return;
         }
-        setSubtitleDialog((prev) => ({ ...prev, open: true, node, ratio: "keep", style: "outline", running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", keepSrt: false }));
+        setSubtitleDialog((prev) => ({ ...prev, open: true, node, ratio: "keep", running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", keepSrt: false }));
     }, [message]);
 
     const addSubtitleToVideo = useCallback(
-        async (node: CanvasNodeData, ratio: SubtitleRatio, style: SubtitleStyleKey, mode: SubtitleMode, targetLanguage: string, subtitleSource: "auto" | "audio", languages: string, keepSrt: boolean, pace: "short" | "whole", bilingual: boolean, secondaryLanguage: string) => {
+        async (node: CanvasNodeData, ratio: SubtitleRatio, style: SubtitleStyleKey, mode: SubtitleMode, targetLanguage: string, subtitleSource: "auto" | "audio", languages: string, keepSrt: boolean, pace: "short" | "whole", bilingual: boolean, secondaryLanguage: string, rawAppearance?: Partial<SubtitleAppearance>) => {
             const source = node.metadata?.content;
             if (!source) {
                 message.warning("这个节点还没有视频");
@@ -5608,6 +5609,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 if (loadedProjectIdRef.current !== projectAtStart) return;
                 setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, subtitleTask: task } } : item));
             };
+            const appearance = normalizeSubtitleAppearance({...rawAppearance,style});
             const progressKey = `subtitle-${node.id}`;
             const stageMessage = (content: string) => {
                 updateTask({ status: "running", stage: content });
@@ -5653,7 +5655,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         textConfig = { ...textConfig, model: available };
                     }
                     const onProgress = (done: number, total: number) => stageMessage(`正在翻译字幕 ${done}/${total}…`);
-                    cues = bilingual ? await translateBilingualSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文", secondaryLanguage, pace, onProgress) : await translateSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文", onProgress);
+                    cues = bilingual ? await translateBilingualSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文", secondaryLanguage, pace, onProgress, appearance) : await translateSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文", onProgress);
                     translatedCues = cues;
                     if (mode === "translate" || keepSrt) {
                         const translatedSrt = addSrtNode(cues, "字幕 · 翻译 SRT", node.position.y + 490);
@@ -5671,7 +5673,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const form = new FormData();
                 form.append("cues", JSON.stringify(cues.map(({ start, end, text, secondaryText }) => ({ start, end, text, secondaryText }))));
                 form.append("video", new File([blob], "in.mp4", { type: blob.type || "video/mp4" }));
-                form.append("maxChars", "14");
+                form.append("maxChars", String(appearance.maxChars));
+                form.append("appearance", JSON.stringify(appearance));
                 form.append("ratio", ratio);
                 form.append("style", style);
                 form.append("pace", pace);
@@ -5730,7 +5733,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const node = nodesRef.current.find((item) => item.id === request.sourceNodeId && item.type === CanvasNodeType.Video);
             if (!node) { message.error("没有找到要加字幕的原视频"); return; }
             const secondary = request.secondaryLanguage?.trim() || "";
-            await addSubtitleToVideo(node, "keep", "outline", "burn", request.targetLanguage?.trim() || "简体中文", "audio", request.languages ?? "zh,ko,fr,ja", request.keepSrt === true, request.pace === "whole" ? "whole" : "short", Boolean(secondary), secondary || "source");
+            const appearance = normalizeSubtitleAppearance(request.appearance);
+            await addSubtitleToVideo(node, "keep", appearance.style, "burn", request.targetLanguage?.trim() || "简体中文", "audio", request.languages ?? "zh,ko,fr,ja", request.keepSrt === true, request.pace === "whole" ? "whole" : "short", Boolean(secondary), secondary || "source", appearance);
         };
         return () => { subtitleNodeRef.current = null; };
     }, [addSubtitleToVideo, message]);
@@ -9214,14 +9218,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onCancel={() => setSubtitleDialog((prev) => ({ ...prev, open: false }))}
                     title="提取／翻译字幕"
                     centered
-                    width={480}
+                    width={620}
+                    styles={{body:{maxHeight:"70vh",overflowY:"auto",paddingRight:4}}}
                     okText={subtitleDialog.running ? "识别中…" : "开始处理"}
                     okButtonProps={{ loading: subtitleDialog.running, disabled: (subtitleDialog.mode === "translate" || subtitleDialog.mode === "burn") && subtitleDialog.bilingual && subtitleDialog.secondaryLanguage === "custom" && !subtitleDialog.secondaryCustom.trim() }}
                     onOk={() => {
                         const target = subtitleDialog.node;
                         if (!target) return;
                         setSubtitleDialog((prev) => ({ ...prev, open: false }));
-                        void addSubtitleToVideo(target, subtitleDialog.ratio, subtitleDialog.style, subtitleDialog.mode, subtitleDialog.targetLanguage, subtitleDialog.source, subtitleDialog.languages, subtitleDialog.keepSrt, subtitleDialog.pace, subtitleDialog.bilingual, subtitleDialog.secondaryLanguage === "custom" ? subtitleDialog.secondaryCustom.trim() : subtitleDialog.secondaryLanguage);
+                        void addSubtitleToVideo(target, subtitleDialog.ratio, subtitleDialog.appearance.style, subtitleDialog.mode, subtitleDialog.targetLanguage, subtitleDialog.source, subtitleDialog.languages, subtitleDialog.keepSrt, subtitleDialog.pace, subtitleDialog.bilingual, subtitleDialog.secondaryLanguage === "custom" ? subtitleDialog.secondaryCustom.trim() : subtitleDialog.secondaryLanguage, subtitleDialog.appearance);
                     }}
                 >
                     <p className="mb-3 text-xs text-stone-500">默认把混合语种对白逐段自动识别、翻译成简体中文后直接烧录到视频。翻译仅向配置的文本模型发送字幕文字，不发送视频。</p>
@@ -9272,14 +9277,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <Radio.Button value="1:1">方形 1:1</Radio.Button>
                         <Radio.Button value="16:9">横屏 16:9</Radio.Button>
                     </Radio.Group>
-                    <div className="mt-4 mb-2 text-xs text-stone-500">字幕样式</div>
-                    <Radio.Group value={subtitleDialog.style} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, style: event.target.value as SubtitleStyleKey }))} optionType="button" buttonStyle="solid">
-                        <Radio.Button value="outline">经典描边</Radio.Button>
-                        <Radio.Button value="bar">底条</Radio.Button>
-                        <Radio.Button value="punch">大字</Radio.Button>
-                        <Radio.Button value="yellow">黄字</Radio.Button>
-                        <Radio.Button value="minimal">细字</Radio.Button>
-                    </Radio.Group>
+                    <SubtitleAppearancePanel value={subtitleDialog.appearance} onChange={(appearance) => setSubtitleDialog(prev=>({...prev,appearance}))} bilingual={subtitleDialog.bilingual && subtitleDialog.mode === "burn"} secondaryLanguage={subtitleDialog.secondaryLanguage === "custom" ? subtitleDialog.secondaryCustom.trim() : subtitleDialog.secondaryLanguage} videoUrl={subtitleDialog.node?.metadata?.content} ratio={subtitleDialog.ratio === "9:16" ? 9/16 : subtitleDialog.ratio === "1:1" ? 1 : subtitleDialog.ratio === "16:9" ? 16/9 : (subtitleDialog.node?.metadata?.naturalWidth || 1920)/(subtitleDialog.node?.metadata?.naturalHeight || 1080)}/>
                     </div>}
                 </Modal>
 

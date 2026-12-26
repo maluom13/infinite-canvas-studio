@@ -51,6 +51,9 @@ export function subtitleBridge(): Plugin {
                         const field = (name: string) => parts.find((part) => part.name === name && !part.filename)?.data.toString("utf8") ?? "";
                         if (!video) throw new Error("没有收到视频文件");
                         const maxChars = Number(field("maxChars")) || 14;
+                        const rawAppearance = field("appearance");
+                        const appearance = rawAppearance ? JSON.parse(rawAppearance) : undefined;
+                        if (rawAppearance && (!appearance || typeof appearance !== "object" || Array.isArray(appearance))) throw new Error("字幕样式设置无效");
 
                         const input = path.join(dir, "in.mp4");
                         await writeFile(input, video.data);
@@ -80,7 +83,7 @@ export function subtitleBridge(): Plugin {
                         if (rawCues && (!Array.isArray(cues) || !cues.length || cues.some((cue) => !cue || typeof cue.text !== "string" || !cue.text.trim() || !Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.start < 0 || cue.end <= cue.start || (cue.secondaryText !== undefined && (typeof cue.secondaryText !== "string" || !cue.secondaryText.trim()))))) {
                             throw new Error("字幕时间轴无效");
                         }
-                        const lines = await burnSubtitles(dir, working, output, { maxChars, style: field("style"), cues, pace: field("pace") === "whole" ? "whole" : "short" });
+                        const lines = await burnSubtitles(dir, working, output, { maxChars, style: field("style"), cues, pace: field("pace") === "whole" ? "whole" : "short", appearance });
                         if (!lines) throw new Error("没有识别到说话内容（可能是纯音乐或无人声）");
 
                         const data = await readFile(output);

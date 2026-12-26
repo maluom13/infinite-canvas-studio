@@ -15,6 +15,8 @@ import path from "node:path";
 import { runFfmpeg } from "./ffmpeg-run";
 import { dataPath, FFMPEG, FFPROBE, PYTHON } from "./runtime-paths";
 import { parseSrt, splitCue, wrapText, paceTranslatedCue, fitSubtitleLineSize, type Cue } from "./subtitle-text";
+import { buildSubtitleAss } from "./subtitle-ass";
+import { normalizeSubtitleAppearance, type SubtitleAppearance } from "../src/lib/subtitle-appearance";
 
 const MODEL = () => dataPath("asr", "vosk-model-small-cn-0.22");
 
@@ -89,7 +91,7 @@ async function probeSize(video: string) {
     }
 }
 
-export type BurnOptions = { maxChars?: number; style?: string; cues?: Cue[]; timeOffset?: number; audioSource?: string; pace?: "short" | "whole" };
+export type BurnOptions = { maxChars?: number; style?: string; cues?: Cue[]; timeOffset?: number; audioSource?: string; pace?: "short" | "whole"; appearance?: Partial<SubtitleAppearance> };
 
 /** 生成电影感黑幕渐显片头片名卡（带静音立体声音轨，方便与正片无缝拼接）。 */
 export async function renderIntroTitleCard(dir: string, rawTitle: string, width: number, height: number, durationSec = 1.8): Promise<string> {
@@ -158,7 +160,8 @@ export async function renderIntroTitleCard(dir: string, rawTitle: string, width:
 export async function burnSubtitles(dir: string, input: string, output: string, options: BurnOptions = {}): Promise<number> {
     const { width, height } = await probeSize(input);
     const isLandscape = width > height;
-    const maxChars = options.maxChars ?? (isLandscape ? 18 : 13);
+    const appearance = options.appearance ? normalizeSubtitleAppearance(options.appearance) : undefined;
+    const maxChars = appearance?.maxChars ?? options.maxChars ?? (isLandscape ? 18 : 13);
     const styleKey = SUBTITLE_STYLES[options.style || ""] ? (options.style as string) : "outline";
     const style = SUBTITLE_STYLES[styleKey];
     const offset = Number.isFinite(Number(options.timeOffset)) ? Math.max(0, Number(options.timeOffset)) : 0;
@@ -192,6 +195,20 @@ export async function burnSubtitles(dir: string, input: string, output: string, 
             .filter((item) => item.text.length > 0 && !/^[嗯啊呃哦唉呀]$/.test(item.text));
     }
     if (!cues.length) return 0;
+
+    if (appearance) {
+        // libass handles glyph shaping, font fallback, alignment and text-sized boxes. Relative paths avoid Windows drive-colon escaping.
+        const segments = options.cues?.length ? (options.pace === "short" ? cues.flatMap(cue => cue.secondaryText ? [cue] : paceTranslatedCue(cue, maxChars)) : cues) : cues.flatMap(cue => splitCue(cue, maxChars));
+        const {ass, fontFiles} = buildSubtitleAss(segments, width, height, appearance);
+        await mkdir(path.join(dir,"fonts"), {recursive:true});
+        for (const file of fontFiles) {
+            const source = path.join(process.env.WINDIR || "C:/Windows", "Fonts", file);
+            if (existsSync(source)) await copyFile(source, path.join(dir,"fonts",file));
+        }
+        await writeFile(path.join(dir,"subtitles.ass"),ass,"utf8");
+        await runFfmpeg(SUBTITLE_FFMPEG,["-y","-loglevel","error","-i",path.basename(input),"-vf","ass=subtitles.ass:fontsdir=fonts","-c:v","libx264","-preset","medium","-crf","16","-profile:v","high","-pix_fmt","yuv420p","-c:a","copy","-movflags","+faststart",path.basename(output)],{cwd:dir});
+        return segments.length;
+    }
 
     const fontPath = (style.font === "bold" ? FONT_BOLD : FONT_REGULAR).find((item) => existsSync(item)) || FONT_BOLD.find((item) => existsSync(item));
     if (!fontPath) throw new Error("系统里找不到中文字体（msyh / simhei / simsun）");
