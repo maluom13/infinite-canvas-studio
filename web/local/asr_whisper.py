@@ -17,6 +17,8 @@ import wave
 import torch
 import whisper
 
+from asr_mixed import transcribe_mixed
+
 # 只吃 16k 单声道 16bit，转码在 bridge 里用 ffmpeg 做完了
 SAMPLE_RATE = 16000
 
@@ -92,7 +94,9 @@ def main() -> None:
     model_name = sys.argv[1]
     wav_path = sys.argv[2]
     max_chars = int(sys.argv[3]) if len(sys.argv) > 3 else 14
-    multilingual = sys.argv[4:] == ["--multilingual"]
+    multilingual = "--multilingual" in sys.argv[4:]
+    def option(name):
+        return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
 
     with wave.open(wav_path, "rb") as wav:
         if wav.getnchannels() != 1 or wav.getframerate() != SAMPLE_RATE or wav.getsampwidth() != 2:
@@ -105,27 +109,29 @@ def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = whisper.load_model(model_name, device=device)
 
+    if multilingual:
+        import numpy as np
+        with wave.open(wav_path, "rb") as wav:
+            audio = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
+        regions_path = option("--speech-regions")
+        regions = None
+        if regions_path:
+            with open(regions_path, encoding="utf-8") as region_file:
+                regions = json.load(region_file)
+        allowed = option("--languages")
+        print(json.dumps(transcribe_mixed(model, audio, regions, allowed.split(",") if allowed else None), ensure_ascii=False))
+        return
+
     result = model.transcribe(
         wav_path,
-        language=None if multilingual else "zh",
+        language="zh",
         task="transcribe",
         fp16=(device == "cuda"),
         # 不加这句中文会输出繁体；关掉 condition_on_previous_text 能显著减少重复刷屏，也更快
-        initial_prompt=None if multilingual else "以下是普通话的句子，请用简体中文输出。",
+        initial_prompt="以下是普通话的句子，请用简体中文输出。",
         condition_on_previous_text=False,
         verbose=None,
     )
-
-    if multilingual:
-        # 保留原句的时间轴和单词边界，翻译后再按目标语言排版。
-        cues = []
-        for segment in result["segments"]:
-            text = str(segment["text"]).strip()
-            start, end = round(segment["start"], 3), round(segment["end"], 3)
-            if text and end > start >= 0:
-                cues.append({"start": start, "end": end, "text": text})
-        print(json.dumps({"language": result["language"], "cues": cues}, ensure_ascii=False))
-        return
 
     blocks = []
     index = 0

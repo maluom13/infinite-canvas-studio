@@ -60,7 +60,7 @@ export function splitCue(cue: Cue, maxChars: number): Cue[] {
     const out: Cue[] = [];
     let cursor = cue.start;
     const total = cue.text.length || 1;
-    const span = Math.max(0.3, cue.end - cue.start);
+    const span = Math.max(0, cue.end - cue.start);
     for (const piece of pieces) {
         const share = (piece.length / total) * span;
         out.push({ start: cursor, end: Math.min(cue.end, cursor + share), text: piece });
@@ -77,5 +77,6 @@ export function splitCue(cue: Cue, maxChars: number): Cue[] {
                 text: line,
             }));
         })
-        .map((segment) => ({ ...segment, end: Math.max(segment.start + 0.35, segment.end - 0.06) }));
+        .map((segment) => ({ ...segment, end: segment.end - segment.start >= 0.4 ? Math.min(cue.end, segment.end - 0.06) : Math.min(cue.end, segment.end) }))
+        .filter((segment) => segment.end > segment.start);
 }

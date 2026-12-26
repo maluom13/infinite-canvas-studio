@@ -43,3 +43,10 @@ test("分段：极短句不被切碎", () => {
     assert.equal(segments.length, 1);
     assert.equal(segments[0].text, "是不是");
 });
+
+test("混合语言短对白翻译后字幕不能超过原时间或相互覆盖", () => {
+    const cue = { start: 2, end: 2.2, text: "第一句话，第二句话，非常短！" };
+    const parts = splitCue(cue, 5);
+    assert.ok(parts.every((part) => part.start >= cue.start && part.end <= cue.end && part.end > part.start));
+    for (let i = 1; i < parts.length; i++) assert.ok(parts[i-1].end <= parts[i].start + 0.000001);
+});

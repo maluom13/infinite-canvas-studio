@@ -903,7 +903,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         running: boolean;
     }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "keep", transition: 0.35, transitionStyle: "dissolve", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
     /** 加字幕前的比例选择：默认保持原比例 */
-    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean; mode: SubtitleMode; targetLanguage: string; source: "auto" | "audio" }>({ open: false, node: null, ratio: "keep", style: "outline", running: false, mode: "translate", targetLanguage: "简体中文", source: "auto" });
+    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean; mode: SubtitleMode; targetLanguage: string; source: "auto" | "audio"; languages: string; keepSrt: boolean }>({ open: false, node: null, ratio: "keep", style: "outline", running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", languages: "zh,ko,fr,ja", keepSrt: false });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [isNodeResizing, setIsNodeResizing] = useState(false);
@@ -5583,29 +5583,39 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("这个节点还没有视频");
             return;
         }
-        setSubtitleDialog({ open: true, node, ratio: "keep", style: "outline", running: false, mode: "translate", targetLanguage: "简体中文", source: "auto" });
+        setSubtitleDialog((prev) => ({ ...prev, open: true, node, ratio: "keep", style: "outline", running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", keepSrt: false }));
     }, [message]);
 
     const addSubtitleToVideo = useCallback(
-        async (node: CanvasNodeData, ratio: SubtitleRatio, style: SubtitleStyleKey, mode: SubtitleMode, targetLanguage: string, subtitleSource: "auto" | "audio") => {
+        async (node: CanvasNodeData, ratio: SubtitleRatio, style: SubtitleStyleKey, mode: SubtitleMode, targetLanguage: string, subtitleSource: "auto" | "audio", languages: string, keepSrt: boolean) => {
             const source = node.metadata?.content;
             if (!source) {
                 message.warning("这个节点还没有视频");
                 return;
             }
-            const hide = message.loading("正在提取字幕或自动识别视频语音…", 0);
+            const hide = message.loading("正在按对白逐段自动检测语种并识别…", 0);
+            let originalCues: SubtitleCue[] | undefined;
+            let translatedCues: SubtitleCue[] | undefined;
+            let originalSaved = false;
+            let translatedSaved = false;
+            const projectAtStart = loadedProjectIdRef.current;
+            const addSrtNode = (cues: SubtitleCue[], title: string, y: number) => {
+                const srt = formatSubtitleSrt(cues);
+                if (loadedProjectIdRef.current !== projectAtStart) return srt;
+                const created = createCanvasNode(CanvasNodeType.Text, { x: node.position.x + node.width + 300, y }, { content: srt, status: NODE_STATUS_SUCCESS, fontSize: 14 });
+                setNodes((prev) => [...prev, placeGeneratedResult(prev, { ...created, title, width: 360, height: 300 }, node.id, connectionsRef.current)]);
+                setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: created.id }]);
+                return srt;
+            };
             try {
                 const blob = await readStoredBlob(node.metadata?.storageKey, source);
                 if (!blob) throw new Error("源视频读不出来（可能已被清理）");
-                const extracted = await extractLocalSubtitles(blob, subtitleSource);
-                const addSrtNode = (cues: SubtitleCue[], title: string, y: number) => {
-                    const srt = formatSubtitleSrt(cues);
-                    const created = createCanvasNode(CanvasNodeType.Text, { x: node.position.x + node.width + 300, y }, { content: srt, status: NODE_STATUS_SUCCESS, fontSize: 14 });
-                    setNodes((prev) => [...prev, { ...created, title, width: 360, height: 300 }]);
-                    setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: created.id }]);
-                    return srt;
-                };
-                const originalSrt = addSrtNode(extracted.cues, "字幕 · 原文 SRT", node.position.y + 150);
+                const extracted = await extractLocalSubtitles(blob, subtitleSource, languages);
+                originalCues = extracted.cues;
+                const named: Record<string, string> = { zh: "中文", ko: "韩语", fr: "法语", ja: "日语", en: "英语" };
+                if (extracted.languages?.length) message.info("已检测到：" + extracted.languages.map((lang) => named[lang] || lang).join("、"));
+                const originalSrt = keepSrt || mode === "original" || mode === "translate" ? addSrtNode(extracted.cues, "字幕 · 原文 SRT", node.position.y + 150) : formatSubtitleSrt(extracted.cues);
+                originalSaved = keepSrt || mode === "original" || mode === "translate";
                 if (mode === "original") {
                     saveAs(new Blob([originalSrt], { type: "application/x-subrip;charset=utf-8" }), "原文字幕.srt");
                     message.success("已提取原文字幕并保存 SRT");
@@ -5620,15 +5630,19 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         textConfig = { ...textConfig, model: available };
                     }
                     cues = await translateSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文");
-                    const translatedSrt = addSrtNode(cues, "字幕 · 翻译 SRT", node.position.y + 490);
-                    saveAs(new Blob([translatedSrt], { type: "application/x-subrip;charset=utf-8" }), "翻译字幕.srt");
+                    translatedCues = cues;
+                    if (mode === "translate" || keepSrt) {
+                        const translatedSrt = addSrtNode(cues, "字幕 · 翻译 SRT", node.position.y + 490);
+                        translatedSaved = true;
+                        saveAs(new Blob([translatedSrt], { type: "application/x-subrip;charset=utf-8" }), "翻译字幕.srt");
+                    }
                     if (mode === "translate") {
                         message.success("原文和翻译字幕已生成，SRT 已下载");
                         return;
                     }
                 }
                 const form = new FormData();
-                form.append("cues", JSON.stringify(cues));
+                form.append("cues", JSON.stringify(cues.map(({ start, end, text }) => ({ start, end, text }))));
                 form.append("video", new File([blob], "in.mp4", { type: blob.type || "video/mp4" }));
                 form.append("maxChars", "14");
                 form.append("ratio", ratio);
@@ -5658,10 +5672,19 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         posterKey: coverFile?.storageKey,
                     },
                 );
-                setNodes((prev) => [...prev, fitVideoNode({ ...created, title: "字幕版" })]);
+                if (loadedProjectIdRef.current !== projectAtStart) {
+                    saveAs(output, "字幕版.mp4");
+                    message.success("字幕版已生成并下载（你已切换画布）");
+                    return;
+                }
+                const title = mode === "burn" ? (targetLanguage.trim() || "简体中文") + "字幕版" : "原文字幕版";
+                setNodes((prev) => [...prev, placeGeneratedResult(prev, fitVideoNode({ ...created, title }), node.id, connectionsRef.current)]);
                 setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: created.id }]);
-                message.success("字幕版已生成，连在原视频右侧");
+                message.success("字幕已烧录到新视频，原视频保留");
             } catch (error) {
+                // 翻译或烧录失败也保留已识别的原文/译文，避免用户白等。
+                if (originalCues && !originalSaved) addSrtNode(originalCues, "字幕 · 原文 SRT", node.position.y + 150);
+                if (translatedCues && !translatedSaved) addSrtNode(translatedCues, "字幕 · 翻译 SRT", node.position.y + 490);
                 message.error(error instanceof Error ? error.message : "加字幕失败");
             } finally {
                 hide();
@@ -9156,10 +9179,10 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         const target = subtitleDialog.node;
                         if (!target) return;
                         setSubtitleDialog((prev) => ({ ...prev, open: false }));
-                        void addSubtitleToVideo(target, subtitleDialog.ratio, subtitleDialog.style, subtitleDialog.mode, subtitleDialog.targetLanguage, subtitleDialog.source);
+                        void addSubtitleToVideo(target, subtitleDialog.ratio, subtitleDialog.style, subtitleDialog.mode, subtitleDialog.targetLanguage, subtitleDialog.source, subtitleDialog.languages, subtitleDialog.keepSrt);
                     }}
                 >
-                    <p className="mb-3 text-xs text-stone-500">优先提取内嵌文字字幕轨，否则本地自动识别视频中所说的语言。翻译使用当前配置的文本模型，仅发送字幕文字，不发送视频。</p>
+                    <p className="mb-3 text-xs text-stone-500">默认把混合语种对白逐段自动识别、翻译成简体中文后直接烧录到视频。翻译仅向配置的文本模型发送字幕文字，不发送视频。</p>
                     <Radio.Group value={subtitleDialog.mode} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, mode: event.target.value as SubtitleMode }))} optionType="button" buttonStyle="solid">
                         <Radio.Button value="original">提取原文 SRT</Radio.Button>
                         <Radio.Button value="translate">提取并翻译</Radio.Button>
@@ -9171,11 +9194,17 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <Radio.Button value="auto">自动（优先字幕轨）</Radio.Button>
                         <Radio.Button value="audio">识别视频对白</Radio.Button>
                     </Radio.Group>
+                    <div className="mt-4 mb-2 text-xs text-stone-500">对白语种（每段自动判断）</div>
+                    <Radio.Group value={subtitleDialog.languages} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, languages: event.target.value }))} optionType="button">
+                        <Radio.Button value="zh,ko,fr,ja">中韩法日混合</Radio.Button>
+                        <Radio.Button value="">全部语种自动识别</Radio.Button>
+                    </Radio.Group>
                     {(subtitleDialog.mode === "translate" || subtitleDialog.mode === "burn") && <div className="mt-4">
                         <div className="mb-2 text-xs text-stone-500">目标语言</div>
                         <Input value={subtitleDialog.targetLanguage} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, targetLanguage: event.target.value }))} placeholder="简体中文，例如英语、日语、韩语" />
                     </div>}
                     {(subtitleDialog.mode === "burn" || subtitleDialog.mode === "originalBurn") && <div className="mt-4">
+                    <label className="mb-3 flex items-center gap-2 text-xs text-stone-500"><Switch size="small" checked={subtitleDialog.keepSrt} onChange={(checked) => setSubtitleDialog((prev) => ({ ...prev, keepSrt: checked }))} /> 同时保留字幕 SRT 节点</label>
                     <p className="mb-3 text-xs text-stone-500">画幅决定字幕落在什么尺寸的画面上：选「保持原比例」就完全不裁剪。</p>
                     <Radio.Group value={subtitleDialog.ratio} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, ratio: event.target.value as SubtitleRatio }))} optionType="button" buttonStyle="solid">
                         <Radio.Button value="keep">保持原比例</Radio.Button>

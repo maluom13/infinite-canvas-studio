@@ -32,3 +32,11 @@ test("拒绝重复、缺漏、非 JSON 或空字幕", () => {
 test("毫秒进位、小时跨越和换行 SRT", () => {
     assert.match(formatSubtitleSrt([{ start: 3599.9996, end: 3601.24, text: "hello\nworld" }]), /01:00:00,000 --> 01:00:01,240\nhello\nworld/);
 });
+
+test("混合语种备选识别不改变原时间轴", () => {
+    const cues: SubtitleCue[] = [{ start: 1, end: 2.1, text: "シバル", language: "ja", languageConfidence: 0.55, alternatives: [{ language: "ko", text: "시발", confidence: 0.3 }] }];
+    const result = applySubtitleTranslation(cues, '[{"id":1,"text":"该死"}]');
+    assert.deepEqual([result[0].start, result[0].end], [1, 2.1]);
+    assert.equal(result[0].text, "该死");
+    assert.deepEqual(cues[0].alternatives, result[0].alternatives);
+});

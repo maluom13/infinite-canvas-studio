@@ -197,7 +197,8 @@ export async function burnSubtitles(dir: string, input: string, output: string, 
     await mkdir(path.join(dir, "fonts"), { recursive: true });
     await copyFile(fontPath, path.join(dir, "fonts", "cjk.ttc"));
 
-    const segments: Cue[] = cues.flatMap((cue) => splitCue(cue, maxChars));
+    // 译文已有精确音频片段时间，保留整句的时间轴，只按实际宽度换行。
+    const segments: Cue[] = options.cues?.length ? cues : cues.flatMap((cue) => splitCue(cue, maxChars));
     const wrapped = segments.map((cue) => wrapText(cue.text, maxChars));
     const longest = Math.max(...wrapped.map((lines) => Math.max(...lines.map((line) => line.length))), 1);
     const sizeScale = isLandscape ? style.size * 1.42 : style.size;

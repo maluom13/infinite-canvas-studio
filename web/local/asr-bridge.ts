@@ -1,5 +1,5 @@
 import { createWriteStream, existsSync, statSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -193,8 +193,25 @@ export function asrBridge(): Plugin {
                         if (!whisperReady || WHISPER_MODEL.endsWith(".en")) {
                             return json(400, { error: "请安装多语种语音识别模型，或导入带文字字幕轨的视频。" });
                         }
-                        const raw = await runPython(WHISPER_PYTHON, ["asr_whisper.py", WHISPER_MODEL, wav, "0", "--multilingual"], WHISPER_TIMEOUT_MS);
-                        const result = JSON.parse(raw) as { language: string; cues: SrtCue[] };
+                        const args = ["asr_whisper.py", WHISPER_MODEL, wav, "0", "--multilingual"];
+                        const languages = query.get("languages") || "";
+                        if (languages && !/^[a-z]{2,3}(,[a-z]{2,3})*$/.test(languages)) return json(400, { error: "识别语种参数无效" });
+                        if (languages) args.push("--languages", languages);
+                        // 复用快速听写已安装的开源 Silero VAD，不下载新的模型；没有时仍按低能量分段识别。
+                        const vadPython = dataPath("venvs", "asr", "Scripts", "python.exe");
+                        const vadModel = dataPath("asr", "sensevoice-int8", "silero_vad.onnx");
+                        if (existsSync(vadPython) && existsSync(vadModel)) {
+                            try {
+                                const regions = await runPython(vadPython, ["asr_vad.py", vadModel, wav], SRT_TIMEOUT_MS);
+                                const file = path.join(dir, "speech-regions.json");
+                                await writeFile(file, JSON.stringify(JSON.parse(regions)), "utf8");
+                                args.push("--speech-regions", file);
+                            } catch {
+                                // VAD 不可用时仍用多窗口自动识别，不能退回整段单一语言。
+                            }
+                        }
+                        const raw = await runPython(WHISPER_PYTHON, args, WHISPER_TIMEOUT_MS);
+                        const result = JSON.parse(raw) as { language: string; languages?: string[]; cues: Array<SrtCue & { language?: string }> };
                         if (!result.cues.length) return json(400, { error: "未识别到对白，请检查视频能否听清人声。" });
                         return json(200, { ...result, engine: "whisper" });
                     }
