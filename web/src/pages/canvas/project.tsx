@@ -11,6 +11,8 @@ import type { CanvasSubtitleRequest } from "@/lib/canvas/canvas-agent-ops";
 
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
 import { SubtitleAppearancePanel } from "@/components/canvas/subtitle-appearance-panel";
+import { SubtitleEditor } from "@/components/canvas/subtitle-editor";
+import { applySubtitleTextEdits, prepareEditableSubtitleCues, renderEditableSubtitleTrack, validateEditableSubtitleCues, type EditableSubtitleCue, type EditableSubtitleTrack } from "@/lib/subtitle-track";
 import { DEFAULT_SUBTITLE_APPEARANCE, normalizeSubtitleAppearance, type SubtitleAppearance, type SubtitleStyleKey } from "@/lib/subtitle-appearance";
 type SubtitleMode = "original" | "translate" | "burn" | "originalBurn";
 
@@ -905,6 +907,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         autoBgmStyle: string;
         running: boolean;
     }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "keep", transition: 0.35, transitionStyle: "dissolve", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
+    const [subtitleEditorTarget, setSubtitleEditorTarget] = useState<{nodeId:string; title:string; track:EditableSubtitleTrack}|null>(null);
     /** 加字幕前的比例选择：默认保持原比例 */
     const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; appearance: SubtitleAppearance; running: boolean; mode: SubtitleMode; targetLanguage: string; source: "auto" | "audio"; languages: string; keepSrt: boolean; pace: "short" | "whole"; bilingual: boolean; secondaryLanguage: string; secondaryCustom: string }>({ open: false, node: null, ratio: "keep", appearance: {...DEFAULT_SUBTITLE_APPEARANCE}, running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", languages: "zh,ko,fr,ja", keepSrt: false, pace: "short", bilingual: false, secondaryLanguage: "source", secondaryCustom: "" });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
@@ -5589,7 +5592,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("这个节点还没有视频");
             return;
         }
-        setSubtitleDialog((prev) => ({ ...prev, open: true, node, ratio: "keep", running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", keepSrt: false }));
+        if (node.metadata.subtitleTrack?.cues.length) {
+            setSubtitleEditorTarget({nodeId:node.id,title:node.title,track:node.metadata.subtitleTrack});
+            return;
+        }
+        // Old releases did not save subtitle tracks. Never burn over an already subtitled picture when its original is known.
+        const parent = nodesRef.current.find(item=>item.type===CanvasNodeType.Video && item.metadata?.subtitleTask?.resultNodeId===node.id)
+            || (/字幕/.test(node.title) ? connectionsRef.current.filter(c=>c.toNodeId===node.id).map(c=>nodesRef.current.find(item=>item.id===c.fromNodeId && item.type===CanvasNodeType.Video && !item.metadata?.subtitleTrack)).find(Boolean) : undefined);
+        if(parent){message.info("旧版视频未保存可编辑字幕轨，已选用关联原片，重新生成一次后即可校对文字。");}
+        setSubtitleDialog((prev) => ({ ...prev, open: true, node:parent||node, ratio: "keep", running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", keepSrt: false }));
     }, [message]);
 
     const addSubtitleToVideo = useCallback(
@@ -5670,22 +5681,12 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 }
                 stage = "视频字幕烧录";
                 stageMessage("字幕已准备好，正在压制到新视频…");
-                const form = new FormData();
-                form.append("cues", JSON.stringify(cues.map(({ start, end, text, secondaryText }) => ({ start, end, text, secondaryText }))));
-                form.append("video", new File([blob], "in.mp4", { type: blob.type || "video/mp4" }));
-                form.append("maxChars", String(appearance.maxChars));
-                form.append("appearance", JSON.stringify(appearance));
-                form.append("ratio", ratio);
-                form.append("style", style);
-                form.append("pace", pace);
-                const result = await fetch("/local-subtitle", { method: "POST", body: form });
-                if (!result.ok) {
-                    const detail = await result.json().catch(() => ({ error: "" }));
-                    throw new Error(detail.error || `加字幕失败（HTTP ${result.status}）`);
-                }
-                const output = await result.blob();
+                const sourceKey = node.metadata?.storageKey || `video:${nanoid()}`;
+                if (!(await getMediaBlob(sourceKey))) await setMediaBlob(sourceKey,blob);
+                const track:EditableSubtitleTrack={source:{nodeId:node.id,storageKey:sourceKey,width:node.metadata?.naturalWidth,height:node.metadata?.naturalHeight,durationMs:node.metadata?.durationMs},cues:prepareEditableSubtitleCues(cues,pace,appearance),appearance,ratio,targetLanguage:mode==="originalBurn"?"source":targetLanguage.trim()||"简体中文",...(mode==="burn"&&bilingual?{secondaryLanguage}: {})};
+                const {output,width,height}=await renderEditableSubtitleTrack(blob,track);
                 const storageKey = `video:${nanoid()}`;
-                await setMediaBlob(storageKey, output);
+                const outputUrl=await setMediaBlob(storageKey, output);
                 const cover = await captureVideoCover(output).catch(() => null);
                 const coverFile = cover ? await uploadImage(cover).catch(() => null) : null;
                 const created = createCanvasNode(
@@ -5693,14 +5694,15 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     { x: node.position.x + node.width + 790, y: node.position.y + node.height / 2 },
                     {
                         ...videoMetadata({
-                            url: URL.createObjectURL(output),
+                            url: outputUrl,
                             storageKey,
-                            width: Number(result.headers.get("X-Video-Width")) || node.metadata?.naturalWidth || 720,
-                            height: Number(result.headers.get("X-Video-Height")) || node.metadata?.naturalHeight || 1280,
+                            width,height,
                             bytes: output.size,
                             mimeType: "video/mp4",
+                            durationMs:track.source.durationMs,
                         }),
                         posterKey: coverFile?.storageKey,
+                        subtitleTrack:track,
                     },
                 );
                 if (loadedProjectIdRef.current !== projectAtStart) {
@@ -5728,16 +5730,58 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [effectiveConfig, isAiConfigReady, message, setConnections, setNodes],
     );
 
+    const saveSubtitleEdit=useCallback(async (nodeId:string,edited:EditableSubtitleCue[],copy=false):Promise<boolean>=>{
+        const node=nodesRef.current.find(item=>item.id===nodeId && item.type===CanvasNodeType.Video);
+        const originalTrack=node?.metadata?.subtitleTrack;
+        if(!node||!originalTrack){message.error("此视频没有可编辑字幕轨，请从关联原片重新生成一次。");return false;}
+        if(runningSubtitleNodes.current.has(nodeId)){message.warning("正在处理该视频，请稍等。");return false;}
+        const projectAtStart=loadedProjectIdRef.current;
+        const task=(subtitleTask:NonNullable<CanvasNodeData["metadata"]>["subtitleTask"])=>{if(loadedProjectIdRef.current===projectAtStart)setNodes(prev=>prev.map(item=>item.id===nodeId?{...item,metadata:{...item.metadata,subtitleTask}}:item));};
+        runningSubtitleNodes.current.add(nodeId);
+        const hide=message.loading("正在从原片重新烧录已校对的字幕…",0);
+        task({status:"running",stage:"正在从原片重新烧录校对字幕"});
+        try{
+            const track:EditableSubtitleTrack={...originalTrack,cues:validateEditableSubtitleCues(edited)};
+            const source=await getMediaBlob(track.source.storageKey);
+            if(!source)throw new Error("无字幕的原始视频已不可用，请从原片重新生成字幕。");
+            const {output,width,height}=await renderEditableSubtitleTrack(source,track);
+            const storageKey=`video:${nanoid()}`;
+            const url=await setMediaBlob(storageKey,output);
+            const cover=await captureVideoCover(output).catch(()=>null);
+            const poster=cover?await uploadImage(cover).catch(()=>null):null;
+            if(loadedProjectIdRef.current!==projectAtStart){saveAs(output,"校对字幕版.mp4");message.success("已生成校对版并下载（已切换画布）");return true;}
+            const metadata={...videoMetadata({url,storageKey,width,height,bytes:output.size,mimeType:"video/mp4",durationMs:track.source.durationMs}),posterKey:poster?.storageKey,subtitleTrack:track};
+            if(copy){
+                const created=fitVideoNode({...createCanvasNode(CanvasNodeType.Video,{x:node.position.x+node.width+120,y:node.position.y},{...metadata,subtitleTask:{status:"success",stage:"已校对并烧录"}}),title:node.title+" · 校对版"});
+                setNodes(prev=>[...prev,placeGeneratedResult(prev,created,node.id,connectionsRef.current)]);
+                const parent=nodesRef.current.some(item=>item.id===track.source.nodeId)?track.source.nodeId:node.id;
+                setConnections(prev=>[...prev,{id:nanoid(),fromNodeId:parent,toNodeId:created.id}]);
+                task({status:"success",stage:"校对版已生成",resultNodeId:created.id});
+            }else{
+                // Only replace the rendered asset after success; source storage, layout and other graph edges remain unchanged.
+                setNodes(prev=>prev.map(item=>item.id===nodeId?{...item,metadata:{...item.metadata,...metadata,subtitleTask:{status:"success",stage:"字幕已校对并重新烧录",resultNodeId:item.id}}}:item));
+            }
+            message.success("字幕已校对并重新烧录，原片保留");return true;
+        }catch(error){const detail=error instanceof Error?error.message:"未知错误";task({status:"error",stage:"校对字幕重新烧录",error:detail});message.error(detail,12);return false;}
+        finally{runningSubtitleNodes.current.delete(nodeId);hide();}
+    },[message,setNodes,setConnections]);
+
     useEffect(() => {
         subtitleNodeRef.current = async (request) => {
             const node = nodesRef.current.find((item) => item.id === request.sourceNodeId && item.type === CanvasNodeType.Video);
             if (!node) { message.error("没有找到要加字幕的原视频"); return; }
+            if(request.edits){
+                if(!node.metadata?.subtitleTrack){message.error("该视频没有可编辑字幕轨");return;}
+                try{await saveSubtitleEdit(node.id,applySubtitleTextEdits(node.metadata.subtitleTrack.cues,request.edits),request.copy===true);}catch(error){message.error(error instanceof Error?error.message:"编辑字幕失败");}
+                return;
+            }
+            if(node.metadata?.subtitleTrack){message.warning("该视频已有字幕轨，请编辑字幕而不是重复压制。");return;}
             const secondary = request.secondaryLanguage?.trim() || "";
             const appearance = normalizeSubtitleAppearance(request.appearance);
             await addSubtitleToVideo(node, "keep", appearance.style, "burn", request.targetLanguage?.trim() || "简体中文", "audio", request.languages ?? "zh,ko,fr,ja", request.keepSrt === true, request.pace === "whole" ? "whole" : "short", Boolean(secondary), secondary || "source", appearance);
         };
         return () => { subtitleNodeRef.current = null; };
-    }, [addSubtitleToVideo, message]);
+    }, [addSubtitleToVideo, saveSubtitleEdit, message]);
 
     /** 音频/视频转文字：本地离线识别说话内容，生成一个文字节点连在右侧，方便拿来做脚本/配音稿/复用。 */
     const audioNodeToText = useCallback(async (node: CanvasNodeData) => {
@@ -9213,6 +9257,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     )}
                 </Modal>
 
+                {subtitleEditorTarget&&<SubtitleEditor key={subtitleEditorTarget.nodeId} track={subtitleEditorTarget.track} title={subtitleEditorTarget.title} onCancel={()=>setSubtitleEditorTarget(null)} onSave={(cues,copy)=>saveSubtitleEdit(subtitleEditorTarget.nodeId,cues,copy)}/>}
                 <Modal
                     open={subtitleDialog.open}
                     onCancel={() => setSubtitleDialog((prev) => ({ ...prev, open: false }))}

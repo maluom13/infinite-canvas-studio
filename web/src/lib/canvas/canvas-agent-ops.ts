@@ -1,11 +1,12 @@
 import { nanoid } from "nanoid";
 import type { SubtitleAppearance } from "../subtitle-appearance";
+import type { SubtitleTextEdit } from "../subtitle-track";
 
 import i18n from "@/i18n";
 import { getNodeSpec, isRegisteredNodeType } from "@/lib/canvas/node-registry";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type ViewportTransform } from "@/types/canvas";
 
-export type CanvasSubtitleRequest = { sourceNodeId: string; secondaryLanguage?: string; targetLanguage?: string; languages?: string; pace?: "short" | "whole"; keepSrt?: boolean; appearance?: Partial<SubtitleAppearance> };
+export type CanvasSubtitleRequest = { sourceNodeId: string; secondaryLanguage?: string; targetLanguage?: string; languages?: string; pace?: "short" | "whole"; keepSrt?: boolean; appearance?: Partial<SubtitleAppearance>; edits?: SubtitleTextEdit[]; copy?: boolean };
 
 export type CanvasAgentOp =
     | { type: "add_node"; id?: string; nodeType?: CanvasNodeTypeId; title?: string; position?: { x: number; y: number }; x?: number; y?: number; width?: number; height?: number; metadata?: CanvasNodeMetadata }

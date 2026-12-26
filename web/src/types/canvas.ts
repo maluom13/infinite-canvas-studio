@@ -57,6 +57,7 @@ export type CanvasNodeText = {
 };
 
 export type CanvasNodeMetadata = {
+    subtitleTrack?: import("@/lib/subtitle-track").EditableSubtitleTrack;
     subtitleTask?: { status: "running" | "success" | "error"; stage: string; error?: string; resultNodeId?: string };
     backgroundRemakeId?: string;
     filmRecipe?: import("@/lib/canvas/series-continuation").FilmRemixRecipe;
