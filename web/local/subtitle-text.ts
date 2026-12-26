@@ -80,3 +80,61 @@ export function splitCue(cue: Cue, maxChars: number): Cue[] {
         .map((segment) => ({ ...segment, end: segment.end - segment.start >= 0.4 ? Math.min(cue.end, segment.end - 0.06) : Math.min(cue.end, segment.end) }))
         .filter((segment) => segment.end > segment.start);
 }
+
+/** 精简节奏字幕：按自然短语均衡分成可读的短句，保留整条原始起止时间。
+ * 不是逐字识别时间戳；按译文长度近似分配每个短语的停留时间。
+ * 太短的对白不硬拆，必要时仍由 wrapText 换行，避免一闪而过。
+ */
+export function paceTranslatedCue(cue: Cue, maxChars = 14): Cue[] {
+    const text = cue.text.replace(/\s+/g, " ").trim();
+    const span = cue.end - cue.start;
+    const length = (value: string) => Array.from(value.trim()).length;
+    if (!text || span <= 0) return [];
+    const size = length(text);
+    const minSeconds = 0.68;
+    const target = Math.max(6, maxChars - 2);
+    const count = Math.max(1, Math.min(Math.ceil(size / target), Math.floor(span / minSeconds)));
+    if (size <= maxChars || count === 1) return [{ ...cue, text }];
+
+    // Intl.Segmenter 能保留汉语词语、外语单词及标点，避免按字硬切成“哥，”之类碎片。
+    const tokens = typeof Intl.Segmenter === "function"
+        ? Array.from(new Intl.Segmenter(undefined, { granularity: "word" }).segment(text), (item) => item.segment)
+        : Array.from(text);
+    const chunks: string[] = [];
+    let from = 0;
+    for (let beat = 0; beat < count - 1; beat++) {
+        const remain = count - beat;
+        const optimum = length(tokens.slice(from).join("")) / remain;
+        const minimum = Math.max(3, Math.min(5, Math.floor(optimum * 0.55)));
+        let best = -1;
+        let bestScore = Infinity;
+        for (let cut = from + 1; cut < tokens.length; cut++) {
+            const left = tokens.slice(from, cut).join("").trim();
+            const right = tokens.slice(cut).join("").trim();
+            const n = length(left);
+            if (n < minimum || length(right) < minimum * (remain - 1)) continue;
+            // 不能把标点孤立到下一条；优先自然停顿，同时限制过长与过短的片段。
+            if (/^[，。！？、；：,.!?;:]/u.test(right)) continue;
+            const punctuation = /[，。！？、；：,.!?;:]$/u.test(left);
+            const score = Math.abs(n - optimum) + Math.max(0, n - maxChars) * 2 - (punctuation ? 2.5 : 0);
+            if (score < bestScore) { bestScore = score; best = cut; }
+            if (n > optimum + maxChars) break;
+        }
+        if (best < 0) break;
+        chunks.push(tokens.slice(from, best).join("").trim());
+        from = best;
+    }
+    chunks.push(tokens.slice(from).join("").trim());
+    if (chunks.length <= 1) return [{ ...cue, text }];
+    const weights = chunks.map((part) => Math.max(1, length(part.replace(/[\p{P}\s]/gu, ""))));
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    const minimum = Math.min(minSeconds, span / chunks.length);
+    const remaining = span - minimum * chunks.length;
+    let cursor = cue.start;
+    return chunks.map((part, i) => {
+        const boundary = i === chunks.length - 1 ? cue.end : Math.min(cue.end, cursor + minimum + remaining * weights[i] / total);
+        const result = { start: cursor, end: i === chunks.length - 1 ? boundary : Math.max(cursor, boundary - 0.001), text: part };
+        cursor = boundary;
+        return result;
+    });
+}

@@ -14,7 +14,7 @@ import path from "node:path";
 
 import { runFfmpeg } from "./ffmpeg-run";
 import { dataPath, FFMPEG, FFPROBE, PYTHON } from "./runtime-paths";
-import { parseSrt, splitCue, wrapText, type Cue } from "./subtitle-text";
+import { parseSrt, splitCue, wrapText, paceTranslatedCue, type Cue } from "./subtitle-text";
 
 const MODEL = () => dataPath("asr", "vosk-model-small-cn-0.22");
 
@@ -89,7 +89,7 @@ async function probeSize(video: string) {
     }
 }
 
-export type BurnOptions = { maxChars?: number; style?: string; cues?: Cue[]; timeOffset?: number; audioSource?: string };
+export type BurnOptions = { maxChars?: number; style?: string; cues?: Cue[]; timeOffset?: number; audioSource?: string; pace?: "short" | "whole" };
 
 /** 生成电影感黑幕渐显片头片名卡（带静音立体声音轨，方便与正片无缝拼接）。 */
 export async function renderIntroTitleCard(dir: string, rawTitle: string, width: number, height: number, durationSec = 1.8): Promise<string> {
@@ -197,8 +197,8 @@ export async function burnSubtitles(dir: string, input: string, output: string, 
     await mkdir(path.join(dir, "fonts"), { recursive: true });
     await copyFile(fontPath, path.join(dir, "fonts", "cjk.ttc"));
 
-    // 译文已有精确音频片段时间，保留整句的时间轴，只按实际宽度换行。
-    const segments: Cue[] = options.cues?.length ? cues : cues.flatMap((cue) => splitCue(cue, maxChars));
+    // 精确译文支持随对白显示的自然短语或整句模式；不改变源 cue 的总起止时间。
+    const segments: Cue[] = options.cues?.length ? (options.pace === "short" ? cues.flatMap((cue) => paceTranslatedCue(cue, maxChars)) : cues) : cues.flatMap((cue) => splitCue(cue, maxChars));
     const wrapped = segments.map((cue) => wrapText(cue.text, maxChars));
     const longest = Math.max(...wrapped.map((lines) => Math.max(...lines.map((line) => line.length))), 1);
     const sizeScale = isLandscape ? style.size * 1.42 : style.size;

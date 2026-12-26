@@ -903,7 +903,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         running: boolean;
     }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "keep", transition: 0.35, transitionStyle: "dissolve", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
     /** 加字幕前的比例选择：默认保持原比例 */
-    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean; mode: SubtitleMode; targetLanguage: string; source: "auto" | "audio"; languages: string; keepSrt: boolean }>({ open: false, node: null, ratio: "keep", style: "outline", running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", languages: "zh,ko,fr,ja", keepSrt: false });
+    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean; mode: SubtitleMode; targetLanguage: string; source: "auto" | "audio"; languages: string; keepSrt: boolean; pace: "short" | "whole" }>({ open: false, node: null, ratio: "keep", style: "outline", running: false, mode: "burn", targetLanguage: "简体中文", source: "audio", languages: "zh,ko,fr,ja", keepSrt: false, pace: "short" });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [isNodeResizing, setIsNodeResizing] = useState(false);
@@ -5587,7 +5587,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     }, [message]);
 
     const addSubtitleToVideo = useCallback(
-        async (node: CanvasNodeData, ratio: SubtitleRatio, style: SubtitleStyleKey, mode: SubtitleMode, targetLanguage: string, subtitleSource: "auto" | "audio", languages: string, keepSrt: boolean) => {
+        async (node: CanvasNodeData, ratio: SubtitleRatio, style: SubtitleStyleKey, mode: SubtitleMode, targetLanguage: string, subtitleSource: "auto" | "audio", languages: string, keepSrt: boolean, pace: "short" | "whole") => {
             const source = node.metadata?.content;
             if (!source) {
                 message.warning("这个节点还没有视频");
@@ -5647,6 +5647,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 form.append("maxChars", "14");
                 form.append("ratio", ratio);
                 form.append("style", style);
+                form.append("pace", pace);
                 const result = await fetch("/local-subtitle", { method: "POST", body: form });
                 if (!result.ok) {
                     const detail = await result.json().catch(() => ({ error: "" }));
@@ -9179,7 +9180,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         const target = subtitleDialog.node;
                         if (!target) return;
                         setSubtitleDialog((prev) => ({ ...prev, open: false }));
-                        void addSubtitleToVideo(target, subtitleDialog.ratio, subtitleDialog.style, subtitleDialog.mode, subtitleDialog.targetLanguage, subtitleDialog.source, subtitleDialog.languages, subtitleDialog.keepSrt);
+                        void addSubtitleToVideo(target, subtitleDialog.ratio, subtitleDialog.style, subtitleDialog.mode, subtitleDialog.targetLanguage, subtitleDialog.source, subtitleDialog.languages, subtitleDialog.keepSrt, subtitleDialog.pace);
                     }}
                 >
                     <p className="mb-3 text-xs text-stone-500">默认把混合语种对白逐段自动识别、翻译成简体中文后直接烧录到视频。翻译仅向配置的文本模型发送字幕文字，不发送视频。</p>
@@ -9205,6 +9206,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     </div>}
                     {(subtitleDialog.mode === "burn" || subtitleDialog.mode === "originalBurn") && <div className="mt-4">
                     <label className="mb-3 flex items-center gap-2 text-xs text-stone-500"><Switch size="small" checked={subtitleDialog.keepSrt} onChange={(checked) => setSubtitleDialog((prev) => ({ ...prev, keepSrt: checked }))} /> 同时保留字幕 SRT 节点</label>
+                    <div className="mb-2 text-xs text-stone-500">字幕节奏</div>
+                    <Radio.Group className="mb-4" value={subtitleDialog.pace} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, pace: event.target.value }))} optionType="button">
+                        <Radio.Button value="short">短句依次显示（推荐）</Radio.Button>
+                        <Radio.Button value="whole">整句显示</Radio.Button>
+                    </Radio.Group>
                     <p className="mb-3 text-xs text-stone-500">画幅决定字幕落在什么尺寸的画面上：选「保持原比例」就完全不裁剪。</p>
                     <Radio.Group value={subtitleDialog.ratio} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, ratio: event.target.value as SubtitleRatio }))} optionType="button" buttonStyle="solid">
                         <Radio.Button value="keep">保持原比例</Radio.Button>
