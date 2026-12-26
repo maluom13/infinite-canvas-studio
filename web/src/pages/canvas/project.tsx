@@ -54,6 +54,7 @@ import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
+import { avoidResizedResultOverlap, placeGeneratedResult } from "@/lib/canvas/generated-layout";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { App, Button, Input, InputNumber, Modal, Radio, Segmented, Select, Slider, Switch } from "antd";
 import { ModelPicker } from "@/components/model-picker";
@@ -297,7 +298,7 @@ async function readProductReference(file: File | null, node?: CanvasNodeData) {
     throw new Error("未能读取商品图，请返回选择原图");
 }
 
-function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: CanvasNodeData["metadata"] = {}): CanvasNodeData {
+function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: CanvasNodeData["metadata"] = {}, nodes: readonly CanvasNodeData[] = []): CanvasNodeData {
     const videoSize = fitNodeSize(video.width || item.width, video.height || item.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
     const traced = video as StoredVideoFile;
     const diagnostics = traced.generationDiagnostics;
@@ -313,13 +314,14 @@ function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: C
               ...(diagnostics.steps?.length ? { generationSteps: diagnostics.steps } : {}),
           }
         : {};
-    return {
+    const result = {
         ...item,
         width: videoSize.width,
         height: videoSize.height,
         position: { x: item.position.x + item.width / 2 - videoSize.width / 2, y: item.position.y + item.height / 2 - videoSize.height / 2 },
         metadata: { ...item.metadata, ...videoMetadata(video), ...traceMetadata, ...extra },
     };
+    return videoSize.width > item.width + 0.5 || videoSize.height > item.height + 0.5 ? avoidResizedResultOverlap(nodes, result) : result;
 }
 
 function filmShotDuration(model: string, seconds: 5 | 6 | 8 | 10 | 15 | 20 | 30) {
@@ -973,7 +975,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 videoMode: config.videoMode,
                 videoRatio: inferVideoRatio(config.size || "auto"),
                 ...extra,
-            }) : item)));
+            }, prev) : item)));
             return video;
         },
         [],
@@ -1012,7 +1014,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                   watermark: generationConfig.videoWatermark,
                                   videoMode: generationConfig.videoMode,
                                   videoRatio: inferVideoRatio(generationConfig.size || "auto"),
-                              })
+                              }, prev)
                             : item,
                     ),
                 );
@@ -7269,6 +7271,11 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 return;
             }
             let pendingChildIds: string[] = [];
+            // React 批量更新时，连线 ref 可能仍是上一帧；同时利用正在生成的子节点，确保同源并发继续沿同一方向排。
+            const placementLinks = [
+                ...connectionsRef.current,
+                ...Array.from(generationRequestsRef.current.values(), (request) => ({ fromNodeId: request.originNodeId, toNodeId: request.targetNodeId })),
+            ];
             if (markSourceStatus) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...(node.type === CanvasNodeType.Config ? {} : { prompt }), status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)));
             // 运行前已有成品的节点，失败时不能被本次重试改成 error，避免覆盖已生成成功的结果。
             const doneNodeIds = new Set(nodesRef.current.filter((node) => node.metadata?.content).map((node) => node.id));
@@ -7360,7 +7367,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                           }
                                 : node,
                         ),
-                        ...(reuseImageNode ? [] : [rootNode]),
+                        ...(reuseImageNode ? [] : [placeGeneratedResult(prev.filter((node) => !staleResultIds.has(node.id)), rootNode, nodeId, placementLinks)]),
                     ]);
                     setConnections((prev) => [
                         ...prev.filter((conn) => !staleResultIds.has(conn.toNodeId)),
@@ -7492,7 +7499,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                             ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode } : node))
                             : [
                                   ...prev.filter((node) => !staleVideoIds.has(node.id)).map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)),
-                                  videoNode,
+                                  placeGeneratedResult(prev.filter((node) => !staleVideoIds.has(node.id)), videoNode, nodeId, placementLinks),
                               ],
                     );
                     setConnections((prev) => [
@@ -7535,7 +7542,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     setNodes((prev) =>
                         reuseAudioNode
                             ? prev.map((node) => (node.id === nodeId ? { ...node, ...audioNode } : node))
-                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), audioNode],
+                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), placeGeneratedResult(prev, audioNode, nodeId, placementLinks)],
                     );
                     if (!reuseAudioNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
                     const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
@@ -7579,7 +7586,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 setNodes((prev) =>
                     reuseTextNode
                         ? prev.map((node) => (node.id === nodeId ? { ...node, ...rootNode } : node))
-                        : [...prev.map((node) => (node.id === nodeId && isConfigNode ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)), rootNode],
+                        : [...prev.map((node) => (node.id === nodeId && isConfigNode ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)), placeGeneratedResult(prev, rootNode, nodeId, placementLinks)],
                 );
                 if (!reuseTextNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]);
                 setSelectedNodeIds(new Set([nodeId]));
