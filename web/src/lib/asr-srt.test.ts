@@ -1,7 +1,40 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { parseSrt } from "../../local/asr-bridge";
+import { asrFailureMessage, parseSrt, voskInstalled } from "../../local/asr-bridge";
+
+test("语音识别：模型加载和内存错误只返回中文提示，不暴露本机信息", () => {
+    const trace = "Traceback (most recent call last): File D:/private/asr_vosk.py";
+    const load = asrFailureMessage(new Error(trace + "\nException: Failed to create a model"));
+    assert.match(load, /模型加载失败/);
+    assert.match(asrFailureMessage(new Error("[WinError 1455] " + trace)), /内存不足/);
+    assert.match(asrFailureMessage("MemoryError: Failed to create a model"), /内存不足/);
+    assert.match(asrFailureMessage("ModuleNotFoundError"), /组件/);
+    for (const message of [load, asrFailureMessage(trace), asrFailureMessage("unexpected error")]) {
+        assert.doesNotMatch(message, /Traceback|private|File|unexpected|Exception/);
+    }
+});
+
+test("语音识别：空目录、缺失文件或空权重不会被标为已安装", () => {
+    const dir = mkdtempSync(join(tmpdir(), "canvas-asr-test-"));
+    try {
+        assert.equal(voskInstalled(dir), false);
+        for (const folder of ["am", "conf", "graph"]) mkdirSync(join(dir, folder));
+        for (const file of ["conf/model.conf", "conf/mfcc.conf", "graph/Gr.fst", "graph/HCLr.fst"]) {
+            writeFileSync(join(dir, file), "fixture");
+        }
+        assert.equal(voskInstalled(dir), false);
+        writeFileSync(join(dir, "am/final.mdl"), "");
+        assert.equal(voskInstalled(dir), false);
+        writeFileSync(join(dir, "am/final.mdl"), "fixture");
+        assert.equal(voskInstalled(dir), true);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
 
 /** 本地字幕：SRT 回解析成结构化 cue，前端排字幕要用 start/end/text。 */
 test("本地字幕：SRT 解析成 cue（含毫秒与多行文本）", () => {

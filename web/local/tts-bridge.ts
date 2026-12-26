@@ -262,19 +262,16 @@ function spawnCosy() {
         // 模型加载/分句日志很多，只在出错排查时看，正常不刷屏
         if (process.env.CANVAS_TTS_DEBUG) process.stdout.write(`[cosy] ${chunk}`);
     });
-    child.on("error", (error) => {
-        if (cosyChild === child) {
-            cosyChild = null;
-            cosyLoaded = false;
-        }
-        settleCosy(new Error(`本地语音进程起不来：${error.message}`));
-    });
-    child.on("exit", (code) => {
-        if (cosyChild === child) {
-            cosyChild = null;
-            cosyLoaded = false;
-        }
-        settleCosy(new Error(`本地语音进程退出（code ${code}），下次合成会重新加载模型`));
+    const failed = (error: Error) => {
+        if (cosyChild !== child) return;
+        cosyChild = null;
+        cosyLoaded = false;
+        settleCosy(error);
+    };
+    child.on("error", () => failed(new Error("本地配音进程启动失败，请检查运行环境和可用内存。")));
+    child.on("exit", () => failed(new Error("本地配音进程已退出，下次合成会重新加载模型。")));
+    child.stdin.on("error", () => {
+        if (cosyChild === child) stopCosy();
     });
     cosyChild = child;
     cosyLoaded = false;
@@ -282,6 +279,8 @@ function spawnCosy() {
 }
 
 function stopCosy() {
+    if (cosyIdleTimer) clearTimeout(cosyIdleTimer);
+    cosyIdleTimer = null;
     const child = cosyChild;
     cosyChild = null;
     cosyLoaded = false;
@@ -358,15 +357,16 @@ async function synthesizeCosy(text: string, voice: string, speed: number, instru
             speed: Number.isFinite(speed) && speed > 0 ? Math.min(2, Math.max(0.5, speed)) : 1,
             ...(instruct ? { instruct } : {}),
         });
-        touchCosyIdle();
         process.stdout.write(`[local-tts] cosy ${text.length}字 ${reply.synthMs ?? 0}ms 载入${reply.loadMs ?? 0}ms\n`);
         return await readFile(output);
     } finally {
+        // 失败的合成也要回收模型，避免空闲计时器在任务中途触发后无人重新设置。
+        if (cosyChild) touchCosyIdle();
         await rm(output, { force: true }).catch(() => undefined);
     }
 }
 
-/** 预热：进画布时后台把模型拉起来，避免第一条合成干等 40 多秒。 */
+/** 打开配音工具时预热，日常浏览画布和听写不启动模型。 */
 function warmCosy() {
     if (cosyChild && cosyLoaded) {
         touchCosyIdle();
@@ -667,7 +667,7 @@ export function ttsBridge(): Plugin {
                 if (url.pathname.endsWith("/warm")) {
                     try {
                         const state = warmCosy();
-                        // 记录是谁在触发预热，用来确认「进画布自动预热」真的被页面调到了
+                        // 记录预热来源，便于排查非配音操作触发的模型加载。
                         const logFile = dataPath("logs", "tts-warm.log");
                         const line = `${new Date().toISOString()}\t${state}\t${String(req.headers.referer || "-")}\t${String(req.headers["user-agent"] || "-").slice(0, 80)}\n`;
                         void mkdir(dataPath("logs"), { recursive: true })

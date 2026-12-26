@@ -409,16 +409,6 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const effectiveConfig = useEffectiveConfig();
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    // 本地真人音色冷启动要 40 多秒，进画布就后台热起来，省得第一条干等
-    useEffect(() => {
-        warmLocalVoice(config.audioModel);
-        // 切走再切回来时补一次：闲置 10 分钟模型会退掉
-        const onVisible = () => {
-            if (document.visibilityState === "visible") warmLocalVoice(config.audioModel);
-        };
-        document.addEventListener("visibilitychange", onVisible);
-        return () => document.removeEventListener("visibilitychange", onVisible);
-    }, [config.audioModel]);
     // 「15 秒片」要用本机的 Guanmo Studio：没装就整个入口都不显示，别给客户一个必然失败的按钮
     const [studioReady, setStudioReady] = useState(false);
     useEffect(() => {
@@ -8139,6 +8129,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     const runVoiceScript = () => {
         setVoiceScriptOpen(true);
+        // 用户开始准备配音时再加载，打开画布、切回窗口和麦克风听写都不需要配音模型。
+        warmLocalVoice(config.audioModel);
     };
 
     const executeVoiceScript = ({ script, sourceNodeIds }: VoiceScriptConfirmPayload) => {

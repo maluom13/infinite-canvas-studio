@@ -1,4 +1,4 @@
-import { createWriteStream, existsSync } from "node:fs";
+import { createWriteStream, existsSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -20,10 +20,37 @@ import { dataPath, FFMPEG, PYTHON, tempPath } from "./runtime-paths";
  *   POST /local-asr      整段纯文本（语音输入用）
  *   POST /local-asr/srt  带时间轴的字幕（导入音频自动排字幕用）
  *
- * 字幕或听写模型不可用时，优先 Whisper，显存不足等情况再尝试 Vosk。
+ * 字幕优先 Whisper。快速听写运行失败时优先用轻量模型，避免再启动更大的模型。
  */
 const here = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
 const modelDir = () => dataPath("asr", "vosk-model-small-cn-0.22");
+
+export function voskInstalled(dir: string) {
+    // 解压中断也会留下目录，必须有声学模型、配置和解码图。
+    try {
+        return ["am/final.mdl", "conf/model.conf", "conf/mfcc.conf", "graph/Gr.fst", "graph/HCLr.fst"].every((file) => {
+            const info = statSync(path.join(dir, file));
+            return info.isFile() && info.size > 0;
+        });
+    } catch {
+        return false;
+    }
+}
+
+export function asrFailureMessage(error: unknown): string {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/out of memory|MemoryError|bad_alloc|cannot allocate memory|ENOMEM|WinError 1455|页面文件太小|内存不足/i.test(detail)) {
+        return "可用内存不足，语音识别无法启动。请先保存工作，关闭暂时不用的程序后重试。";
+    }
+    if (/failed to create a model|模型加载失败/i.test(detail)) {
+        return "本地语音模型加载失败。请先释放内存后重试，若仍失败请重新安装语音识别模型。";
+    }
+    if (/ModuleNotFoundError|ImportError|ENOENT|DLL load failed/i.test(detail)) {
+        return "本地语音识别组件缺失或无法加载，请修复语音识别环境。";
+    }
+    if (/^本地语音识别超时（\d+ 秒），音频可能太长$|^无法启动本地音频转码工具$/.test(detail)) return detail;
+    return "本地语音识别失败，请检查音频和本地语音服务后重试。";
+}
 
 /** whisper 与 vosk 不在同一个 Python 环境里，各找各的。 */
 const whisperPythonCandidates = [
@@ -117,10 +144,10 @@ export function asrBridge(): Plugin {
                 };
                 const senseReady = !isSrt && dictationInstalled();
                 const whisperReady = Boolean(WHISPER_PYTHON) && existsSync(here("asr_whisper.py"));
+                const voskReady = existsSync(PYTHON) && voskInstalled(modelDir());
                 const preferSense = senseReady && !(whisperReady && process.env.CANVAS_ASR_WHISPER_MODEL);
                 if (pathname === "/local-asr/status") {
                     if (req.method !== "GET") return json(405, { error: "method not allowed" });
-                    const voskReady = existsSync(modelDir()) && existsSync(PYTHON);
                     const ready = senseReady || whisperReady || voskReady;
                     return json(200, {
                         ready,
@@ -128,7 +155,7 @@ export function asrBridge(): Plugin {
                         sensevoice: { ready: senseReady },
                         whisper: { ready: whisperReady, model: WHISPER_MODEL, python: WHISPER_PYTHON },
                         vosk: { ready: voskReady, model: modelDir() },
-                        srt: existsSync(here("asr_srt.py")),
+                        srt: whisperReady || (voskReady && existsSync(here("asr_srt.py"))),
                         reason: ready ? "" : "本地语音模型还没安装：运行 tools\\setup-asr.ps1，或等启动时的后台准备完成。",
                     });
                 }
@@ -136,13 +163,14 @@ export function asrBridge(): Plugin {
                 if (!localOnly(req as never)) return json(403, { error: "仅允许本机画布访问" });
                 const query = new URL(url, "http://127.0.0.1").searchParams;
                 const forceEngine = query.get("engine") || "";
-                const fast = (forceEngine ? forceEngine === "sensevoice" && senseReady : preferSense) && dictation.warmup();
-                if (warmup) return json(200, { started: fast });
-                if (!fast && !existsSync(modelDir()) && !whisperReady) {
+                const fast = forceEngine ? forceEngine === "sensevoice" && senseReady : preferSense;
+                if (warmup) return json(200, { started: fast && dictation.warmup() });
+                if (!fast && !voskReady && !whisperReady) {
                     return json(400, { error: "本地语音模型还没安装：运行 tools\\setup-asr.ps1 后重试。" });
                 }
-                const dir = await mkdtemp(tempPath("asr-"));
+                let dir: string | undefined;
                 try {
+                    dir = await mkdtemp(tempPath("asr-"));
                     const input = path.join(dir, "recording.bin");
                     const wav = path.join(dir, "recording.wav");
                     await pipeline(req, createWriteStream(input));
@@ -157,51 +185,43 @@ export function asrBridge(): Plugin {
                     // 每句最长几个字：字幕窄屏竖版一行放不下太多，默认 14
                     const rawMax = Number(query.get("maxChars"));
                     const maxChars = Number.isFinite(rawMax) && rawMax >= 6 && rawMax <= 40 ? Math.round(rawMax) : 14;
-                    const whisperUsable = whisperReady && forceEngine !== "vosk";
-                    const voskUsable = existsSync(modelDir()) && forceEngine !== "whisper";
+                    const voskUsable = voskReady && forceEngine !== "whisper";
+                    const whisperUsable = whisperReady && forceEngine !== "vosk" && !(fast && voskUsable);
                     const warnings: string[] = [];
-
-                    if (isSrt) {
-                        // 字幕优先 whisper（准、带标点），跑挂了再退 Vosk，别把失败直接抛给用户
-                        if (whisperUsable) {
-                            try {
-                                const srt = await runPython(WHISPER_PYTHON, ["asr_whisper.py", WHISPER_MODEL, wav, String(maxChars)], WHISPER_TIMEOUT_MS);
-                                if (parseSrt(srt).length) return json(200, { srt, cues: parseSrt(srt), maxChars, engine: "whisper" });
-                                warnings.push("whisper 没识别出内容，已改用 Vosk");
-                            } catch (error) {
-                                warnings.push(`whisper 失败已降级 Vosk：${error instanceof Error ? error.message : String(error)}`);
-                            }
-                        }
-                        if (!voskUsable) return json(500, { error: warnings.join("；") || "没有可用的本地识别引擎" });
-                        const srt = await runPython(PYTHON, ["asr_srt.py", modelDir(), wav, String(maxChars)], SRT_TIMEOUT_MS);
-                        return json(200, { srt, cues: parseSrt(srt), maxChars, engine: "vosk", warnings });
-                    }
 
                     if (fast) {
                         try {
                             const text = await dictation.transcribe(wav);
                             return json(200, { text, engine: "sensevoice" });
-                        } catch {
-                            warnings.push("快速听写暂时不可用，已切换到备用识别");
+                        } catch (error) {
+                            if (!voskUsable && !whisperUsable) throw error;
+                            warnings.push("快速听写暂时不可用，已切换到备用识别。");
                         }
                     }
                     if (whisperUsable) {
                         try {
-                            const srt = await runPython(WHISPER_PYTHON, ["asr_whisper.py", WHISPER_MODEL, wav, "0"], WHISPER_TIMEOUT_MS);
+                            const srt = await runPython(WHISPER_PYTHON, ["asr_whisper.py", WHISPER_MODEL, wav, isSrt ? String(maxChars) : "0"], WHISPER_TIMEOUT_MS);
                             const cues = parseSrt(srt);
+                            if (isSrt && cues.length) return json(200, { srt, cues, maxChars, engine: "whisper" });
                             if (cues.length) return json(200, { text: cues.map((cue) => cue.text).join(""), engine: "whisper", warnings });
-                            warnings.push("whisper 没识别出内容，已改用 Vosk");
+                            if (!voskUsable) return json(500, { error: "没有识别到语音，请检查录音内容。" });
+                            warnings.push("未识别到语音，已改用轻量识别。");
                         } catch (error) {
-                            warnings.push(`whisper 失败已降级 Vosk：${error instanceof Error ? error.message : String(error)}`);
+                            if (!voskUsable) throw error;
+                            warnings.push("首选识别引擎不可用，已改用轻量识别。");
                         }
                     }
-                    if (!voskUsable) return json(500, { error: warnings.join("；") || "没有可用的本地识别引擎" });
+                    if (!voskUsable) return json(500, { error: "指定的本地识别引擎不可用，请检查语音模型安装。" });
+                    if (isSrt) {
+                        const srt = await runPython(PYTHON, ["asr_srt.py", modelDir(), wav, String(maxChars)], SRT_TIMEOUT_MS);
+                        return json(200, { srt, cues: parseSrt(srt), maxChars, engine: "vosk", warnings });
+                    }
                     const text = await runPython(PYTHON, ["asr_vosk.py", modelDir(), wav], SRT_TIMEOUT_MS);
                     return json(200, { text, engine: "vosk", warnings });
                 } catch (error) {
-                    return json(500, { error: error instanceof Error ? error.message : "本地语音识别失败" });
+                    return json(500, { error: asrFailureMessage(error) });
                 } finally {
-                    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+                    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
                 }
             });
         },

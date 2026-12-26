@@ -2,7 +2,7 @@
  * 本地真人音色（CosyVoice2）预热。
  *
  * 这个模型首次合成要先加载约 3GB 权重，冷启动 40 多秒，画布上就是干转圈。
- * 所以进画布时在后台先把它拉起来：等用户写完稿子点生成，模型通常已经热了。
+ * 打开「配全本」后趁用户准备文稿时加载，普通浏览和听写不预热。
  *
  * 只在用本地真人音色、且在本机打开画布时才预热；用 Edge 或第三方语音渠道不占这份显存。
  */
@@ -19,14 +19,8 @@ export function warmLocalVoice(audioModel: string) {
         if (!/cosy/i.test(audioModel || "")) return;
         warming = true;
         void fetch(`${origin}/tts/warm`, { method: "POST", cache: "no-store" })
-            .then(() => {
-                // 预热请求很快就返回（真正加载在后台），放开标记，
-                // 页面重新可见时还能再叫一次，把闲置退出的模型重新拉起来
-                warming = false;
-            })
-            .catch(() => {
-                warming = false;
-            });
+            .catch(() => undefined)
+            .finally(() => { warming = false; });
     } catch {
         /* 非浏览器环境（测试）跳过 */
     }
