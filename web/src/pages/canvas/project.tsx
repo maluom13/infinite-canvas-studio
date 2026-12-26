@@ -9,6 +9,7 @@ import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistenc
 
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
 type SubtitleStyleKey = "outline" | "bar" | "punch" | "yellow" | "minimal";
+type SubtitleMode = "original" | "translate" | "burn" | "originalBurn";
 
 function localVoiceLabel(name: string, customLabels: Record<string, string> = {}) {
     const labels: Record<string, string> = {
@@ -36,8 +37,9 @@ import { requestEdit, requestGeneration, requestImageQuestion, resumeImageTask }
 import { toChineseErrorMessage } from "@/services/api/api-error";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { warmLocalDictation } from "@/services/api/local-asr";
+import { extractLocalSubtitles, formatSubtitleSrt, translateSubtitleCues, type SubtitleCue } from "@/services/api/subtitle-translation";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask, type StoredVideoFile } from "@/services/api/video";
-import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig, modelCapabilityOf } from "@/stores/use-config-store";
+import { defaultConfig, useConfigStore, useEffectiveConfig, resolveModelRequestConfig, resolveModelScript, boolConfig, modelCapabilityOf, selectableModelsByCapability } from "@/stores/use-config-store";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { resolveMediaUrl, getMediaBlob, setMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
@@ -899,7 +901,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         running: boolean;
     }>({ open: false, videoIds: [], audioId: null, audioTitle: "", ratio: "keep", transition: 0.35, transitionStyle: "dissolve", burnSubtitles: true, subtitleStyle: "outline", musicVolume: 35, duckDepth: 14, loopMusic: true, autoBgm: true, autoBgmStyle: "auto", running: false });
     /** 加字幕前的比例选择：默认保持原比例 */
-    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean }>({ open: false, node: null, ratio: "keep", style: "outline", running: false });
+    const [subtitleDialog, setSubtitleDialog] = useState<{ open: boolean; node: CanvasNodeData | null; ratio: SubtitleRatio; style: SubtitleStyleKey; running: boolean; mode: SubtitleMode; targetLanguage: string; source: "auto" | "audio" }>({ open: false, node: null, ratio: "keep", style: "outline", running: false, mode: "translate", targetLanguage: "简体中文", source: "auto" });
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [isNodeResizing, setIsNodeResizing] = useState(false);
@@ -5579,21 +5581,52 @@ const loadedProjectIdRef = useRef<string | null>(null);
             message.warning("这个节点还没有视频");
             return;
         }
-        setSubtitleDialog({ open: true, node, ratio: "keep", style: "outline", running: false });
+        setSubtitleDialog({ open: true, node, ratio: "keep", style: "outline", running: false, mode: "translate", targetLanguage: "简体中文", source: "auto" });
     }, [message]);
 
     const addSubtitleToVideo = useCallback(
-        async (node: CanvasNodeData, ratio: SubtitleRatio, style: SubtitleStyleKey) => {
+        async (node: CanvasNodeData, ratio: SubtitleRatio, style: SubtitleStyleKey, mode: SubtitleMode, targetLanguage: string, subtitleSource: "auto" | "audio") => {
             const source = node.metadata?.content;
             if (!source) {
                 message.warning("这个节点还没有视频");
                 return;
             }
-            const hide = message.loading("正在本地识别语音并烧字幕…（离线运行，可能要一两分钟）", 0);
+            const hide = message.loading("正在提取字幕或自动识别视频语音…", 0);
             try {
                 const blob = await readStoredBlob(node.metadata?.storageKey, source);
                 if (!blob) throw new Error("源视频读不出来（可能已被清理）");
+                const extracted = await extractLocalSubtitles(blob, subtitleSource);
+                const addSrtNode = (cues: SubtitleCue[], title: string, y: number) => {
+                    const srt = formatSubtitleSrt(cues);
+                    const created = createCanvasNode(CanvasNodeType.Text, { x: node.position.x + node.width + 300, y }, { content: srt, status: NODE_STATUS_SUCCESS, fontSize: 14 });
+                    setNodes((prev) => [...prev, { ...created, title, width: 360, height: 300 }]);
+                    setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: created.id }]);
+                    return srt;
+                };
+                const originalSrt = addSrtNode(extracted.cues, "字幕 · 原文 SRT", node.position.y + 150);
+                if (mode === "original") {
+                    saveAs(new Blob([originalSrt], { type: "application/x-subrip;charset=utf-8" }), "原文字幕.srt");
+                    message.success("已提取原文字幕并保存 SRT");
+                    return;
+                }
+                let cues = extracted.cues;
+                if (mode !== "originalBurn") {
+                    let textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
+                    if (!isAiConfigReady(textConfig, textConfig.model)) {
+                        const available = selectableModelsByCapability(effectiveConfig, "text").find((model) => isAiConfigReady(effectiveConfig, model));
+                        if (!available) throw new Error("原文字幕已提取；请在模型设置中配置文本模型，再翻译字幕。");
+                        textConfig = { ...textConfig, model: available };
+                    }
+                    cues = await translateSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文");
+                    const translatedSrt = addSrtNode(cues, "字幕 · 翻译 SRT", node.position.y + 490);
+                    saveAs(new Blob([translatedSrt], { type: "application/x-subrip;charset=utf-8" }), "翻译字幕.srt");
+                    if (mode === "translate") {
+                        message.success("原文和翻译字幕已生成，SRT 已下载");
+                        return;
+                    }
+                }
                 const form = new FormData();
+                form.append("cues", JSON.stringify(cues));
                 form.append("video", new File([blob], "in.mp4", { type: blob.type || "video/mp4" }));
                 form.append("maxChars", "14");
                 form.append("ratio", ratio);
@@ -5610,7 +5643,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const coverFile = cover ? await uploadImage(cover).catch(() => null) : null;
                 const created = createCanvasNode(
                     CanvasNodeType.Video,
-                    { x: node.position.x + node.width + 120, y: node.position.y },
+                    { x: node.position.x + node.width + 790, y: node.position.y + node.height / 2 },
                     {
                         ...videoMetadata({
                             url: URL.createObjectURL(output),
@@ -5632,7 +5665,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 hide();
             }
         },
-        [message, setConnections, setNodes],
+        [effectiveConfig, isAiConfigReady, message, setConnections, setNodes],
     );
 
     /** 音频/视频转文字：本地离线识别说话内容，生成一个文字节点连在右侧，方便拿来做脚本/配音稿/复用。 */
@@ -9107,18 +9140,35 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 <Modal
                     open={subtitleDialog.open}
                     onCancel={() => setSubtitleDialog((prev) => ({ ...prev, open: false }))}
-                    title="加字幕"
+                    title="提取／翻译字幕"
                     centered
-                    width={420}
-                    okText={subtitleDialog.running ? "识别中…" : "开始识别并烧录"}
+                    width={480}
+                    okText={subtitleDialog.running ? "识别中…" : "开始处理"}
                     okButtonProps={{ loading: subtitleDialog.running }}
                     onOk={() => {
                         const target = subtitleDialog.node;
                         if (!target) return;
                         setSubtitleDialog((prev) => ({ ...prev, open: false }));
-                        void addSubtitleToVideo(target, subtitleDialog.ratio, subtitleDialog.style);
+                        void addSubtitleToVideo(target, subtitleDialog.ratio, subtitleDialog.style, subtitleDialog.mode, subtitleDialog.targetLanguage, subtitleDialog.source);
                     }}
                 >
+                    <p className="mb-3 text-xs text-stone-500">优先提取内嵌文字字幕轨，否则本地自动识别视频中所说的语言。翻译使用当前配置的文本模型，仅发送字幕文字，不发送视频。</p>
+                    <Radio.Group value={subtitleDialog.mode} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, mode: event.target.value as SubtitleMode }))} optionType="button" buttonStyle="solid">
+                        <Radio.Button value="original">提取原文 SRT</Radio.Button>
+                        <Radio.Button value="translate">提取并翻译</Radio.Button>
+                        <Radio.Button value="burn">翻译并烧录</Radio.Button>
+                        <Radio.Button value="originalBurn">原文烧录</Radio.Button>
+                    </Radio.Group>
+                    <div className="mt-4 mb-2 text-xs text-stone-500">字幕来源</div>
+                    <Radio.Group value={subtitleDialog.source} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, source: event.target.value }))} optionType="button">
+                        <Radio.Button value="auto">自动（优先字幕轨）</Radio.Button>
+                        <Radio.Button value="audio">识别视频对白</Radio.Button>
+                    </Radio.Group>
+                    {(subtitleDialog.mode === "translate" || subtitleDialog.mode === "burn") && <div className="mt-4">
+                        <div className="mb-2 text-xs text-stone-500">目标语言</div>
+                        <Input value={subtitleDialog.targetLanguage} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, targetLanguage: event.target.value }))} placeholder="简体中文，例如英语、日语、韩语" />
+                    </div>}
+                    {(subtitleDialog.mode === "burn" || subtitleDialog.mode === "originalBurn") && <div className="mt-4">
                     <p className="mb-3 text-xs text-stone-500">画幅决定字幕落在什么尺寸的画面上：选「保持原比例」就完全不裁剪。</p>
                     <Radio.Group value={subtitleDialog.ratio} onChange={(event) => setSubtitleDialog((prev) => ({ ...prev, ratio: event.target.value as SubtitleRatio }))} optionType="button" buttonStyle="solid">
                         <Radio.Button value="keep">保持原比例</Radio.Button>
@@ -9134,6 +9184,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <Radio.Button value="yellow">黄字</Radio.Button>
                         <Radio.Button value="minimal">细字</Radio.Button>
                     </Radio.Group>
+                    </div>}
                 </Modal>
 
                 {selectedNodeIds.size > 1 ? (

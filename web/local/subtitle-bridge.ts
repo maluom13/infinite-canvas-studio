@@ -10,6 +10,7 @@ import type { Plugin } from "vite";
 import { runFfmpeg } from "./ffmpeg-run";
 import { parseMultipart } from "./multipart-video";
 import { SUBTITLE_FFMPEG, burnSubtitles } from "./subtitle-render";
+import type { Cue } from "./subtitle-text";
 import { FFPROBE } from "./runtime-paths";
 
 async function readBody(req: import("node:http").IncomingMessage): Promise<Buffer> {
@@ -74,7 +75,12 @@ export function subtitleBridge(): Plugin {
                         }
 
                         const output = path.join(dir, "out.mp4");
-                        const lines = await burnSubtitles(dir, working, output, { maxChars, style: field("style") });
+                        const rawCues = field("cues");
+                        const cues: Cue[] | undefined = rawCues ? JSON.parse(rawCues) : undefined;
+                        if (rawCues && (!Array.isArray(cues) || !cues.length || cues.some((cue) => !cue || typeof cue.text !== "string" || !cue.text.trim() || !Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.start < 0 || cue.end <= cue.start))) {
+                            throw new Error("字幕时间轴无效");
+                        }
+                        const lines = await burnSubtitles(dir, working, output, { maxChars, style: field("style"), cues });
                         if (!lines) throw new Error("没有识别到说话内容（可能是纯音乐或无人声）");
 
                         const data = await readFile(output);

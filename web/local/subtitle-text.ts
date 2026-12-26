@@ -33,7 +33,7 @@ export function parseSrt(text: string): Cue[] {
 
 /** 按字数折行：先均分，再尽量落在标点上，避免出现"最后一行只剩一个字" */
 export function wrapText(text: string, maxChars: number): string[] {
-    const clean = text.replace(/\s+/g, "");
+    const clean = text.replace(/(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, "").replace(/\s+/g, " ").trim();
     if (clean.length <= maxChars) return [clean];
     const lines = Math.ceil(clean.length / maxChars);
     const per = Math.ceil(clean.length / lines);

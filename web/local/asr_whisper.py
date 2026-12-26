@@ -9,7 +9,7 @@
 
 用法：python asr_whisper.py <模型名 base|small> <wav> [最长一行字数=14]
 """
-import os
+import json
 import re
 import sys
 import wave
@@ -92,6 +92,7 @@ def main() -> None:
     model_name = sys.argv[1]
     wav_path = sys.argv[2]
     max_chars = int(sys.argv[3]) if len(sys.argv) > 3 else 14
+    multilingual = sys.argv[4:] == ["--multilingual"]
 
     with wave.open(wav_path, "rb") as wav:
         if wav.getnchannels() != 1 or wav.getframerate() != SAMPLE_RATE or wav.getsampwidth() != 2:
@@ -106,13 +107,25 @@ def main() -> None:
 
     result = model.transcribe(
         wav_path,
-        language="zh",
+        language=None if multilingual else "zh",
+        task="transcribe",
         fp16=(device == "cuda"),
         # 不加这句中文会输出繁体；关掉 condition_on_previous_text 能显著减少重复刷屏，也更快
-        initial_prompt="以下是普通话的句子，请用简体中文输出。",
+        initial_prompt=None if multilingual else "以下是普通话的句子，请用简体中文输出。",
         condition_on_previous_text=False,
-        verbose=False,
+        verbose=None,
     )
+
+    if multilingual:
+        # 保留原句的时间轴和单词边界，翻译后再按目标语言排版。
+        cues = []
+        for segment in result["segments"]:
+            text = str(segment["text"]).strip()
+            start, end = round(segment["start"], 3), round(segment["end"], 3)
+            if text and end > start >= 0:
+                cues.append({"start": start, "end": end, "text": text})
+        print(json.dumps({"language": result["language"], "cues": cues}, ensure_ascii=False))
+        return
 
     blocks = []
     index = 0

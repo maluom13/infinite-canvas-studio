@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 
 import { createDictation, dictationInstalled } from "./asr-dictation";
+import { runFfmpeg } from "./ffmpeg-run";
 import { dataPath, FFMPEG, PYTHON, tempPath } from "./runtime-paths";
 
 /**
@@ -83,8 +84,8 @@ export function parseSrt(raw: string): SrtCue[] {
         const [from, to] = arrow.split("-->").map((part) => part.trim());
         const start = time(from);
         const end = time(to);
-        const text = lines[lines.indexOf(arrow) + 1] || "";
-        if (!Number.isFinite(start) || !Number.isFinite(end) || !text) continue;
+        const text = lines.slice(lines.indexOf(arrow) + 1).join("\n").replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, "").trim();
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || !text) continue;
         cues.push({ start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), text });
     }
     return cues;
@@ -162,10 +163,11 @@ export function asrBridge(): Plugin {
                 if (req.method !== "POST") return json(405, { error: "method not allowed" });
                 if (!localOnly(req as never)) return json(403, { error: "仅允许本机画布访问" });
                 const query = new URL(url, "http://127.0.0.1").searchParams;
+                const multilingual = isSrt && query.get("language") === "auto";
                 const forceEngine = query.get("engine") || "";
                 const fast = forceEngine ? forceEngine === "sensevoice" && senseReady : preferSense;
                 if (warmup) return json(200, { started: fast && dictation.warmup() });
-                if (!fast && !voskReady && !whisperReady) {
+                if (!multilingual && !fast && !voskReady && !whisperReady) {
                     return json(400, { error: "本地语音模型还没安装：运行 tools\\setup-asr.ps1 后重试。" });
                 }
                 let dir: string | undefined;
@@ -175,12 +177,27 @@ export function asrBridge(): Plugin {
                     const wav = path.join(dir, "recording.wav");
                     await pipeline(req, createWriteStream(input));
                     if (!existsSync(input)) return json(400, { error: "没有收到录音" });
+                    if (multilingual && query.get("source") !== "audio") {
+                        // 内嵌文本字幕无需语音模型，也适用于没有音轨的视频。
+                        const track = await runFfmpeg(FFMPEG, ["-v", "error", "-i", input, "-map", "0:s:0", "-f", "srt", "pipe:1"]).catch(() => null);
+                        const cues = parseSrt(track?.stdout || "");
+                        if (cues.length) return json(200, { cues, engine: "embedded" });
+                    }
                     const decoded = await new Promise<boolean>((resolve, reject) => {
                         const ffmpeg = spawn(FFMPEG, ["-y", "-loglevel", "error", "-i", input, "-vn", "-ar", "16000", "-ac", "1", "-f", "wav", wav], { windowsHide: true, stdio: "ignore" });
                         ffmpeg.once("error", () => reject(new Error("无法启动本地音频转码工具")));
                         ffmpeg.once("close", (code) => resolve(code === 0));
                     });
-                    if (!decoded) return json(400, { error: "无法读取音频，请检查文件是否完整并包含声音轨道" });
+                    if (!decoded) return json(400, { error: multilingual ? "没有可读取的声音。画面上压制的字幕无法作为文字轨提取。" : "无法读取音频，请检查文件是否完整并包含声音轨道" });
+                    if (multilingual) {
+                        if (!whisperReady || WHISPER_MODEL.endsWith(".en")) {
+                            return json(400, { error: "请安装多语种语音识别模型，或导入带文字字幕轨的视频。" });
+                        }
+                        const raw = await runPython(WHISPER_PYTHON, ["asr_whisper.py", WHISPER_MODEL, wav, "0", "--multilingual"], WHISPER_TIMEOUT_MS);
+                        const result = JSON.parse(raw) as { language: string; cues: SrtCue[] };
+                        if (!result.cues.length) return json(400, { error: "未识别到对白，请检查视频能否听清人声。" });
+                        return json(200, { ...result, engine: "whisper" });
+                    }
 
                     // 每句最长几个字：字幕窄屏竖版一行放不下太多，默认 14
                     const rawMax = Number(query.get("maxChars"));
