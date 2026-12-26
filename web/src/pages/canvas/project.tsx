@@ -1982,29 +1982,37 @@ const loadedProjectIdRef = useRef<string | null>(null);
         [selectedNodeIds, setNodes],
     );
 
-    /** 把选中的视频按从左到右拼成一条成片：本地 ffmpeg 归一 → 拼接 → 9:16 → 响度归一。 */
-    const stitchSelectedVideos = useCallback(async () => {
+    /** 默认完整直拼，不让转场吃掉分镜时长。 */
+    const stitchSelectedVideos = useCallback(async (mode: "quick" | "dissolve") => {
         const videos = nodesRef.current
             .filter((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Video && node.metadata?.content)
-            .sort((a, b) => a.position.x - b.position.x);
+            .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
         if (videos.length < 2) {
             message.warning("至少选中两段视频再合成");
             return;
         }
-        const hide = message.loading(`正在拼接 ${videos.length} 段…（本地 ffmpeg，可能要几十秒）`, 0);
+        setDialogNodeId(null);
+        const jobId = `stitch-${nanoid()}`;
+        const jobs = useCanvasJobsStore.getState();
+        const name = mode === "quick" ? "快速合成" : "转场合成";
+        jobs.startJob(jobId, `${name} · ${videos.length} 段`, "正在读取视频片段");
+        const hide = message.loading(`正在本地合成 ${videos.length} 段视频…`, 0);
         try {
             const form = new FormData();
-            // 默认保持原片分辨率与画幅（不再强行把横屏 1280×720 裁成 406×720 导致发糊），并带 0.35s 丝滑溶画转场
-            form.append("transition", "0.35");
-            form.append("transitionStyle", "dissolve");
-            form.append("loudness", "1");
-            for (let index = 0; index < videos.length; index += 1) {
-                const source = videos[index].metadata?.content || "";
-                const response = await fetch(source);
-                if (!response.ok) throw new Error(`第 ${index + 1} 段读不出来（可能已被清理）`);
-                const blob = await response.blob();
-                form.append("clip", new File([blob], `clip-${index}.mp4`, { type: blob.type || "video/mp4" }));
+            if (mode === "quick") {
+                form.append("quick", "1");
+            } else {
+                form.append("transition", "0.35");
+                form.append("transitionStyle", "dissolve");
+                form.append("loudness", "1");
             }
+            for (let index = 0; index < videos.length; index += 1) {
+                const meta = videos[index].metadata;
+                const blob = await readStoredBlob(meta?.storageKey, meta?.content);
+                if (!blob) throw new Error(`第 ${index + 1} 段读不出来（可能已被清理）`);
+                form.append("clip", blob, `clip-${index}.mp4`);
+            }
+            jobs.updateJob(jobId, { detail: mode === "quick" ? "正在拼接原片，规格不一致时自动适配" : "正在添加溶画转场并统一音量" });
             const result = await fetch("/local-stitch", { method: "POST", body: form });
             if (!result.ok) {
                 const detail = await result.json().catch(() => ({ error: "" }));
@@ -2012,26 +2020,49 @@ const loadedProjectIdRef = useRef<string | null>(null);
             }
             const output = await result.blob();
             const storageKey = `video:${nanoid()}`;
-            await setMediaBlob(storageKey, output);
+            const durationMs = Number(result.headers.get("X-Video-Duration-Ms")) || undefined;
             const outWidth = Number(result.headers.get("X-Video-Width")) || videos[0].metadata?.naturalWidth || 1280;
             const outHeight = Number(result.headers.get("X-Video-Height")) || videos[0].metadata?.naturalHeight || 720;
             // 顺带抽一帧当封面：成片节点没有 poster 时，播放前是一块黑，看着像没生成成功
-            const cover = await captureVideoCover(output).catch(() => null);
-            const coverFile = cover ? await uploadImage(cover).catch(() => null) : null;
+            const [url, coverFile] = await Promise.all([
+                setMediaBlob(storageKey, output),
+                captureVideoCover(output).then((cover) => cover ? uploadImage(cover) : null).catch(() => null),
+            ]);
             const last = videos[videos.length - 1];
-            const node = createCanvasNode(
+            const node = fitVideoNode(createCanvasNode(
                 CanvasNodeType.Video,
-                { x: last.position.x, y: last.position.y + last.height + 120 },
-                { ...videoMetadata({ url: URL.createObjectURL(output), storageKey, width: outWidth, height: outHeight, bytes: output.size, mimeType: "video/mp4" }), posterKey: coverFile?.storageKey },
-            );
-            setNodes((prev) => [...prev, fitVideoNode({ ...node, title: `成片 · ${videos.length} 段` })]);
-            message.success(`成片已生成：${videos.length} 段拼成一条`);
+                { x: last.position.x + last.width / 2, y: last.position.y + last.height + 120 },
+                { ...videoMetadata({ url, storageKey, width: outWidth, height: outHeight, durationMs, bytes: output.size, mimeType: "video/mp4" }), posterKey: coverFile?.storageKey },
+            ));
+            const addResult = (prev: CanvasNodeData[]) => {
+                const x = last.position.x + (last.width - node.width) / 2;
+                let y = last.position.y + last.height + 120;
+                const column = prev.filter((n) => n.position.x < x + node.width && n.position.x + n.width > x);
+                for (const n of column.sort((a, b) => a.position.y - b.position.y)) {
+                    if (n.position.y >= y + node.height) break;
+                    if (n.position.y + n.height > y) y = n.position.y + n.height + 120;
+                }
+                return [...prev, { ...node, position: { x, y }, title: `成片 · ${videos.length} 段` }];
+            };
+            if (loadedProjectIdRef.current === projectId) {
+                setNodes(addResult);
+                if (selectedNodeIdsRef.current === selectedNodeIds) setSelectedNodeIds(new Set([node.id]));
+            } else {
+                const source = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+                if (!source) throw new Error("原画布已移除，无法保存成片");
+                updateProject(projectId, { nodes: addResult(source.nodes) });
+            }
+            const copied = result.headers.get("X-Stitch-Mode") === "copy";
+            jobs.finishJob(jobId, `成片已就绪（${outWidth}×${outHeight}）${copied ? " · 画面未重新编码" : ""}`, node.id);
+            message.success(`${videos.length} 段已合成${durationMs ? ` · ${durationMs / 1000} 秒` : ""}`);
         } catch (error) {
-            message.error(toChineseErrorMessage(error, "拼片失败"));
+            const detail = toChineseErrorMessage(error, "拼片失败");
+            jobs.failJob(jobId, detail);
+            message.error(detail);
         } finally {
             hide();
         }
-    }, [message, selectedNodeIds, setNodes]);
+    }, [fitVideoNode, message, projectId, selectedNodeIds, setNodes, updateProject]);
 
     /** 成片导出：按入点/出点裁切后拼接，画幅可选，产出新节点 */
     const exportTimeline = useCallback(

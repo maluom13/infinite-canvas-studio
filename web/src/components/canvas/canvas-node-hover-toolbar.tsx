@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { App, Modal, Segmented, Tooltip } from "antd";
+import { App, Dropdown, Modal, Segmented, Tooltip, type MenuProps } from "antd";
 import { AudioLines, Captions, Download, Ellipsis, FileText, FolderPlus, Image as ImageIcon, Info, Layers, ListChecks, MessageSquare, Minus, Music2, Plus, RefreshCw, Settings2, Sparkles, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -53,15 +53,30 @@ type CanvasNodeHoverToolbarProps = {
     extraTools?: CanvasNodeToolbarItem[];
 };
 
-type ToolbarTool = {
-    id: string;
-    title: string;
-    label: string;
-    icon: ReactNode;
-    onClick: () => void;
-    active?: boolean;
-    danger?: boolean;
-};
+type ToolbarTool = CanvasNodeToolbarItem;
+
+const videoShortcuts = new Set(["info", "retry", "edit", "saveAsset", "download", "continueVideo"]);
+
+function videoMenu(tools: ToolbarTool[]): MenuProps {
+    const groups = [
+        { label: "镜头与画面", ids: ["splitScenes", "remakeVideo", "upscaleVideo", "depthVideo", "reverseVideoPrompt"] },
+        { label: "声音与字幕", ids: ["addSubtitle", "autoBgmVideo", "audioToText"] },
+        { label: "文件与发布", ids: ["uploadVideo", "publishVideo"] },
+    ];
+    const remaining = new Map(tools.filter((tool) => !videoShortcuts.has(tool.id)).map((tool) => [tool.id, tool]));
+    const items: MenuProps["items"] = [];
+    for (const { label, ids } of [...groups, { label: "其他工具", ids: [] }]) {
+        const children = [];
+        for (const id of ids.length ? ids : remaining.keys()) {
+            const tool = remaining.get(id);
+            if (!tool) continue;
+            remaining.delete(id);
+            children.push({ key: id, label: tool.label, icon: tool.icon, title: tool.title, danger: tool.danger, onClick: tool.onClick });
+        }
+        if (children.length) items.push({ type: "group", label, children });
+    }
+    return { items, style: { maxHeight: "65vh", overflowY: "auto" } };
+}
 
 export function CanvasNodeHoverToolbar({
     node,
@@ -108,6 +123,7 @@ export function CanvasNodeHoverToolbar({
     const [draftShowImageToolLabels, setDraftShowImageToolLabels] = useState(false);
     const [imageToolSettingsOpen, setImageToolSettingsOpen] = useState(false);
     const { message } = App.useApp();
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const copyText = useCopyText();
 
@@ -161,13 +177,15 @@ export function CanvasNodeHoverToolbar({
         setImageToolSettingsOpen(true);
     }
 
+    const hasGenerationDetails = isVideo && Boolean(node.metadata?.generationAccountLabel || node.metadata?.generationAccountId || node.metadata?.generationSteps?.length);
+    const deleteTool = { id: "delete", title: t("canvas.nodeToolbar.removeTitle"), label: t("common.delete"), icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true };
     const baseToolbarTools: ToolbarTool[] = [
-        { id: "info", title: t("canvas.nodeToolbar.infoTitle"), label: t("canvas.nodeToolbar.info"), icon: <Info className="size-4" />, onClick: () => onInfo(node) },
+        { id: "info", title: hasVideo && hasGenerationDetails ? "视频信息 · 查看生成账号与步骤" : t("canvas.nodeToolbar.infoTitle"), label: t("canvas.nodeToolbar.info"), icon: <Info className="size-4" />, onClick: () => onInfo(node) },
         ...(node.type === CanvasNodeType.Group && onUngroup ? [{ id: "ungroup", title: t("canvas.nodeToolbar.ungroupTitle"), label: t("canvas.nodeToolbar.ungroup"), icon: <Ungroup className="size-4" />, onClick: () => onUngroup(node) }] : []),
-        { id: "delete", title: t("canvas.nodeToolbar.removeTitle"), label: t("common.delete"), icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
+        ...(!hasVideo ? [deleteTool] : []),
     ];
     const nodeToolbarTools: ToolbarTool[] = [
-        ...(isVideo && (node.metadata?.generationAccountLabel || node.metadata?.generationAccountId || node.metadata?.generationSteps?.length)
+        ...(!hasVideo && hasGenerationDetails
             ? [{ id: "generationDetails", title: "查看生成账号与步骤", label: "生成详情", icon: <ListChecks className="size-4" />, onClick: () => onInfo(node) }]
             : []),
         ...(canQueryVideoTask ? [{ id: "queryVideoTask", title: t("canvas.nodeToolbar.queryVideoTaskTitle"), label: t("canvas.nodeToolbar.queryVideoTask"), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
@@ -201,6 +219,7 @@ export function CanvasNodeHoverToolbar({
         ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
     ];
     const toolbarTools = hasImage ? [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)) : [...baseToolbarTools, ...nodeToolbarTools, ...extraTools];
+    const visibleTools = hasVideo ? toolbarTools.filter((tool) => videoShortcuts.has(tool.id)) : toolbarTools;
     const selectableImageToolbarTools = [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => tool.id !== "retry") as ImageToolbarSettingsTool[];
 
     const closeImageToolSettings = () => {
@@ -228,9 +247,12 @@ export function CanvasNodeHoverToolbar({
     return (
         <>
             <div
-                className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border border-black/10 bg-white text-[15px] text-[#242529] shadow-[0_8px_28px_rgba(15,23,42,.12)]"
+                className={`absolute z-[70] flex -translate-x-1/2 -translate-y-full items-center rounded-2xl border shadow-lg ${hasVideo ? "h-11 max-w-full px-1 text-sm" : "h-12 text-[15px]"}`}
                 data-node-toolbar={node.id}
-                style={{ left, top }}
+                style={{
+                    left: hasVideo ? `clamp(min(50%, 11rem), ${left}px, max(50%, 100% - 11rem))` : left,
+                    top, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item,
+                }}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
                     if (!imageToolSettingsOpen) onLeave();
@@ -238,9 +260,20 @@ export function CanvasNodeHoverToolbar({
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
             >
-                {toolbarTools.map((tool) => (
-                    <ToolbarAction key={tool.id} {...tool} showLabel={isImage ? showImageToolLabels : true} />
+                {visibleTools.map((tool) => (
+                    <ToolbarAction key={tool.id} {...tool} compact={hasVideo} showLabel={!hasVideo && (!isImage || showImageToolLabels)} />
                 ))}
+                {hasVideo ? (
+                    <>
+                        <span className="mx-1 h-4 w-px" style={{ background: theme.toolbar.border }} />
+                        <Dropdown key={node.id} trigger={["click"]} placement="bottomRight" menu={videoMenu(toolbarTools)}>
+                            <button type="button" data-canvas-shortcuts-ignore aria-label="更多视频操作" className="flex h-9 items-center gap-1 whitespace-nowrap rounded-lg px-2 hover:bg-black/5 dark:hover:bg-white/10">
+                                <Ellipsis className="size-4" />更多
+                            </button>
+                        </Dropdown>
+                        <ToolbarAction {...deleteTool} compact showLabel={false} />
+                    </>
+                ) : null}
                 {hasImage ? <ToolbarAction id="more" title={t("canvas.imageTools.configure")} label={t("canvas.imageTools.more")} icon={<Ellipsis className="size-4" />} active={imageToolSettingsOpen} onClick={openImageToolSettings} showLabel={showImageToolLabels} /> : null}
             </div>
             {hasImage ? (
@@ -358,12 +391,12 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
     );
 }
 
-function ToolbarAction({ title, label, icon, onClick, showLabel, active = false, danger = false }: ToolbarTool & { showLabel: boolean }) {
+function ToolbarAction({ title, label, icon, onClick, showLabel, compact, active = false, danger = false }: ToolbarTool & { showLabel: boolean; compact?: boolean }) {
     const hasText = showLabel && Boolean(label);
     return (
-        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500 } }}>
-            <button type="button" className={`group relative flex h-12 items-center whitespace-nowrap px-1.5 ${danger ? "text-[#ef4444]" : ""}`} onClick={onClick} aria-label={title}>
-                <span className={`flex h-9 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition group-hover:bg-[#f0f0f1] ${active ? "bg-[#eeeeef]" : ""}`}>
+        <Tooltip title={title} placement="top" mouseEnterDelay={0.2}>
+            <button type="button" className={`group relative flex items-center justify-center whitespace-nowrap ${compact ? "size-9" : "h-12 px-1.5"} ${danger ? "text-red-500" : ""}`} onClick={onClick} aria-label={title}>
+                <span className={`flex h-9 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition group-hover:bg-black/5 dark:group-hover:bg-white/10 ${active ? "bg-black/5 dark:bg-white/10" : ""}`}>
                     {icon}
                     {hasText ? <span>{label}</span> : null}
                 </span>

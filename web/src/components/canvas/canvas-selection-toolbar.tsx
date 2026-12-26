@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { Clapperboard, ScanEye, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, AudioLines, Group, MoveHorizontal, MoveVertical, Sparkles, Type, Ungroup, Wand2, Music, Layers } from "lucide-react";
-import { Tooltip } from "antd";
+import { ChevronDown, Clapperboard, ScanEye, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, AudioLines, Group, MoveHorizontal, MoveVertical, Sparkles, Type, Ungroup, Wand2, Music, Layers } from "lucide-react";
+import { Dropdown, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -45,7 +45,7 @@ export function CanvasSelectionToolbar({
     onAlign: (mode: "left" | "right" | "top" | "bottom" | "centerX" | "centerY") => void;
     onDistribute: (axis: "x" | "y") => void;
     canStitch: boolean;
-    onStitch: () => void;
+    onStitch: (mode: "quick" | "dissolve") => void;
     onOneClickFilm?: () => void;
     hasAudioInSelection?: boolean;
     onBeatSync?: () => void;
@@ -116,10 +116,26 @@ export function CanvasSelectionToolbar({
                             <SelectionIcon title="垂直等距" icon={<MoveVertical className="size-4" />} onClick={() => onDistribute("y")} />
                         </>
                     ) : null}
-                    {canStitch && onOneClickFilm ? <SelectionAction title={hasAudioInSelection ? "一键成片：选中的视频按从左到右拼成竖屏成片，并自动拿选中的音频当背景音乐（循环铺满、自动压低原声），直接出片" : "一键成片：选中的视频按从左到右拼成竖屏成片直接出片（再选中一个音频节点即可自动配乐）"} label="一键成片" icon={<Wand2 className="size-4" />} onClick={onOneClickFilm} /> : null}
+                    {canStitch ? (
+                        <>
+                            <SelectionAction title="从左到右，同列从上到下。保留原速、原声和完整时长，不加转场" label="快速合成" icon={<Clapperboard className="size-4" />} onClick={() => onStitch("quick")} />
+                            <Dropdown
+                                trigger={["click"]}
+                                menu={{
+                                    items: [
+                                        { key: "dissolve", icon: <Clapperboard className="size-4" />, label: "转场合成 · 溶画并统一音量", onClick: () => onStitch("dissolve") },
+                                        ...(onOneClickFilm ? [{ key: "film", icon: <Wand2 className="size-4" />, label: hasAudioInSelection ? "一键成片 · 使用选中音频" : "一键成片 · 画幅、配乐与字幕", onClick: onOneClickFilm }] : []),
+                                    ],
+                                }}
+                            >
+                                <button type="button" data-canvas-shortcuts-ignore aria-label="更多成片方式" title="更多成片方式" className="-ml-2 mr-1 grid h-9 w-7 place-items-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10">
+                                    <ChevronDown className="size-4" />
+                                </button>
+                            </Dropdown>
+                        </>
+                    ) : null}
                     {hasAudioInSelection && onBeatSync ? <SelectionAction title="智能卡点：分析背景音乐的节拍，把选中的视频按节拍切成等长镜头铺满整首歌，导出带节拍的成片" label="智能卡点" icon={<Music className="size-4" />} onClick={onBeatSync} /> : null}
                     {canBatchFilm && onBatchFilm ? <SelectionAction title="批量生成成片：选中的每个视频「生成配置」都会依次出片，全部完成后按从左到右自动拼成一条带配乐的成片（Muse 串行出片，耗时较长）" label="批量成片" icon={<Layers className="size-4" />} onClick={onBatchFilm} /> : null}
-                    {canStitch ? <SelectionAction title="按从左到右直接拼成一条成片（竖屏、响度归一）" label="合成成片" icon={<Clapperboard className="size-4" />} onClick={onStitch} /> : null}
                     {canVoiceScript && onVoiceScript ? <SelectionAction title="配全本：把选中的多段台词按顺序合成多角色配音与时间轴" label="配全本" icon={<AudioLines className="size-4" />} onClick={onVoiceScript} /> : null}
                     {canCaption && onCaption ? <SelectionAction title="字幕片：按选中的文字/配音时间轴 + 音频排出竖版逐字字幕" label="字幕片" icon={<Type className="size-4" />} onClick={onCaption} /> : null}
                     {canPromo && onPromoFilm ? <SelectionAction title="15 秒片：把选中的 6~12 张画面排成 1080p60 卡片片" label="15 秒片" icon={<Sparkles className="size-4" />} onClick={onPromoFilm} /> : null}
@@ -138,7 +154,7 @@ function SelectionAction({ title, label, icon, onClick }: { title: string; label
     return (
         <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500 } }}>
             <button type="button" className="group relative flex h-12 items-center whitespace-nowrap px-1.5" onClick={onClick} aria-label={title}>
-                <span className="flex h-9 items-center gap-2 rounded-lg px-2.5 transition group-hover:bg-[#f0f0f1]">
+                <span className="flex h-9 items-center gap-2 rounded-lg px-2.5 transition group-hover:bg-black/5 dark:group-hover:bg-white/10">
                     {icon}
                     <span>{label}</span>
                 </span>
@@ -151,7 +167,7 @@ function SelectionIcon({ title, icon, onClick }: { title: string; icon: ReactNod
     return (
         <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500 } }}>
             <button type="button" className="group relative grid h-12 w-9 place-items-center" onClick={onClick} aria-label={title}>
-                <span className="grid size-9 place-items-center rounded-lg text-[#242529] transition group-hover:bg-[#f0f0f1]">{icon}</span>
+                <span className="grid size-9 place-items-center rounded-lg transition group-hover:bg-black/5 dark:group-hover:bg-white/10">{icon}</span>
             </button>
         </Tooltip>
     );

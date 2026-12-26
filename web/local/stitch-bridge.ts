@@ -2,7 +2,7 @@
  * 本地成片桥接：把画布上选中的几段视频拼成一条能发的片子。
  *
  * 为什么放在本地服务里做：浏览器跑不了 ffmpeg（ffmpeg.wasm 几十 MB 且慢），
- * 而本机已有 8.x 的 ffmpeg。这里只做四件事，全是 ffmpeg 的常规活：
+ * 快速合成优先复制画面，混合规格只编码一次。需要特效等处理时走完整流程：
  *   1. 每段先归一（画幅/帧率/像素比/SAR 一致，没音轨的补静音），否则 concat 会失败
  *   2. 按选中顺序拼接
  *   3. 可选：竖屏 9:16 居中裁切、响度归一到 -14 LUFS（平台交付常见参数）
@@ -20,6 +20,7 @@ import { runFfmpeg } from "./ffmpeg-run";
 import { computeDuckGains, detectBeats, encodeWav, mixWithDuck, parseWav } from "./mix-audio";
 import { analyzeMusicWav } from "./music-analyze";
 import { parseMultipart } from "./multipart-video";
+import { padToCanvas, quickStitch } from "./quick-stitch";
 import { dataPath, FFMPEG as RESOLVED_FFMPEG, FFPROBE as RESOLVED_FFPROBE, PYTHON } from "./runtime-paths";
 import { burnSubtitles, renderIntroTitleCard } from "./subtitle-render";
 import { parseSrt, type Cue } from "./subtitle-text";
@@ -144,7 +145,7 @@ async function normalize(input: string, output: string, target: { width: number;
     };
     const targetFilter = target
         ? fit === "pad"
-            ? `scale=${target.width}:${target.height}:flags=lanczos:force_original_aspect_ratio=decrease,pad=${target.width}:${target.height}:(ow-iw)/2:(oh-ih)/2:black`
+            ? padToCanvas(target.width, target.height)
             : `scale=${target.width}:${target.height}:flags=lanczos:force_original_aspect_ratio=increase,crop=${target.width}:${target.height}`
         : null;
     const vfParts = [targetFilter
@@ -301,6 +302,30 @@ export function stitchBridge(): Plugin {
                         const field = (name: string) => parts.find((part) => part.name === name && !part.filename)?.data.toString("utf8") ?? "";
                         if (!clips.length) throw new Error("没有收到视频文件");
                         if (clips.length > MAX_INPUTS) throw new Error(`一次最多拼 ${MAX_INPUTS} 段`);
+                        const sources = clips.map((clip, i) => path.join(dir, `in-${i}${path.extname(clip.filename)}`));
+                        for (const [i, source] of sources.entries()) await writeFile(source, clips[i].data);
+                        const sendVideo = (data: Buffer, size: { width: number; height: number }) => {
+                            res.statusCode = 200;
+                            res.setHeader("Content-Type", "video/mp4");
+                            res.setHeader("Content-Length", String(data.byteLength));
+                            res.setHeader("X-Clip-Count", String(clips.length));
+                            res.setHeader("X-Video-Width", String(size.width));
+                            res.setHeader("X-Video-Height", String(size.height));
+                            res.end(data);
+                        };
+                        // 显式选择直拼且没有任何剪辑参数时才能跳过完整流程。
+                        if (field("quick") === "1" && clips.length > 1 && parts.length === clips.length + 1 && clips.every((clip) => clip.name === "clip")) {
+                            const fast = await quickStitch(dir, sources, FFMPEG, FFPROBE).catch((error) => {
+                                console.warn("[local-stitch] 直拼不可用，改用兼容流程", error);
+                                return null;
+                            });
+                            if (fast) {
+                                res.setHeader("X-Stitch-Mode", fast.mode);
+                                res.setHeader("X-Video-Duration-Ms", String(Math.round(fast.seconds * 1000)));
+                                return sendVideo(await readFile(fast.output), fast);
+                            }
+                        }
+                        res.setHeader("X-Stitch-Mode", "standard");
 
                         // 画幅：用第一段的实际尺寸建立统一输出画布，后续每段都先归一再进入 xfade/concat。
                         // 「保持原比例」采用补黑边，避免混合分辨率或不同画幅时裁掉主体。
@@ -321,8 +346,7 @@ export function stitchBridge(): Plugin {
                         const normalized: string[] = [];
                         let firstClipSize: { width: number; height: number } | null = null;
                         for (let index = 0; index < clips.length; index += 1) {
-                            const source = path.join(dir, `in-${index}${path.extname(clips[index].filename) || ".mp4"}`);
-                            await writeFile(source, clips[index].data);
+                            const source = sources[index];
                             if (index === 0) {
                                 firstClipSize = await probeSize(source);
                                 targetCanvas = ratioField
@@ -343,8 +367,6 @@ export function stitchBridge(): Plugin {
                             introOffsetSec = 1.8;
                         }
 
-                        const listFile = path.join(dir, "list.txt");
-                        await writeFile(listFile, normalized.map((file) => `file '${file.replace(/\\/g, "/")}'`).join("\n"), "utf8");
                         const joined = path.join(dir, "joined.mp4");
                         const fadeSeconds = Math.max(0, Math.min(1.2, Number(field("transition")) || 0));
                         // 转场款式：ffmpeg xfade 自带的过渡名
@@ -573,13 +595,7 @@ export function stitchBridge(): Plugin {
                         }
 
                         const [data, outSize] = await Promise.all([readFile(output), probeSize(output)]);
-                        res.statusCode = 200;
-                        res.setHeader("Content-Type", "video/mp4");
-                        res.setHeader("Content-Length", String(data.byteLength));
-                        res.setHeader("X-Clip-Count", String(clips.length));
-                        res.setHeader("X-Video-Width", String(outSize.width));
-                        res.setHeader("X-Video-Height", String(outSize.height));
-                        res.end(data);
+                        sendVideo(data, outSize);
                     } catch (error) {
                         res.statusCode = 500;
                         res.setHeader("Content-Type", "application/json; charset=utf-8");
