@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatSubtitleSrt, applySubtitleTranslation, applyBilingualSubtitleTranslation, type SubtitleCue } from "./subtitle-translation";
+import { formatSubtitleSrt, applySubtitleTranslation, applyBilingualSubtitleTranslation, translateSubtitleBatches, type SubtitleCue } from "./subtitle-translation";
 
 const original: SubtitleCue[] = [
     { start: 0, end: 1.4, text: "今日はいい天気ですね。" },
@@ -64,4 +64,25 @@ test("双语整句/短时长不得返回错位、缺少或过多短语", () => {
     assert.throws(() => applyBilingualSubtitleTranslation(input, '[{"id":1,"parts":[{"primary":"你","secondary":"Hel"},{"primary":"好","secondary":"lo"}]}]', "short"));
     const result = applyBilingualSubtitleTranslation(input, '[{"id":1,"parts":[{"primary":"你好","secondary":"안녕하세요"}]}]', "whole");
     assert.equal(result[0].end, 1.1);
+});
+
+
+test("字幕翻译分成小批，遇到截断自动拆分并且保留原顺序", async () => {
+    const cues = Array.from({length: 10}, (_, i) => ({start: i, end: i + 0.8, text: String(i)}));
+    const sizes: number[] = [];
+    const progress: number[] = [];
+    const result = await translateSubtitleBatches(cues, async (batch) => {
+        sizes.push(batch.length);
+        return batch.length > 4 ? "[{" : JSON.stringify(batch.map((cue, i) => ({id: i + 1, text: `译${cue.text}`})));
+    }, applySubtitleTranslation, (done) => progress.push(done));
+    assert.deepEqual(sizes, [8, 4, 4, 2]);
+    assert.deepEqual(progress, [4, 8, 10]);
+    assert.deepEqual(result.map(cue => cue.text), cues.map(cue => `译${cue.text}`));
+    assert.deepEqual(result.map(cue => [cue.start, cue.end]), cues.map(cue => [cue.start, cue.end]));
+});
+
+test("模型额度或连接失败保留错误且不反复请求", async () => {
+    let count = 0;
+    await assert.rejects(translateSubtitleBatches(original, async () => {count++; throw new Error("额度不足");}, applySubtitleTranslation), /额度不足/);
+    assert.equal(count, 1);
 });

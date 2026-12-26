@@ -7,6 +7,8 @@ import { readAgentEngine, type AgentEngine } from "@/lib/agent/agent-engine";
 import { creatorBrief, creatorMemoryKey, reviewProductClip } from "@/lib/canvas/product-creator";
 import { compareShots, computeShotSignature } from "@/lib/canvas/shot-consistency";
 
+import type { CanvasSubtitleRequest } from "@/lib/canvas/canvas-agent-ops";
+
 type SubtitleRatio = "keep" | "9:16" | "1:1" | "16:9";
 type SubtitleStyleKey = "outline" | "bar" | "punch" | "yellow" | "minimal";
 type SubtitleMode = "original" | "translate" | "burn" | "originalBurn";
@@ -915,6 +917,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const viewportRef = useRef(viewport);
     const focusAnimRef = useRef<number | null>(null);
+    const subtitleNodeRef = useRef<((request: CanvasSubtitleRequest) => Promise<void>) | null>(null);
+    const runningSubtitleNodes = useRef(new Set<string>());
     const generateNodeRef = useRef<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, options?: { parallelSlot?: string; onVideoError?: (detail:string)=>void }) => Promise<void>) | null>(null);
     const connectingParamsRef = useRef(connectingParams);
     const connectionTargetNodeIdRef = useRef(connectionTargetNodeId);
@@ -1575,6 +1579,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         selectedNodeIdsRef,
         viewportRef,
         generateNodeRef,
+        subtitleNodeRef,
         setNodes,
         setConnections,
         setSelectedNodeIds,
@@ -5593,12 +5598,27 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 message.warning("这个节点还没有视频");
                 return;
             }
-            const hide = message.loading("正在按对白逐段自动检测语种并识别…", 0);
+            if (runningSubtitleNodes.current.has(node.id)) {
+                message.warning("这个视频正在处理字幕，请等待完成");
+                return;
+            }
+            runningSubtitleNodes.current.add(node.id);
+            const projectAtStart = loadedProjectIdRef.current;
+            const updateTask = (task: NonNullable<CanvasNodeData["metadata"]>["subtitleTask"]) => {
+                if (loadedProjectIdRef.current !== projectAtStart) return;
+                setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, subtitleTask: task } } : item));
+            };
+            const progressKey = `subtitle-${node.id}`;
+            const stageMessage = (content: string) => {
+                updateTask({ status: "running", stage: content });
+                return message.open({ key: progressKey, type: "loading", content, duration: 0 });
+            };
+            const hide = stageMessage("正在按对白逐段自动检测语种并识别…");
+            let stage = "语音识别";
             let originalCues: SubtitleCue[] | undefined;
             let translatedCues: SubtitleCue[] | undefined;
             let originalSaved = false;
             let translatedSaved = false;
-            const projectAtStart = loadedProjectIdRef.current;
             const addSrtNode = (cues: SubtitleCue[], title: string, y: number) => {
                 const srt = formatSubtitleSrt(cues);
                 if (loadedProjectIdRef.current !== projectAtStart) return srt;
@@ -5618,18 +5638,22 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 originalSaved = keepSrt || mode === "original" || mode === "translate";
                 if (mode === "original") {
                     saveAs(new Blob([originalSrt], { type: "application/x-subrip;charset=utf-8" }), "原文字幕.srt");
+                    updateTask({ status: "success", stage: "已提取原文字幕" });
                     message.success("已提取原文字幕并保存 SRT");
                     return;
                 }
                 let cues = extracted.cues;
                 if (mode !== "originalBurn") {
+                    stage = "字幕翻译";
+                    stageMessage("已识别对白，正在翻译字幕…");
                     let textConfig = buildGenerationConfig(effectiveConfig, undefined, "text");
                     if (!isAiConfigReady(textConfig, textConfig.model)) {
                         const available = selectableModelsByCapability(effectiveConfig, "text").find((model) => isAiConfigReady(effectiveConfig, model));
                         if (!available) throw new Error("原文字幕已提取；请在模型设置中配置文本模型，再翻译字幕。");
                         textConfig = { ...textConfig, model: available };
                     }
-                    cues = bilingual ? await translateBilingualSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文", secondaryLanguage, pace) : await translateSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文");
+                    const onProgress = (done: number, total: number) => stageMessage(`正在翻译字幕 ${done}/${total}…`);
+                    cues = bilingual ? await translateBilingualSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文", secondaryLanguage, pace, onProgress) : await translateSubtitleCues(textConfig, extracted.cues, targetLanguage.trim() || "简体中文", onProgress);
                     translatedCues = cues;
                     if (mode === "translate" || keepSrt) {
                         const translatedSrt = addSrtNode(cues, "字幕 · 翻译 SRT", node.position.y + 490);
@@ -5637,10 +5661,13 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         saveAs(new Blob([translatedSrt], { type: "application/x-subrip;charset=utf-8" }), "翻译字幕.srt");
                     }
                     if (mode === "translate") {
+                        updateTask({ status: "success", stage: "原文和翻译字幕已生成" });
                         message.success("原文和翻译字幕已生成，SRT 已下载");
                         return;
                     }
                 }
+                stage = "视频字幕烧录";
+                stageMessage("字幕已准备好，正在压制到新视频…");
                 const form = new FormData();
                 form.append("cues", JSON.stringify(cues.map(({ start, end, text, secondaryText }) => ({ start, end, text, secondaryText }))));
                 form.append("video", new File([blob], "in.mp4", { type: blob.type || "video/mp4" }));
@@ -5681,18 +5708,32 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 const title = mode === "burn" ? (bilingual ? "双语字幕版" : (targetLanguage.trim() || "简体中文") + "字幕版") : "原文字幕版";
                 setNodes((prev) => [...prev, placeGeneratedResult(prev, fitVideoNode({ ...created, title }), node.id, connectionsRef.current)]);
                 setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: created.id }]);
+                updateTask({ status: "success", stage: "字幕已烧录到新视频", resultNodeId: created.id });
                 message.success("字幕已烧录到新视频，原视频保留");
             } catch (error) {
                 // 翻译或烧录失败也保留已识别的原文/译文，避免用户白等。
                 if (originalCues && !originalSaved) addSrtNode(originalCues, "字幕 · 原文 SRT", node.position.y + 150);
                 if (translatedCues && !translatedSaved) addSrtNode(translatedCues, "字幕 · 翻译 SRT", node.position.y + 490);
-                message.error(error instanceof Error ? error.message : "加字幕失败");
+                const detail = error instanceof Error ? error.message : "未知错误";
+                updateTask({ status: "error", stage, error: detail });
+                message.error(`${stage}失败：${detail}`, 12);
             } finally {
+                runningSubtitleNodes.current.delete(node.id);
                 hide();
             }
         },
         [effectiveConfig, isAiConfigReady, message, setConnections, setNodes],
     );
+
+    useEffect(() => {
+        subtitleNodeRef.current = async (request) => {
+            const node = nodesRef.current.find((item) => item.id === request.sourceNodeId && item.type === CanvasNodeType.Video);
+            if (!node) { message.error("没有找到要加字幕的原视频"); return; }
+            const secondary = request.secondaryLanguage?.trim() || "";
+            await addSubtitleToVideo(node, "keep", "outline", "burn", request.targetLanguage?.trim() || "简体中文", "audio", request.languages ?? "zh,ko,fr,ja", request.keepSrt === true, request.pace === "whole" ? "whole" : "short", Boolean(secondary), secondary || "source");
+        };
+        return () => { subtitleNodeRef.current = null; };
+    }, [addSubtitleToVideo, message]);
 
     /** 音频/视频转文字：本地离线识别说话内容，生成一个文字节点连在右侧，方便拿来做脚本/配音稿/复用。 */
     const audioNodeToText = useCallback(async (node: CanvasNodeData) => {
