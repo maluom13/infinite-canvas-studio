@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseSrt, sanitizeText, splitCue, wrapText, paceTranslatedCue } from "./subtitle-text";
+import { parseSrt, sanitizeText, splitCue, wrapText, paceTranslatedCue, fitSubtitleLineSize } from "./subtitle-text";
 
 const srt = ["1", "00:00:01,000 --> 00:00:03,500", "这个衣服我最近挺喜欢穿的", "", "2", "00:00:04,000 --> 00:00:05,000", "还挺舒服的", ""].join("\r\n");
 
@@ -74,4 +74,11 @@ test("短句保持原时间，长句按总时长限制数量", () => {
     const parts = paceTranslatedCue(long);
     assert.ok(parts.length <= 2);
     assert.equal(parts.map((p) => p.text).join(""), long.text);
+});
+
+
+test("双语下行会随韩语和英文长度分别调整字体，始终不超过原偏好字号", () => {
+    assert.equal(fitSubtitleLineSize("안녕하세요", 640, 32), 32);
+    assert.ok(fitSubtitleLineSize("This is a long English subtitle that needs to fit on the lower line.", 480, 32) < 32);
+    assert.ok(fitSubtitleLineSize("这是较长的一行中文字幕需要在窄画面内适配显示", 360, 32) < 32);
 });

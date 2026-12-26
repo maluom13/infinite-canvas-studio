@@ -14,7 +14,7 @@ import path from "node:path";
 
 import { runFfmpeg } from "./ffmpeg-run";
 import { dataPath, FFMPEG, FFPROBE, PYTHON } from "./runtime-paths";
-import { parseSrt, splitCue, wrapText, paceTranslatedCue, type Cue } from "./subtitle-text";
+import { parseSrt, splitCue, wrapText, paceTranslatedCue, fitSubtitleLineSize, type Cue } from "./subtitle-text";
 
 const MODEL = () => dataPath("asr", "vosk-model-small-cn-0.22");
 
@@ -177,6 +177,7 @@ export async function burnSubtitles(dir: string, input: string, output: string, 
                 start: item.start + offset,
                 end: item.end + offset,
                 text: cleanAsrLine(item.text),
+                secondaryText: item.secondaryText ? cleanAsrLine(item.secondaryText) : undefined,
             }))
             .filter((item) => item.text.length > 0);
     } else {
@@ -197,40 +198,73 @@ export async function burnSubtitles(dir: string, input: string, output: string, 
     await mkdir(path.join(dir, "fonts"), { recursive: true });
     await copyFile(fontPath, path.join(dir, "fonts", "cjk.ttc"));
 
-    // 精确译文支持随对白显示的自然短语或整句模式；不改变源 cue 的总起止时间。
-    const segments: Cue[] = options.cues?.length ? (options.pace === "short" ? cues.flatMap((cue) => paceTranslatedCue(cue, maxChars)) : cues) : cues.flatMap((cue) => splitCue(cue, maxChars));
-    const wrapped = segments.map((cue) => wrapText(cue.text, maxChars));
-    const longest = Math.max(...wrapped.map((lines) => Math.max(...lines.map((line) => line.length))), 1);
+    // 双语短句已由文本模型成对建立时间轴，不应单独切开上行而让下行错位。
+    const segments: Cue[] = options.cues?.length ? (options.pace === "short" ? cues.flatMap((cue) => cue.secondaryText ? [cue] : paceTranslatedCue(cue, maxChars)) : cues) : cues.flatMap((cue) => splitCue(cue, maxChars));
+    const wrapped = segments.map((cue) => cue.secondaryText ? [cue.text.replace(/\s+/g, " ").trim()] : wrapText(cue.text, maxChars));
+    const longest = Math.max(...wrapped.map((lines, i) => segments[i].secondaryText ? Math.min(maxChars, Math.max(...lines.map((line) => line.length))) : Math.max(...lines.map((line) => line.length))), 1);
     const sizeScale = isLandscape ? style.size * 1.42 : style.size;
     const fontSize = Math.max(18, Math.min(84, Math.round(Math.min(height * sizeScale, (width * 0.86) / (longest * 1.08)))));
-    const border = style.box ? 0 : Math.max(2, Math.round(fontSize * style.border));
     const margin = Math.round(height * (isLandscape ? Math.max(style.margin, 0.075) : style.margin));
-    const lineHeight = Math.round(fontSize * 1.32);
+
+    const primaryFontPath: string = fontPath;
+    const copiedFonts = new Map<string, string>([[primaryFontPath, "fonts/cjk.ttc"]]);
+    async function fontForLanguage(text: string) {
+        const candidates = /\p{Script=Hangul}/u.test(text) ? ["C:/Windows/Fonts/malgun.ttf", "C:/Windows/Fonts/malgunbd.ttf"]
+            : /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? ["C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/meiryo.ttc"]
+            : /\p{Script=Han}/u.test(text) ? [primaryFontPath]
+            : /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Tamil}\p{Script=Telugu}]/u.test(text) ? ["C:/Windows/Fonts/Nirmala.ttc"]
+            : /\p{Script=Thai}/u.test(text) ? ["C:/Windows/Fonts/tahoma.ttf"]
+            : /[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(text) ? ["C:/Windows/Fonts/arial.ttf"]
+            : ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"];
+        const selected = candidates.find((item) => existsSync(item)) || primaryFontPath;
+        const existing = copiedFonts.get(selected);
+        if (existing) return existing;
+        const relative = `fonts/subtitle-${copiedFonts.size}${path.extname(selected)}`;
+        await copyFile(selected, path.join(dir, relative));
+        copiedFonts.set(selected, relative);
+        return relative;
+    }
 
     const filters: string[] = [];
     for (let index = 0; index < segments.length; index += 1) {
+        const cue = segments[index];
         const lines = wrapped[index];
-        const from = segments[index].start.toFixed(3);
-        const to = segments[index].end.toFixed(3);
+        const secondary = cue.secondaryText?.replace(/\s+/g, " ").trim() || "";
+        const mainSize = secondary ? fitSubtitleLineSize(lines[0], width, fontSize) : fontSize;
+        const secondarySize = secondary ? fitSubtitleLineSize(secondary, width, Math.round(mainSize * 0.78)) : 0;
+        const gap = secondary ? Math.round(mainSize * 0.18) : 0;
+        const secondaryBlock = secondary ? Math.ceil(secondarySize * 1.2) + gap : 0;
+        const lineHeight = Math.round(mainSize * 1.32);
+        const from = cue.start.toFixed(3);
+        const to = cue.end.toFixed(3);
+        const enable = `enable='between(t,${from},${to})'`;
         if (style.box) {
-            const barHeight = lines.length * lineHeight + Math.round(fontSize * 0.65);
-            const barY = Math.max(0, height - margin - lines.length * lineHeight - Math.round(fontSize * 0.32));
-            filters.push(`drawbox=x=0:y=${barY}:w=iw:h=${barHeight}:color=black@0.58:t=fill:enable='between(t,${from},${to})'`);
+            const stackHeight = lines.length * lineHeight + secondaryBlock;
+            const barHeight = stackHeight + Math.round(mainSize * 0.65);
+            const barY = Math.max(0, height - margin - stackHeight - Math.round(mainSize * 0.32));
+            filters.push(`drawbox=x=0:y=${barY}:w=iw:h=${barHeight}:color=black@0.58:t=fill:${enable}`);
         }
-        for (let line = 0; line < lines.length; line += 1) {
-            const name = `cue-${index}-${line}.txt`;
-            await writeFile(path.join(dir, name), lines[line], "utf8");
-            const y = `h-text_h-${margin + (lines.length - line - 1) * lineHeight}`;
+        const drawLine = async (name: string, text: string, y: number, size: number, font: string) => {
+            await writeFile(path.join(dir, name), text, "utf8");
+            const border = style.box ? 0 : Math.max(2, Math.round(size * style.border));
             const shadow = style.box ? "" : ":shadowx=2:shadowy=2:shadowcolor=black@0.75";
-            filters.push(
-                `drawtext=fontfile=fonts/cjk.ttc:textfile=${name}:expansion=none:x=(w-text_w)/2:y=${y}:fontsize=${fontSize}:fontcolor=${style.color}${border ? `:borderw=${border}:bordercolor=black@0.92` : ""}${shadow}:enable='between(t,${from},${to})'`,
-            );
+            filters.push(`drawtext=fontfile=${font}:textfile=${name}:expansion=none:x=(w-text_w)/2:y=h-text_h-${y}:fontsize=${size}:fontcolor=${style.color}${border ? `:borderw=${border}:bordercolor=black@0.92` : ""}${shadow}:${enable}`);
+        };
+        for (let line = 0; line < lines.length; line += 1) {
+            const font = secondary ? await fontForLanguage(lines[line]) : "fonts/cjk.ttc";
+            await drawLine(`cue-${index}-${line}.txt`, lines[line], margin + secondaryBlock + (lines.length - line - 1) * lineHeight, mainSize, font);
+        }
+        if (secondary) {
+            await drawLine(`cue-${index}-secondary.txt`, secondary, margin, secondarySize, await fontForLanguage(secondary));
         }
     }
 
+    // 双语每条多一个滤镜，长视频避免 Windows 命令行长度限制。
+    const filterFile = "subtitle-filters.txt";
+    await writeFile(path.join(dir, filterFile), filters.join(","), "utf8");
     await runFfmpeg(
         SUBTITLE_FFMPEG,
-        ["-y", "-loglevel", "error", "-i", path.basename(input), "-vf", filters.join(","), "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", path.basename(output)],
+        ["-y", "-loglevel", "error", "-i", path.basename(input), "-filter_script:v", filterFile, "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", path.basename(output)],
         { cwd: dir },
     );
     return segments.length;

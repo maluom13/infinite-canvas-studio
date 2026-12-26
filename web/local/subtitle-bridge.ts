@@ -77,7 +77,7 @@ export function subtitleBridge(): Plugin {
                         const output = path.join(dir, "out.mp4");
                         const rawCues = field("cues");
                         const cues: Cue[] | undefined = rawCues ? JSON.parse(rawCues) : undefined;
-                        if (rawCues && (!Array.isArray(cues) || !cues.length || cues.some((cue) => !cue || typeof cue.text !== "string" || !cue.text.trim() || !Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.start < 0 || cue.end <= cue.start))) {
+                        if (rawCues && (!Array.isArray(cues) || !cues.length || cues.some((cue) => !cue || typeof cue.text !== "string" || !cue.text.trim() || !Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.start < 0 || cue.end <= cue.start || (cue.secondaryText !== undefined && (typeof cue.secondaryText !== "string" || !cue.secondaryText.trim()))))) {
                             throw new Error("字幕时间轴无效");
                         }
                         const lines = await burnSubtitles(dir, working, output, { maxChars, style: field("style"), cues, pace: field("pace") === "whole" ? "whole" : "short" });

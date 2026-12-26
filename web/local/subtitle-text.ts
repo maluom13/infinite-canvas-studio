@@ -1,6 +1,6 @@
 /** 字幕文本处理：解析 SRT、切句、折行、清洗。纯函数，方便单测。 */
 
-export type Cue = { start: number; end: number; text: string };
+export type Cue = { start: number; end: number; text: string; secondaryText?: string };
 
 const toSeconds = (stamp: string) => {
     const [h, m, rest] = stamp.split(":");
@@ -137,4 +137,12 @@ export function paceTranslatedCue(cue: Cue, maxChars = 14): Cue[] {
         cursor = boundary;
         return result;
     });
+}
+
+/** 近似字体宽度：双语两行分别按中文宽字、拉丁字母和空格的宽度缩放，避免英文/韩语被挤出画面。 */
+export function subtitleWidthUnits(text: string) {
+    return Array.from(text).reduce((sum, char) => sum + (/\s/u.test(char) ? 0.34 : /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\uFF00-\uFFEF]/u.test(char) ? 1.05 : /[\p{Script=Latin}\p{P}\d]/u.test(char) ? 0.62 : 0.82), 0);
+}
+export function fitSubtitleLineSize(text: string, width: number, preferredSize: number) {
+    return Math.max(12, Math.min(preferredSize, Math.floor(width * 0.82 / Math.max(1, subtitleWidthUnits(text)))));
 }
