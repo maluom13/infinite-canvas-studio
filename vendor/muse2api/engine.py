@@ -1390,7 +1390,7 @@ class MuseEngine:
             seen_stop = seen_stop or has_stop
             if expect == "video" and not att and not has_stop:
                 # 仅在生成完全结束（Stop 按钮消失）后，若聊天气泡里稳定出现新版 presentation-video 封面卡片，
-                # 再交由 _full_video_src（仅查弹窗内 <video>）或 _download_fallback（点卡片下载按钮）取真正成品。
+                # 再从对应卡片或查看器取真正成品，不能把封面当作视频。
                 video_cards = [
                     a for a in atts
                     if "video" in (a.get("tid") or "").lower()
@@ -1859,12 +1859,13 @@ class MuseEngine:
             log.warning("查看器里没有出现比 %sx%s 更大的图片，先返回缩略图", w, h)
         return best
 
-    _VIEWER_VID_JS = r"""(function(exclude){
+    _VIEWER_VID_JS = r"""(function(src, exclude, opened){
       var skip = new Set(exclude || []);
+      skip.add(src);
       var best = null;
-      // 严禁全局扫 document.querySelectorAll('video')（会误抓 Muse 页面自带的 4 秒毛绒吉祥物 <video>！）
-      // 只认点开查看器后在弹窗 [role=dialog] / [aria-modal=true] 里新挂载的 <video>。
-      document.querySelectorAll('[role=dialog] video, [aria-modal=true] video').forEach(function(v){
+      // 只认本次封面所属卡片和弹窗。全页还有参考视频及吉祥物动画。
+      function consider(v, dialog){
+        if(v.closest('form, [class*=chat-user-bubble], [class*="group/msg"]')) return;
         var s = v.currentSrc || v.src || '';
         if(!s){
           var se = v.querySelector('source[src]');
@@ -1873,31 +1874,45 @@ class MuseEngine:
         if(!s || skip.has(s)) return;
         var area = (v.videoWidth || 0) * (v.videoHeight || 0);
         if(!best || area > best.area){
-          best = {src: s, w: v.videoWidth || 0, h: v.videoHeight || 0, area: area, dialog: true};
+          best = {src: s, w: v.videoWidth || 0, h: v.videoHeight || 0, area: area, dialog: dialog};
         }
+      }
+      document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation-"]').forEach(function(box){
+        if(![...box.querySelectorAll('img,video')].some(m=>(m.currentSrc||m.src)===src || m.poster===src)) return;
+        box.querySelectorAll('video').forEach(v=>consider(v, false));
       });
+      if(!best && opened) document.querySelectorAll('[role=dialog] video, [aria-modal=true] video').forEach(v=>consider(v, true));
       return JSON.stringify(best);
-    })(%s)"""
+    })(%s, %s, %s)"""
 
-    def _full_video_src(self, att: dict, baseline_sources: set | None = None, timeout: float = 20.0) -> dict | None:
-        """点开聊天气泡里的视频封面卡片，只从弹出的查看器弹窗里取真正的 <video> 源地址。"""
+    def _full_video_src(self, att: dict, baseline_sources: set | None = None, timeout: float = 20.0,
+                        stop_event=None) -> dict | None:
+        """只从本次视频卡片或点开后的查看器取真正的视频地址。"""
         src = att.get("src") or ""
-        if not src:
+        if not src or timeout <= 0:
             return None
+        deadline = time.monotonic() + timeout
         try:
             opened = self.page.js(self._OPEN_VIEWER_JS % json.dumps(src))
         except Exception as exc:  # noqa: BLE001
             opened = "error: %s" % type(exc).__name__
+        query = self._VIEWER_VID_JS % (json.dumps(src), json.dumps(list(baseline_sources or ())),
+                                       json.dumps(opened == "clicked"))
         if opened != "clicked":
-            log.warning("视频卡片未能点开查看器（%s），将尝试下载兜底", opened)
-            return None
-        exclude = list(baseline_sources or ())
-        best, stable = None, 0
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            time.sleep(0.5)
+            # 封面可能已经被行内播放器替换。没有点击就不能读其他弹窗。
             try:
-                raw = self.page.js(self._VIEWER_VID_JS % json.dumps(exclude))
+                return json.loads(self.page.js(query) or "null")
+            except Exception:
+                return None
+        best, stable = None, 0
+        while (remaining := deadline - time.monotonic()) > 0:
+            delay = min(remaining, 0.5)
+            if stop_event is None:
+                time.sleep(delay)
+            elif stop_event.wait(delay):
+                raise MuseGenerationError("任务已取消")
+            try:
+                raw = self.page.js(query)
                 cur = json.loads(raw) if raw else None
             except Exception:  # noqa: BLE001
                 cur = None
@@ -1920,27 +1935,30 @@ class MuseEngine:
             pass
 
     # ---------------- 下载兜底 ----------------
-    def _download_fallback(self, src: str, timeout: int = 180) -> str | None:
-        directory = self.download_dir
-        before = set(os.listdir(directory))
-        # ponytail: fail closed when the selected result has no local download;
-        # never click an unrelated/global button that can return the upload.
-        clicked = self.page.js("""(function(src){
+    def _card_download(self, src: str, *, click: bool) -> bool:
+        # 只使用当前附件的下载按钮，不能从全页选择，避免取到上传素材。
+        return self.page.js("""(function(src,click){
             var media=[...document.querySelectorAll('img,video')]
-                .find(m=>(m.currentSrc||m.src||'')===src);
+                .find(m=>(m.currentSrc||m.src||'')===src || m.poster===src);
             var node=media && media.closest('[data-testid^="hatch-chat-attachment-presentation-"]');
             if(!node) return 'none';
             node=node.closest('[class*="group/widget-presentation"]')||node;
             var b=[...node.querySelectorAll('button,[role=button]')]
-                .find(x=>/下载|保存|download/i.test(x.getAttribute('aria-label')||''));
+                .find(x=>!x.disabled && x.getAttribute('aria-disabled')!=='true' &&
+                    /下载|保存|download/i.test(x.getAttribute('aria-label')||x.title||''));
             if(!b) return 'none';
-            b.click();return 'ok';
-        })(%s)""" % json.dumps(src))
-        if clicked == "none":
+            if(click) b.click();
+            return 'ok';
+        })(%s,%s)""" % (json.dumps(src), json.dumps(click))) == "ok"
+
+    def _download_fallback(self, src: str, timeout: float = 180) -> str | None:
+        deadline = time.monotonic() + timeout
+        directory = self.download_dir
+        before = set(os.listdir(directory))
+        if not self._card_download(src, click=True):
             return None
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            time.sleep(1.5)
+        while (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(1.5, remaining))
             new = [f for f in (set(os.listdir(directory)) - before)
                    if not f.endswith(".crdownload")]
             if new:
@@ -2234,12 +2252,15 @@ class MuseEngine:
 
             data = mime = url = None
             selected_src = (att.get("vSrc") if expect == "video" else None) or att.get("src") or ""
+            poster_only = expect == "video" and att.get("_posterOnly")
+            # 仅延长原封面播放器的最后一次等待，不重发，也不重置任务总期限。
+            viewer_deadline = min(deadline, time.monotonic() + 120) if poster_only else deadline
             if on_stage:
                 if att.get("_posterOnly"):
                     on_stage("poster", "已发现视频封面", "正在打开对应播放器")
                 else:
                     on_stage("retrieve", "已发现视频地址", "正在读取视频文件")
-            out_w, out_h = att.get("w"), att.get("h")
+            out_w, out_h = (None, None) if poster_only else (att.get("w"), att.get("h"))
             full = self._full_image_src(att) if expect == "image" else None
             if full:
                 try:
@@ -2251,7 +2272,7 @@ class MuseEngine:
                     log.warning("原图读取失败，改用缩略图")
                 self._close_viewer()
             elif expect == "video" and (att.get("_posterOnly") or not att.get("vSrc")):
-                full_vid = self._full_video_src(att, baseline_sources)
+                full_vid = self._full_video_src(att, baseline_sources, min(20, viewer_deadline - time.monotonic()), stop_event)
                 if full_vid and full_vid.get("src"):
                     if on_stage:
                         on_stage("retrieve", "已发现视频地址", "正在从播放器读取视频")
@@ -2273,7 +2294,7 @@ class MuseEngine:
             if expect == "video" and not data:
                 # Reopen only this card. A late player can replace an expired blob URL.
                 for delay in (1, 3):
-                    remaining = deadline - time.monotonic() - delay
+                    remaining = viewer_deadline - time.monotonic() - delay
                     if remaining <= 0:
                         break
                     if stop_event is not None:
@@ -2282,7 +2303,12 @@ class MuseEngine:
                     else:
                         time.sleep(delay)
                     try:
-                        player = self._full_video_src(att, baseline_sources, timeout=min(12, remaining))
+                        # 若卡片本身提供下载，保留原下载机会，不把剩余时间全花在查看器上。
+                        extend_wait = poster_only and delay == 3 and not self._card_download(selected_src, click=False)
+                        if extend_wait and on_stage:
+                            on_stage("poster", "等待原视频加载", "只读取这张卡片，不重新生成")
+                        remaining = viewer_deadline - time.monotonic()
+                        player = self._full_video_src(att, baseline_sources, remaining if extend_wait else min(12, remaining), stop_event)
                         if player and player.get("src"):
                             if on_stage:
                                 on_stage("retrieve", "已重新获取视频地址", "正在读取视频文件")
@@ -2291,6 +2317,8 @@ class MuseEngine:
                                 out_w, out_h = player.get("w") or out_w, player.get("h") or out_h
                                 break
                     except Exception as exc:
+                        if stop_event is not None and stop_event.is_set():
+                            raise
                         log.warning("视频重新读取失败: %s", type(exc).__name__)
                     finally:
                         self._close_viewer()
@@ -2316,9 +2344,14 @@ class MuseEngine:
                         "w": out_w, "h": out_h}
 
             try:
+                remaining = viewer_deadline - time.monotonic()
+                if poster_only and remaining <= 0:
+                    raise MuseRetrievalError("已发现视频封面，等待原片加载超时。请到 Muse 原会话查看，未重新生成。")
                 if on_stage:
                     on_stage("download", "正在从视频卡片下载", "播放器未返回文件")
-                path = self._download_fallback(selected_src)
+                path = self._download_fallback(selected_src, timeout=remaining) if poster_only else self._download_fallback(selected_src)
+            except MuseRetrievalError:
+                raise
             except Exception as exc:
                 if expect != "video":
                     raise
@@ -2345,7 +2378,7 @@ class MuseEngine:
             return {"path": dst, "filename": name, "size": os.path.getsize(dst), "ext": ext, "mime": "",
                     "kind": kind,
                     "via": "download", "attachment": att.get("tid"),
-                    "w": att.get("w"), "h": att.get("h")}
+                    "w": out_w, "h": out_h}
         raise MuseGenerationError("页面只返回了本次上传的参考素材，未出现新的生成结果")
 
     @staticmethod

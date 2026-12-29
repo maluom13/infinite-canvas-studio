@@ -13,7 +13,7 @@ def daily_limit(error):
 
 
 def weekly_video_limit(error):
-    if re.search(r"视频(?:生成)?额度已达近\s*7\s*天上限|过去\s*7\s*天的视频额度(?:昨天)?已(?:经)?用完", str(error)):
+    if re.search(r"视频(?:生成)?额度已达(?:近|过去)\s*7\s*天上限|(?:近|过去)\s*7\s*天的视频(?:生成)?额度(?:昨天)?(?:已(?:经)?用完|仍未恢复)", str(error)):
         return True
     return any(term in str(error).lower() for term in (
         "每周视频生成数量上限", "本周视频次数已用完", "weekly video generation limit",

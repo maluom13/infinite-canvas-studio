@@ -2377,6 +2377,7 @@ def _start_video_worker(task, prompt, ref_images, timeout, duration):
                               result={"url": vurl,
                                       "filename": res["filename"],
                                       "bytes": res["size"], "kind": res["kind"],
+                                      "width": res.get("w"), "height": res.get("h"),
                                       "requested_seconds": res.get("requested_seconds"),
                                       "actual_seconds": res.get("actual_seconds"),
                                       "duration_normalized": bool(res.get("duration_normalized")),

@@ -2,6 +2,7 @@ import axios from "axios";
 import { nanoid } from "nanoid";
 
 import { formatApiError } from "./api-error";
+import { museVideoMeta, museVideoPollAttempts, type MuseVideoResult } from "./muse-video-delivery";
 import { museWeeklyVideoLimit, weeklyVideoMessage } from "@/lib/canvas/muse-rounds";
 
 import i18n from "@/i18n";
@@ -43,6 +44,7 @@ export type VideoGenerationDiagnostics = {
 };
 type VideoResponse = {
     id: string;
+    result?: MuseVideoResult;
     resume_day?: string;
     status?: string;
     error?: { message?: string };
@@ -70,7 +72,7 @@ type RequestOptions = { signal?: AbortSignal; onQuotaWait?: (day?:string)=>void 
 type VideoMediaOptions = RequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
-export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; taskId?: string; diagnostics?: VideoGenerationDiagnostics };
+export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; taskId?: string; diagnostics?: VideoGenerationDiagnostics; videoMeta?: ReturnType<typeof museVideoMeta> };
 export type StoredVideoFile = UploadedFile & {
     videoTaskId?: string;
     generationDiagnostics?: VideoGenerationDiagnostics;
@@ -109,10 +111,7 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
 const isSlowLocalVideo = (config: AiConfig) => /doubao|muse2api|\/muse\b|flow|grok/i.test(config.baseUrl);
 
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
-    // 豆包 / Muse2API / Flow / Grok 走网页自动化生成，5–10 分钟较常见（Muse2API 服务端默认 600s），
-    // 用默认的 5 分钟（120×2.5s）容易提前误判成「生成超时」。统一放宽至 12.5 分钟（300×2.5s）。
-    const longMuse = /muse/i.test(task.model) && Number(config.videoSeconds) >= 20;
-    const maxAttempts = longMuse ? 780 : isSlowLocalVideo(config) ? 300 : 120;
+    const maxAttempts = museVideoPollAttempts(task.model, config.videoSeconds) ?? (isSlowLocalVideo(config) ? 300 : 120);
     let waiting = false;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -128,7 +127,10 @@ export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGe
         waiting = false;
         if (state.status === "completed") return state.result;
         if (state.status === "failed") throw videoTaskFailed(state.error);
-        if (attempt === maxAttempts - 1) throw new Error(apiText("videoTimeout", { provider: "" }));
+        if (attempt === maxAttempts - 1) {
+            if (/muse/i.test(task.model)) throw new Error("画布等待超时，后台可能仍在生成。已保留原任务号，请在视频节点查询原任务，避免重复生成。");
+            throw new Error(apiText("videoTimeout", { provider: "" }));
+        }
         await delay(2500, options?.signal, /muse/i.test(task.model));
     }
     throw new Error(apiText("videoTimeout", { provider: "" }));
@@ -222,7 +224,7 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
         ...(result.taskId ? { videoTaskId: result.taskId } : {}),
         ...(result.diagnostics ? { generationDiagnostics: result.diagnostics } : {}),
     });
-    if (result.blob) return attachTrace(await uploadMediaFile(result.blob, "video"));
+    if (result.blob) return attachTrace(await uploadMediaFile(result.blob, "video", result.videoMeta));
     if (result.url) {
         try {
             return attachTrace(await uploadMediaFile(result.url, "video"));
@@ -292,7 +294,8 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
                 steps.push({ key: "canvas_result", label: "画布收到视频地址", at: received / 1000 });
                 if (media.blob) steps.push({ key: "canvas_media", label: "画布已读取视频文件", at: Date.now() / 1000 });
             }
-            return { status: "completed", result: { ...media, taskId: task.id, diagnostics }, diagnostics };
+            const videoMeta = /muse/i.test(task.model) ? museVideoMeta(video.result, media.blob) : undefined;
+            return { status: "completed", result: { ...media, taskId: task.id, diagnostics, videoMeta }, diagnostics };
         }
         if (video.status === "completed") {
             const content = await axios.get<Blob>(aiApiUrl(config, `/videos/${task.id}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });

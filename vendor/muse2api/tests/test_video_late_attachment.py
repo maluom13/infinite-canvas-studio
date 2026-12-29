@@ -43,6 +43,8 @@ def scenario(source, text, ready_at=25, timeout=90, later_text=None, stop_until=
     scope["time"] = SimpleNamespace(time=lambda: clock.now, sleep=sleep)
     waiter = scope["Waiter"]()
     def state(_script):
+        if _script == "location.origin + location.pathname":
+            return "https://muse.ai/thread/fixture"
         current = later_text[1] if later_text and clock.now >= later_text[0] else text
         return json.dumps({"cnt": 1, "txt": current, "tail": current,
                            "stop": clock.now < stop_until, "path": "/thread/fixture"})
@@ -59,7 +61,7 @@ def scenario(source, text, ready_at=25, timeout=90, later_text=None, stop_until=
     waiter.attachments = attachments
     try:
         result = waiter._wait_attachment("", timeout, "video")
-        outcome = "video" if result and result.get("vSrc") else "timeout"
+        outcome = "video" if result and result.get("vSrc") else "poster" if result and result.get("_posterOnly") else "timeout"
         return {"outcome": outcome, "elapsed": round(clock.now, 1)}
     except scope["MuseGenerationError"] as exc:
         return {"outcome": type(exc).__name__, "elapsed": round(clock.now, 1), "error": str(exc)}
@@ -105,7 +107,9 @@ def main():
         if name.startswith(("cn_claim_", "cn_ready_", "cn_short_", "en_claim_", "en_ready_", "verified_report_")):
             assert item["outcome"] == "video", (name, item)
             assert item["elapsed"] >= int(name.rsplit("_", 1)[1]), (name, item)
-        elif name in ("claim_no_attachment", "claim_only_cover"):
+        elif name == "claim_only_cover":
+            assert item["outcome"] == "poster", (name, item)
+        elif name == "claim_no_attachment":
             assert item["outcome"] == "timeout" and 45 <= item["elapsed"] < 46, (name, item)
         elif name == "stop_lifecycle":
             assert item["outcome"] == "video" and item["elapsed"] >= 30, (name, item)
