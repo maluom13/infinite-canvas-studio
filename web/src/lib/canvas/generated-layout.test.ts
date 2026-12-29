@@ -63,6 +63,43 @@ test("真实尺寸导致占位扩大才避让；其余节点和手工布局保�
     assert.equal(avoidResizedResultOverlap([other], distant), distant);
 });
 
+test("横排五镜同列下方出片，最后一镜也不向右散开", () => {
+    const nodes = Array.from({ length: 5 }, (_, i) => [
+        card("p" + i, 880 * i, 1610, 340, 280, "text"),
+        card("c" + i, 880 * i + 440, 1610, 340, 240),
+    ]).flat();
+    const links = Array.from({ length: 5 }, (_, i) => e("p" + i, "c" + i));
+    for (const i of [4, 2, 1, 3, 0]) {
+        const result = placeGeneratedResult(nodes, card("v" + i, 0, 0, 420, 236, "video"), "c" + i, links);
+        assert.deepEqual(result.position, { x: i * 880, y: 1954 });
+        assert.ok(free(result, nodes));
+        nodes.push(result);
+    }
+});
+
+test("同一配置十二条候选按五张折行，不横向拉长", () => {
+    const nodes = [card("source", 0, 0)];
+    const links: ReturnType<typeof e>[] = [];
+    for (let i = 0; i < 12; i++) {
+        const result = placeGeneratedResult(nodes, card("v" + i, 0, 0, 420, 236, "video"), "source", links);
+        assert.ok(free(result, nodes));
+        assert.equal(result.position.x, 526 + i % 5 * 484);
+        assert.equal(result.position.y, -23 + Math.floor(i / 5) * 300);
+        nodes.push(result);
+        links.push(e("source", result.id));
+    }
+});
+
+test("图片实际尺寸变大优先沿原左上角展开，缩小不打乱手工位置", () => {
+    const upper = card("upper", 0, 0, 340, 240);
+    const original = card("image", 0, 304, 340, 120, "image");
+    const bigger = card("image", 0, 244, 340, 240, "image");
+    const fixed = avoidResizedResultOverlap([upper, original], bigger);
+    assert.deepEqual(fixed.position, original.position);
+    assert.ok(free(fixed, [upper]));
+    assert.equal(avoidResizedResultOverlap([upper, bigger], original), original);
+});
+
 test("并发同源候选沿第一条的横排继续，不会散落到另一行", () => {
     const source = card("source", 0, 0, 430, 190, "config");
     let nodes = [source];

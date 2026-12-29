@@ -11,10 +11,10 @@ const ROW_GAP = 48;
 const MAX_ROWS = 5;
 const GRID_COLUMNS = 6;
 /** 单个共享分支最多横向展开的节点数，超过后在该分支内部换行。 */
-const MAX_BRANCH_NODES_PER_ROW = 5;
+export const MAX_BRANCH_NODES_PER_ROW = 5;
 /** 共享素材挂载很多分支时，每列最多放几条分支，避免画布横向拉成一条长线。 */
 const MAX_FANOUT_BRANCHES_PER_COLUMN = 6;
-const MAX_FANOUT_COLUMNS = 3;
+export const MAX_FANOUT_COLUMNS = 3;
 const MIN_FANOUT_BRANCHES_FOR_COLUMNS = 12;
 
 export function organizeLayout(nodes: CanvasNodeData[], connections: CanvasConnection[], selected: Set<string>) {

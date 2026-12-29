@@ -3,13 +3,14 @@ import type { SubtitleAppearance } from "../subtitle-appearance";
 import type { SubtitleTextEdit } from "../subtitle-track";
 
 import i18n from "@/i18n";
+import { placeAgentBatch } from "./agent-layout";
 import { getNodeSpec, isRegisteredNodeType } from "@/lib/canvas/node-registry";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type ViewportTransform } from "@/types/canvas";
 
 export type CanvasSubtitleRequest = { sourceNodeId: string; secondaryLanguage?: string; targetLanguage?: string; languages?: string; pace?: "short" | "whole"; keepSrt?: boolean; appearance?: Partial<SubtitleAppearance>; edits?: SubtitleTextEdit[]; copy?: boolean };
 
 export type CanvasAgentOp =
-    | { type: "add_node"; id?: string; nodeType?: CanvasNodeTypeId; title?: string; position?: { x: number; y: number }; x?: number; y?: number; width?: number; height?: number; metadata?: CanvasNodeMetadata }
+    | { type: "add_node"; id?: string; nodeType?: CanvasNodeTypeId; title?: string; position?: { x: number; y: number }; autoPlace?: boolean; x?: number; y?: number; width?: number; height?: number; metadata?: CanvasNodeMetadata }
     | { type: "update_node"; id: string; patch?: Partial<CanvasNodeData>; metadata?: CanvasNodeMetadata }
     | { type: "delete_node"; id?: string; ids?: string[]; nodeType?: CanvasNodeTypeId }
     | { type: "delete_connections"; id?: string; ids?: string[]; all?: boolean }
@@ -43,21 +44,26 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
     let connections = snapshot.connections;
     let selectedNodeIds = snapshot.selectedNodeIds;
     let viewport = snapshot.viewport;
+    const added = new Set<string>();
+    let autoPlace = false;
 
-    (Array.isArray(ops) ? ops : []).forEach((op, index) => {
+    (Array.isArray(ops) ? ops : []).forEach((op) => {
         if (!op?.type) return;
         if (op.type === "add_node") {
+            if (op.id && nodes.some(node => node.id === op.id)) return;
             const nodeType = op.nodeType && isRegisteredNodeType(op.nodeType) ? op.nodeType : CanvasNodeType.Text;
             const spec = getNodeSpec(nodeType);
             const node: CanvasNodeData = {
-                id: op.id || `${nodeType}-${Date.now()}-${index}`,
+                id: op.id || `${nodeType}-${nanoid()}`,
                 type: nodeType,
                 title: op.title || spec.title,
-                position: op.position || { x: op.x ?? index * 36, y: op.y ?? index * 36 },
+                position: op.position || { x: op.x ?? 0, y: op.y ?? 0 },
                 width: op.width || spec.width,
                 height: op.height || spec.height,
                 metadata: { ...spec.metadata, ...op.metadata },
             };
+            added.add(node.id);
+            if (op.autoPlace) autoPlace = true;
             nodes = [...nodes, node];
             selectedNodeIds = [node.id];
         }
@@ -85,7 +91,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
         if (op.type === "select_nodes") selectedNodeIds = (op.ids || []).filter((id) => nodes.some((node) => node.id === id));
     });
 
-    return { ...snapshot, nodes, connections, selectedNodeIds, viewport };
+    return { ...snapshot, nodes: placeAgentBatch(nodes, connections, added, autoPlace), connections, selectedNodeIds, viewport };
 }
 
 function opLabel(type: string) {

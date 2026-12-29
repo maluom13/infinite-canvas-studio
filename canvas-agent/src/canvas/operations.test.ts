@@ -26,6 +26,15 @@ test("generation flow still creates a prompt node for prose prompts", () => {
     assert.match(String(config?.metadata?.prompt), /@\[node:text-/);
 });
 
+test("只有未指定位置的生成流程由画布自动选位", () => {
+    for (const name of ["canvas_create_config_node", "canvas_generate_video", "canvas_generate_image"] as const) {
+        const config = (input: object) => opsOf(name, { prompt: "分镜", ...input }).find(op => op.nodeType === "config");
+        assert.equal(config({})?.autoPlace, true);
+        assert.equal(config({ x: 0 })?.autoPlace, false);
+        assert.equal(config({ y: 0 })?.autoPlace, false);
+    }
+});
+
 test("video reference images default to reference mode while explicit first/last frame mode is preserved", () => {
     const state = { nodes: [{ id: "character", type: "image" as const, position: { x: 0, y: 0 }, width: 100, height: 100 }, { id: "scene", type: "image" as const, position: { x: 0, y: 0 }, width: 100, height: 100 }] };
     const input = { prompt: "同一角色走入场景", referenceNodeIds: ["character", "scene"] };

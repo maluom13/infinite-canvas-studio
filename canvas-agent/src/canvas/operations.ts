@@ -130,6 +130,8 @@ function configNodeOp(id: string, input: Record<string, unknown>, x: number, y: 
         type: "add_node",
         id,
         nodeType: "config",
+        // 保留坐标供旧页面使用，新页面按实际节点尺寸为未指定位置的生成流程找空位。
+        autoPlace: input.x == null && input.y == null,
         title: String(input.title || generationTitle(mode)),
         position: { x, y },
         width: typeof input.width === "number" ? input.width : undefined,

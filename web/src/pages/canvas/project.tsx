@@ -59,7 +59,7 @@ import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
-import { avoidResizedResultOverlap, placeGeneratedResult } from "@/lib/canvas/generated-layout";
+import { avoidResizedResultOverlap, placeGeneratedResult, VIDEO_NODE_MAX_HEIGHT, VIDEO_NODE_MAX_WIDTH } from "@/lib/canvas/generated-layout";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { App, Button, Input, InputNumber, Modal, Radio, Segmented, Select, Slider, Switch } from "antd";
 import { ModelPicker } from "@/components/model-picker";
@@ -277,8 +277,6 @@ type CanvasGenerationRequest = {
     controller: AbortController;
 };
 
-const VIDEO_NODE_MAX_WIDTH = 420;
-const VIDEO_NODE_MAX_HEIGHT = 420;
 // Stable empty reference array prevents `... || []` from invalidating CanvasNode's React.memo on every render.
 const EMPTY_REFERENCES: CanvasResourceReference[] = [];
 const CONNECTION_HANDLE_HIT_RADIUS = 40;
@@ -326,7 +324,7 @@ function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: C
         position: { x: item.position.x + item.width / 2 - videoSize.width / 2, y: item.position.y + item.height / 2 - videoSize.height / 2 },
         metadata: { ...item.metadata, ...videoMetadata(video), ...traceMetadata, ...extra },
     };
-    return videoSize.width > item.width + 0.5 || videoSize.height > item.height + 0.5 ? avoidResizedResultOverlap(nodes, result) : result;
+    return avoidResizedResultOverlap(nodes, result);
 }
 
 function filmShotDuration(model: string, seconds: 5 | 6 | 8 | 10 | 15 | 20 | 30) {
@@ -7510,7 +7508,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                         const images = node.metadata?.images?.map((image) => (image.id === imageId ? item : image)) || [];
                                         if (node.metadata?.primaryImageId) return { ...node, metadata: { ...node.metadata, images } };
                                         const center = { x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 };
-                                        return {
+                                        return avoidResizedResultOverlap(prev, {
                                             ...node,
                                             position: { x: center.x - imageSize.width / 2, y: center.y - imageSize.height / 2 },
                                             ...imageSize,
@@ -7525,7 +7523,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                                 images,
                                                 primaryImageId: imageId,
                                             },
-                                        };
+                                        });
                                     }),
                                 );
                                 hasSuccess = true;
@@ -7936,7 +7934,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         const makePrimary = !imageId || !item.metadata?.content;
                         const edge = imageId ? Math.max(item.width, item.height) : 0;
                         const imageSize = imageId && item.metadata?.freeResize ? { width: item.width, height: item.height } : imageId ? fitNodeSize(uploadedImage.width, uploadedImage.height, edge, edge) : fitNodeSize(uploadedImage.width, uploadedImage.height, imageConfig.width, imageConfig.height);
-                        return {
+                        return avoidResizedResultOverlap(prev, {
                             ...item,
                             type: CanvasNodeType.Image,
                             ...(makePrimary ? { width: imageSize.width, height: imageSize.height, ...(imageId ? { position: { x: item.position.x + item.width / 2 - imageSize.width / 2, y: item.position.y + item.height / 2 - imageSize.height / 2 } } : {}) } : {}),
@@ -7948,7 +7946,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 prompt,
                                 ...generationMetadata,
                             },
-                        };
+                        });
                     }),
                 );
             } catch (error) {
