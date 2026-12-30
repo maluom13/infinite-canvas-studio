@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 import { PromptDetailDialog } from "@/pages/prompts/components/prompt-detail-dialog";
 import { fetchSourcePrompts, type Prompt } from "@/services/api/prompts";
 import { uploadMediaFile } from "@/services/file-storage";
-import { previewUrlFor, subscribeImagePreviews, getImagePreviewRevision, uploadImage } from "@/services/image-storage";
+import { previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
 import { usePromptSourceStore } from "@/stores/use-prompt-source-store";
 import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
@@ -143,6 +143,11 @@ function TabButton({ label, active, theme, onClick }: { label: string; active: b
 
 const NODE_FILTER_VALUES = ["all", CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Text, CanvasNodeType.Audio, CanvasNodeType.Config, CanvasNodeType.Group];
 
+function NodeThumbnail({ node }: { node: CanvasNodeData }) {
+    const preview = useSyncExternalStore(subscribeImagePreviews, () => previewUrlFor(node.metadata?.storageKey));
+    return <img src={preview || node.metadata?.content} alt={node.title} loading="lazy" decoding="async" className="size-full object-cover" />;
+}
+
 function nodePreviewText(node: CanvasNodeData) {
     if (node.type === CanvasNodeType.Text) return node.metadata?.content || node.metadata?.prompt || "";
     return getNodeDefinition(node.type)?.title || node.type;
@@ -151,7 +156,6 @@ function nodePreviewText(node: CanvasNodeData) {
 function CanvasNodesTab({ onPublishVideo, nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, theme }: { onPublishVideo:Props["onPublishVideo"]; nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onHoverNode: (nodeId: string | null) => void; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const [keyword, setKeyword] = useState("");
     const [status,setStatus]=useState("");
     const videos=useMemo(()=>nodes.filter(n=>n.type===CanvasNodeType.Video && (n.metadata?.storageKey||n.metadata?.content)).sort((a,b)=>a.position.x-b.position.x||a.position.y-b.position.y),[nodes]);
@@ -294,7 +298,7 @@ function CanvasNodesTab({ onPublishVideo, nodes, selectedNodeIds, onFocusNode, o
                                         title={selectMode ? undefined : t("canvas.sidePanel.focusNode")}
                                     >
                                         <span className="relative grid aspect-square w-full place-items-center overflow-hidden rounded-md">
-                                            {isImage ? <img src={previewUrlFor(node.metadata?.storageKey) || node.metadata?.content} alt={node.title} loading="lazy" decoding="async" className="size-full object-cover" /> : <Icon className="size-6 opacity-60" />}
+                                            {isImage ? <NodeThumbnail node={node} /> : <Icon className="size-6 opacity-60" />}
                                             {selectMode ? (
                                                 <span className="absolute left-1 top-1">
                                                     <CheckMark checked={isChecked} theme={theme} />
@@ -338,7 +342,7 @@ function CanvasNodesTab({ onPublishVideo, nodes, selectedNodeIds, onFocusNode, o
                                     <button type="button" onClick={() => (selectMode ? toggleChecked(node.id) : activateNode(node))} className={cn("flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 text-left", node.type === CanvasNodeType.Group && hasChildren ? "pl-0" : "pl-2")} title={selectMode ? undefined : t("canvas.sidePanel.focusNode")}>
                                         {selectMode ? <CheckMark checked={isChecked} theme={theme} /> : null}
                                         <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md">
-                                            {isImage ? <img src={previewUrlFor(node.metadata?.storageKey) || node.metadata?.content} alt={node.title} loading="lazy" decoding="async" className="size-full object-cover" /> : <Icon className="size-5 opacity-60" />}
+                                            {isImage ? <NodeThumbnail node={node} /> : <Icon className="size-5 opacity-60" />}
                                         </span>
                                         <span className="min-w-0 flex-1 space-y-0.5">
                                             <span className="block truncate text-sm font-medium leading-snug">{node.title || getNodeDefinition(node.type)?.title || t("canvas.node.untitled")}</span>

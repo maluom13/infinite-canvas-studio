@@ -6,7 +6,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { museWeeklyVideoLimit, weeklyVideoMessage } from "@/lib/canvas/muse-rounds";
 import { formatBytes } from "@/lib/image-utils";
 import { pickImageSource } from "@/lib/image-thumbnail";
-import { previewUrlFor, resolveImageUrl, subscribeImagePreviews, getImagePreviewRevision } from "@/services/image-storage";
+import { previewUrlFor, resolveImageUrl, subscribeImagePreviews } from "@/services/image-storage";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -24,6 +24,8 @@ const selectionBlue = "#2f80ff";
 type CanvasNodeProps = {
     data: CanvasNodeData;
     scale: number;
+    readCanvasScale: () => number;
+    videoPreviewFallback: boolean;
     isSelected: boolean;
     isRelated: boolean;
     isFocusRelated: boolean;
@@ -64,6 +66,7 @@ type CanvasNodeProps = {
 
 type NodeContentRendererProps = {
     node: CanvasNodeData;
+    videoPreviewFallback: boolean;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     isEditingContent: boolean;
     textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -90,6 +93,8 @@ type NodeContentRendererProps = {
 export const CanvasNode = React.memo(function CanvasNode({
     data,
     scale,
+    readCanvasScale,
+    videoPreviewFallback,
     isSelected,
     isRelated,
     isFocusRelated,
@@ -227,8 +232,9 @@ export const CanvasNode = React.memo(function CanvasNode({
         (event: MouseEvent) => {
             if (!resizeRef.current.isResizing) return;
 
-            const dx = (event.clientX - resizeRef.current.startX) / scale;
-            const dy = (event.clientY - resizeRef.current.startY) / scale;
+            const currentScale = readCanvasScale();
+            const dx = (event.clientX - resizeRef.current.startX) / currentScale;
+            const dy = (event.clientY - resizeRef.current.startY) / currentScale;
             const minWidth = 220;
             const minHeight = 160;
             const startRight = resizeRef.current.startLeft + resizeRef.current.startWidth;
@@ -261,7 +267,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 y: fromTop ? startBottom - height : resizeRef.current.startTop,
             });
         },
-        [data.id, onResize, scale],
+        [data.id, onResize, readCanvasScale],
     );
 
     const handleResizeUp = useCallback(() => {
@@ -406,6 +412,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 >
                     <NodeContent
                         node={data}
+                        videoPreviewFallback={videoPreviewFallback}
                         theme={theme}
                         isEditingContent={isEditingContent}
                         textareaRef={textareaRef}
@@ -732,22 +739,22 @@ function EmptyImageContent({ theme }: NodeContentRendererProps) {
     );
 }
 
-function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
+function VideoNodeContent({ node, theme, videoPreviewFallback }: NodeContentRendererProps) {
     const { t } = useTranslation();
-    // 成片类节点带一帧封面：没有 poster 时播放前是黑块，看起来像没生成出来
-    const [poster, setPoster] = useState<string | undefined>(undefined);
+    const videoRef = useRef<HTMLVideoElement | null>(null);
+    const [paused, setPaused] = useState(true);
+    const [poster, setPoster] = useState<{ key: string; url: string }>();
     const posterKey = node.metadata?.posterKey;
+    const currentPoster = poster?.key === posterKey ? poster : undefined;
     useEffect(() => {
+        if (!posterKey) return;
         let alive = true;
-        if (!posterKey) {
-            setPoster(undefined);
-            return;
-        }
         void resolveImageUrl(posterKey, "")
-            .then((value) => { if (alive) setPoster(value || undefined); })
-            .catch(() => { if (alive) setPoster(undefined); });
+            .catch(() => "")
+            .then(url => { if (alive) setPoster({ key: posterKey, url }); });
         return () => { alive = false; };
     }, [posterKey]);
+    useEffect(() => setPaused(true), [node.metadata?.content]);
     if (!node.metadata?.content)
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
@@ -756,8 +763,6 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
             </div>
         );
     // 暂停时盖一个播放按钮：原生控件在画布里太难点，点一下就能放
-    const videoRef = useRef<HTMLVideoElement | null>(null);
-    const [paused, setPaused] = useState(true);
     const stop = (event: React.PointerEvent | React.MouseEvent) => event.stopPropagation();
     const accountLabel = node.metadata?.generationAccountLabel || node.metadata?.generationAccountId;
     const queueElapsed = node.metadata?.generationQueueElapsed;
@@ -770,8 +775,9 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
             <video
                 ref={videoRef}
                 src={node.metadata.content}
-                poster={poster}
-                preload="metadata"
+                poster={currentPoster?.url || undefined}
+                // 制作封面期间仍可直接播放。仅封面制作或读取失败时让播放器预读原片。
+                preload={videoPreviewFallback || currentPoster?.url === "" ? "metadata" : "none"}
                 controls
                 playsInline
                 onPlay={() => setPaused(false)}
@@ -782,18 +788,18 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 data-canvas-no-zoom
             />
             {accountLabel ? (
-                <div className="pointer-events-none absolute left-2 top-2 max-w-[70%] truncate rounded-md bg-black/65 px-2 py-1 text-[10px] text-white shadow-sm backdrop-blur" title={`生成账号：${accountLabel}`}>
+                <div className="pointer-events-none absolute left-2 top-2 max-w-[70%] truncate rounded-md bg-black/70 px-2 py-1 text-[10px] text-white shadow-sm" title={`生成账号：${accountLabel}`}>
                     账号：{accountLabel}
                 </div>
             ) : null}
             {node.metadata?.videoRatio ? (
-                <div className="pointer-events-none absolute right-2 top-2 rounded-md bg-black/65 px-2 py-1 text-[10px] text-white shadow-sm backdrop-blur">
+                <div className="pointer-events-none absolute right-2 top-2 rounded-md bg-black/70 px-2 py-1 text-[10px] text-white shadow-sm">
                     {node.metadata.videoRatio}
                 </div>
             ) : null}
             {hasTiming ? (
                 <details
-                    className="absolute bottom-2 left-2 z-20 max-w-[calc(100%-16px)] rounded-md bg-black/70 px-2 py-1 text-[10px] text-white shadow-sm backdrop-blur"
+                    className="absolute bottom-2 left-2 z-20 max-w-[calc(100%-16px)] rounded-md bg-black/75 px-2 py-1 text-[10px] text-white shadow-sm"
                     onPointerDown={stop}
                     onMouseDown={stop}
                     onClick={stop}
@@ -828,7 +834,7 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                         if (!video) return;
                         void video.play().catch(() => undefined);
                     }}
-                    className="absolute left-1/2 top-1/2 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-black/45 text-white shadow-lg backdrop-blur transition hover:scale-105 hover:bg-black/60"
+                    className="absolute left-1/2 top-1/2 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-black/55 text-white shadow-lg transition hover:scale-105 hover:bg-black/65"
                 >
                     <Play className="ml-0.5 size-6" fill="currentColor" />
                 </button>
@@ -894,14 +900,13 @@ function ImageContent({
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const images = node.metadata?.images || [];
     const batchCount = images.length;
     const isBatchRoot = batchCount > 1;
     const primaryImageId = node.metadata?.primaryImageId || images[0]?.id;
     const primaryImage = images.find((image) => image.id === primaryImageId);
     const primaryContent = primaryImage?.content || node.metadata?.content;
-    const primaryPreviewUrl = previewUrlFor(primaryImage?.storageKey || node.metadata?.storageKey);
+    const primaryPreviewUrl = useSyncExternalStore(subscribeImagePreviews, () => previewUrlFor(primaryImage?.storageKey || node.metadata?.storageKey));
     const primarySource = primaryContent
         ? pickImageSource({
               previewUrl: primaryPreviewUrl,
@@ -966,7 +971,7 @@ function ImageContent({
 function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, onDuplicate, onDownload, onRetry, onDelete }: { node: CanvasNodeData; image: CanvasNodeImage; index: number; scale: number; onView: () => void; onSetPrimary: () => void; onDuplicate: () => void; onDownload: () => void; onRetry: () => void; onDelete: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const previewUrl = useSyncExternalStore(subscribeImagePreviews, () => previewUrlFor(image.storageKey));
     const count = node.metadata?.images?.length || 0;
     const columns = Math.min(count, 4);
     const rows = Math.ceil(count / columns);
@@ -978,7 +983,7 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
     const y = (row - rows + 1) * (node.height + 18);
     const source = image.content
         ? pickImageSource({
-              previewUrl: previewUrlFor(image.storageKey),
+              previewUrl,
               originalUrl: image.content,
               naturalWidth: image.naturalWidth,
               naturalHeight: image.naturalHeight,

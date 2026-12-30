@@ -659,6 +659,12 @@
     to { stroke-dashoffset: -352; }
 }
 
+/* 生成配置的四个模式标签默认各自使用 translateZ(0)。共用画布图层，
+ * 保留选中指示条的动画，避免大量配置节点让浏览器每帧重新分层。 */
+.node-element .canvas-config-mode .ant-segmented-item {
+    transform: none;
+}
+
 .canvas-connection-flow {
     animation: canvas-connection-flow 2.4s linear infinite;
     will-change: stroke-dashoffset;

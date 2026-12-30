@@ -328,7 +328,8 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                     </div>
                 ) : null}
                 <div className="max-h-[56vh] overflow-y-auto pr-2">
-                    <Timeline
+                    {/* 关闭时不要在每次移动画布时解析和翻译全部历史版本。 */}
+                    {open && <Timeline
                         items={releases.map((release) => ({
                             content: (
                                 <div>
@@ -353,7 +354,7 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                                 </div>
                             ),
                         }))}
-                    />
+                    />}
                 </div>
             </Modal>
         </>

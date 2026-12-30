@@ -32,6 +32,10 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
     const scaleRef = useRef(viewport.k);
     const frameRef = useRef<number | null>(null);
     const nextViewportRef = useRef<ViewportTransform | null>(null);
+    const lastViewport = useRef(viewport);
+    React.useLayoutEffect(() => {
+        lastViewport.current = viewport;
+    }, [viewport]);
     const [isSpacePressed, setIsSpacePressed] = useState(false);
     const [isControlPressed, setIsControlPressed] = useState(false);
     const [isPanning, setIsPanning] = useState(false);
@@ -84,22 +88,40 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
         };
     }, []);
 
+    // 同一帧内的滚轮和拖动共用一个提交，连续缩放保留每次输入和指针锚点。
+    const queueViewport = React.useCallback((next: ViewportTransform) => {
+        nextViewportRef.current = next;
+        if (frameRef.current !== null) return;
+        frameRef.current = requestAnimationFrame(() => {
+            frameRef.current = null;
+            const pending = nextViewportRef.current;
+            nextViewportRef.current = null;
+            if (pending) {
+                // 下一帧的滚轮事件可能先于 React 提交上一次视口。
+                lastViewport.current = pending;
+                onViewportChange(pending);
+            }
+        });
+    }, [onViewportChange]);
+
     const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest("[data-canvas-no-zoom],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
 
         const delta = -event.deltaY;
         const factor = Math.pow(1.1, delta / 100);
-        const newScale = Math.min(Math.max(viewport.k * factor, 0.05), 5);
+        const current = nextViewportRef.current ?? lastViewport.current;
+        const newScale = Math.min(Math.max(current.k * factor, 0.05), 5);
+        if (newScale === current.k) return;
         const rect = containerRef.current?.getBoundingClientRect();
         if (!rect) return;
 
         const mouseX = event.clientX - rect.left;
         const mouseY = event.clientY - rect.top;
-        const worldX = (mouseX - viewport.x) / viewport.k;
-        const worldY = (mouseY - viewport.y) / viewport.k;
+        const worldX = (mouseX - current.x) / current.k;
+        const worldY = (mouseY - current.y) / current.k;
 
-        onViewportChange({
+        queueViewport({
             x: mouseX - worldX * newScale,
             y: mouseY - worldY * newScale,
             k: newScale,
@@ -155,15 +177,10 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
                 panState.current.hasMoved = true;
             }
 
-            nextViewportRef.current = {
+            queueViewport({
                 x: panState.current.initialX + dx,
                 y: panState.current.initialY + dy,
-                k: scaleRef.current,
-            };
-            if (frameRef.current) return;
-            frameRef.current = requestAnimationFrame(() => {
-                frameRef.current = null;
-                if (nextViewportRef.current) onViewportChange(nextViewportRef.current);
+                k: nextViewportRef.current?.k ?? scaleRef.current,
             });
         };
 
@@ -187,7 +204,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
             window.removeEventListener("pointercancel", handlePointerUp);
             document.body.style.cursor = "";
         };
-    }, [onCanvasDeselect, onViewportChange]);
+    }, [onCanvasDeselect, queueViewport]);
 
     useEffect(() => {
         const container = containerRef.current;
@@ -223,6 +240,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
             <div
                 className="absolute origin-top-left"
                 style={{
+                    willChange: "transform",
                     transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`,
                 }}
             >

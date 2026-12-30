@@ -71,6 +71,7 @@ import { moodInstruction, parseTimelineSheet, type VoicePerformanceStyle } from 
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CHARACTER_REFERENCE_TIPS, buildCharacterLockPrompt } from "@/lib/canvas/character-lock-prompt";
 import { captureVideoCover, captureVideoGrid, fetchAsDataUrl } from "@/lib/canvas/video-frames";
+import { createVideoPosterQueue } from "@/lib/canvas/video-poster-queue";
 import { parseStoryboardMarkdown, shotToPrompt } from "@/lib/canvas/storyboard";
 import { expandCharacterMentions } from "@/lib/canvas/character-mentions";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
@@ -284,6 +285,7 @@ const CONNECTION_HANDLE_HIT_RADIUS = 40;
 const CONNECTION_NODE_HIT_PADDING = 32;
 const NODE_STATUS_IDLE = "idle" as const;
 const NODE_STATUS_LOADING = "loading" as const;
+const nativeNodeTypes = new Set<string>(Object.values(CanvasNodeType));
 const NODE_STATUS_SUCCESS = "success" as const;
 const NODE_STATUS_ERROR = "error" as const;
 
@@ -913,7 +915,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [expandedBatchNodeIds, setExpandedBatchNodeIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
     const [isNodeResizing, setIsNodeResizing] = useState(false);
-    const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
+    const [dragPreview, setDragPreview] = useState<{
+        initialPositions: Map<string, Position>; movedIds: Set<string>; dx: number; dy: number;
+    } | null>(null);
     const [referencePickerNodeId, setReferencePickerNodeId] = useState<string | null>(null);
 
     const nodesRef = useRef(nodes);
@@ -1390,21 +1394,25 @@ const loadedProjectIdRef = useRef<string | null>(null);
 
     const viewBounds = useMemo(() => {
         const padding = 280;
-        const rect = containerRef.current?.getBoundingClientRect();
-        const width = rect?.width || size.width;
-        const height = rect?.height || size.height;
+        // 画布大小已经由 ResizeObserver 更新，无需在每次滚动时同步读取布局。
+        const { width, height } = size;
         const left = -viewport.x / viewport.k - padding;
         const top = -viewport.y / viewport.k - padding;
         return { left, top, right: left + width / viewport.k + padding * 2, bottom: top + height / viewport.k + padding * 2 };
-        // `nodes` keeps the container rect re-read on node changes, matching the previous behaviour when the container resizes without a size update.
-    }, [nodes, size.height, size.width, viewport.k, viewport.x, viewport.y]);
-
-    const visibleNodes = useMemo(
-        () => nodes.filter((node) => node.position.x + node.width > viewBounds.left && node.position.x < viewBounds.right && node.position.y + node.height > viewBounds.top && node.position.y < viewBounds.bottom),
-        [nodes, viewBounds],
-    );
+    }, [size, viewport]);
 
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    // 拖动只更新显示位置。保留真实节点供生成任务、引用关系、撤销和自动保存使用，松开时一次提交。
+    const displayNodes = useMemo(() => dragPreview ? nodes.map(node => {
+        const start = dragPreview.initialPositions.get(node.id);
+        return start ? { ...node, position: { x: start.x + dragPreview.dx, y: start.y + dragPreview.dy } } : node;
+    }) : nodes, [nodes, dragPreview]);
+    const displayById = useMemo(() => displayNodes === nodes ? nodeById : new Map(displayNodes.map(node => [node.id, node])), [displayNodes, nodes, nodeById]);
+    const dropTargetGroupId = useMemo(() => dragPreview && findGroupDropTarget(dragPreview.movedIds, displayNodes)?.id, [displayNodes, dragPreview]);
+    const visibleNodes = useMemo(
+        () => displayNodes.filter((node) => node.position.x + node.width > viewBounds.left && node.position.x < viewBounds.right && node.position.y + node.height > viewBounds.top && node.position.y < viewBounds.bottom),
+        [displayNodes, viewBounds],
+    );
 
     /**
      * 视频节点默认尺寸是 420×236（横版），竖屏视频塞进去就会两边出现黑边。
@@ -1451,41 +1459,38 @@ const loadedProjectIdRef = useRef<string | null>(null);
         setNodes((prev) => prev.map((node) => (wrong.some((item) => item.id === node.id) ? fitVideoNode(node) : node)));
     }, [fitVideoNode, setNodes, visibleNodes]);
 
-    const posterBusyRef = useRef<Set<string>>(new Set());
+    // 待制作的封面由队列读取，避免几十个播放器同时再读一遍原片。仅失败的节点回退到原生预览。
+    const [posterFallbacks, setPosterFallbacks] = useState<ReadonlyMap<string, string>>(() => new Map());
+    const posterQueue = useMemo(() => createVideoPosterQueue(async ({ id, src }, signal) => {
+        const response = await fetch(src, { signal });
+        if (!response.ok) throw new Error("无法读取视频");
+        const cover = await captureVideoCover(await response.blob());
+        if (signal.aborted) return;
+        if (!cover) throw new Error("无法生成视频封面");
+        const image = await uploadImage(cover, { signal });
+        if (signal.aborted || loadedProjectIdRef.current !== projectId) return;
+        if (!image.storageKey) throw new Error("无法保存视频封面");
+        setNodes(prev => {
+            const node = prev.find(item => item.id === id);
+            if (signal.aborted || node?.type !== CanvasNodeType.Video || node.metadata?.content !== src || node.metadata.posterKey) return prev;
+            const updated = fitVideoNode({ ...node, metadata: { ...node.metadata, posterKey: image.storageKey } });
+            return prev.map(item => item === node ? updated : item);
+        });
+    }, setPosterFallbacks), [fitVideoNode, projectId]);
     useEffect(() => {
-        const targets = visibleNodes
-            .filter((node) => node.type === CanvasNodeType.Video && node.metadata?.content && !node.metadata?.posterKey && !posterBusyRef.current.has(node.id))
-            .slice(0, 3);
-        if (!targets.length) return;
-        let cancelled = false;
-        void (async () => {
-            for (const node of targets) {
-                if (cancelled) break;
-                posterBusyRef.current.add(node.id);
-                try {
-                    const response = await fetch(node.metadata?.content || "");
-                    if (!response.ok) continue;
-                    const cover = await captureVideoCover(await response.blob());
-                    if (!cover) continue;
-                    const image = await uploadImage(cover);
-                    if (cancelled) continue;
-                    setNodes((prev) => prev.map((item) => (item.id === node.id ? fitVideoNode({ ...item, metadata: { ...item.metadata, posterKey: image.storageKey } }, node.metadata?.naturalWidth, node.metadata?.naturalHeight) : item)));
-                } catch {
-                    // 读不到（已失效的 blob、跨域、解码失败）就跳过，别在控制台刷错
-                }
-            }
-        })();
-        return () => {
-            cancelled = true;
-        };
-    }, [setNodes, visibleNodes]);
+        setPosterFallbacks(prev => prev.size ? new Map() : prev);
+        return () => posterQueue.stop();
+    }, [posterQueue, projectLoaded]);
+    useEffect(() => {
+        if (projectLoaded && loadedProjectIdRef.current === projectId) posterQueue.update(visibleNodes, nodeById);
+    }, [posterQueue, projectId, projectLoaded, visibleNodes, nodeById, posterFallbacks]);
 
     // Connections are culled like nodes; a cubic curve stays inside its control-point hull, so endpoint bounds widened by the curvature is a safe test.
     const visibleConnections = useMemo(
         () =>
             connections.flatMap((connection) => {
-                const from = nodeById.get(connection.fromNodeId);
-                const to = nodeById.get(connection.toNodeId);
+                const from = displayById.get(connection.fromNodeId);
+                const to = displayById.get(connection.toNodeId);
                 if (!from || !to) return [];
                 const startX = from.position.x + from.width;
                 const startY = from.position.y + from.height / 2;
@@ -1496,7 +1501,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     Math.max(startX + curvature, endX) > viewBounds.left && Math.min(startX, endX - curvature) < viewBounds.right && Math.max(startY, endY) > viewBounds.top && Math.min(startY, endY) < viewBounds.bottom;
                 return inView ? [{ connection, from, to }] : [];
             }),
-        [connections, nodeById, viewBounds],
+        [connections, displayById, viewBounds],
     );
     // The toolbar follows a single selected node selected by click, creation, marquee, or keyboard.
     // It stays hidden for multi-selection and while isNodeDragging is true.
@@ -6038,7 +6043,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
         historyPausedRef.current = false;
         nodeDraggingRef.current = false;
         setIsNodeDragging(false);
-        setDropTargetGroupId(null);
+        setDragPreview(null);
         if (dragRef.current.hasMoved && clientX != null && clientY != null) {
             setNodes((prev) => {
                 const moved = prev.map((node) => {
@@ -6092,17 +6097,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                 // Drop-target detection and node updates both run once per frame; mousemove can fire far more often than the display refreshes.
                 if (rafRef.current) cancelAnimationFrame(rafRef.current);
                 rafRef.current = requestAnimationFrame(() => {
-                    const previewNodes = nodesRef.current.map((node) => {
-                        const initial = initialPositions.get(node.id);
-                        return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                    });
-                    setDropTargetGroupId(findGroupDropTarget(movedIds, previewNodes)?.id || null);
-                    setNodes((prev) =>
-                        prev.map((node) => {
-                            const initial = initialPositions.get(node.id);
-                            return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
-                        }),
-                    );
+                    setDragPreview({ initialPositions, movedIds, dx, dy });
                     rafRef.current = null;
                 });
                 return;
@@ -6146,7 +6141,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
             const nextSelectionBox = { ...currentSelection, currentWorldX: world.x, currentWorldY: world.y };
             selectionBoxRef.current = nextSelectionBox;
             setSelectionBox(nextSelectionBox);
-            setSelectedNodeIds(nextSelected);
+            setSelectedNodeIds(previous => previous.size === nextSelected.size && [...nextSelected].every(id => previous.has(id)) ? previous : nextSelected);
         },
         [screenToCanvas],
     );
@@ -8775,11 +8770,33 @@ const loadedProjectIdRef = useRef<string | null>(null);
         }
     },[projectLoaded,projectId,searchParams]);
 
+    const handleViewportChange = useCallback((next: ViewportTransform) => {
+        setViewport(next);
+        setContextMenu(null);
+    }, []);
+    const readCanvasScale = useCallback(() => viewportRef.current.k, []);
+    const selectConnection = useCallback((id: string) => {
+        setSelectedConnectionId(id);
+        setSelectedNodeIds(new Set());
+        setContextMenu(null);
+    }, []);
+    const openConnectionMenu = useCallback((event: ReactMouseEvent, id: string) => {
+        setSelectedConnectionId(id);
+        setSelectedNodeIds(new Set());
+        setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: id });
+    }, []);
+    // 框选时画布即时高亮，侧栏在松开后同步，避免每帧重绘整份素材列表。
+    const sidebarSelection = selectionBox ? selectionBox.initialSelectedNodeIds : null;
+    const sidebarIds = useMemo(() => sidebarSelection && new Set(sidebarSelection), [sidebarSelection]) ?? selectedNodeIds;
+    const sidePanel = useMemo(() => (
+        <CanvasSidePanel key={projectId} nodes={nodes} selectedNodeIds={sidebarIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onPublishVideo={(node, platforms) => { setPublishPlatforms(platforms); setPublishVideoNode(node); }} />
+    ), [projectId, nodes, sidebarIds, focusNode, handleAssetInsert]);
+
     if (!projectLoaded) return <CanvasRefreshShell />;
 
     return (
         <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
-            <CanvasSidePanel key={projectId} nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} onPublishVideo={(node, platforms) => { setPublishPlatforms(platforms); setPublishVideoNode(node); }} />
+            {sidePanel}
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar
                     title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
@@ -8813,10 +8830,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     viewport={viewport}
                     tool={canvasTool}
                     backgroundMode={backgroundMode}
-                    onViewportChange={(next) => {
-                        setViewport(next);
-                        setContextMenu(null);
-                    }}
+                    onViewportChange={handleViewportChange}
                     onCanvasMouseDown={(event) => {
                         if (!referencePickerNodeId) handleCanvasMouseDown(event);
                     }}
@@ -8829,7 +8843,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onContextMenu={preventCanvasContextMenu}
                     onDrop={handleDrop}
                 >
-                    <svg className="absolute left-0 top-0 h-[10000px] w-[10000px] overflow-visible" style={{ pointerEvents: "none", transform: "translateZ(0)", zIndex: 0 }}>
+                    <svg className="absolute left-0 top-0 h-[10000px] w-[10000px] overflow-visible" style={{ pointerEvents: "none", zIndex: 0 }}>
                         {visibleConnections.map(({ connection, from, to }) => (
                             <ConnectionPath
                                 key={connection.id}
@@ -8838,16 +8852,8 @@ const loadedProjectIdRef = useRef<string | null>(null);
                                 to={to}
                                 active={selectedConnectionId === connection.id || relatedHighlight.connectionIds.has(connection.id)}
                                 animated={(visibleConnections.length <= 40 && viewport.k >= 0.45) || selectedConnectionId === connection.id}
-                                onSelect={() => {
-                                    setSelectedConnectionId(connection.id);
-                                    setSelectedNodeIds(new Set());
-                                    setContextMenu(null);
-                                }}
-                                onContextMenu={(event) => {
-                                    setSelectedConnectionId(connection.id);
-                                    setSelectedNodeIds(new Set());
-                                    setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: connection.id });
-                                }}
+                                onSelect={selectConnection}
+                                onContextMenu={openConnectionMenu}
                             />
                         ))}
                         {connectingParams ? <ActiveConnectionPath node={nodeById.get(connectingParams.nodeId)} handle={connectingParams} mouseWorld={mouseWorld} target={connectionTargetNodeId ? nodeById.get(connectionTargetNodeId) : undefined} /> : null}
@@ -8857,7 +8863,9 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         <CanvasNode
                             key={node.id}
                             data={node}
-                            scale={viewport.k}
+                            scale={dialogNodeId === node.id || node.type === CanvasNodeType.Image || !nativeNodeTypes.has(node.type) ? viewport.k : 1}
+                            readCanvasScale={readCanvasScale}
+                            videoPreviewFallback={posterFallbacks.has(node.id) && posterFallbacks.get(node.id) === node.metadata?.content}
                             isSelected={selectedNodeIds.has(node.id)}
                             isRelated={relatedHighlight.nodeIds.has(node.id)}
                             isFocusRelated={activeNodeId === node.id}
@@ -9474,7 +9482,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                     onShowImageInfoChange={setShowImageInfo}
                 />
 
-                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
+                {isMiniMapOpen ? <Minimap nodes={displayNodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
 
                 <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} />
 
