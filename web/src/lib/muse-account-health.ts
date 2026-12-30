@@ -36,7 +36,22 @@ export type NoteSeverity = "none" | "ok" | "info" | "error";
 const OK_NOTE_RE = /^(?:会话正常|会话有效|保活成功|登录成功|检测正常|测试通过|session\s+ok|ok\b)/i;
 const INFO_NOTE_RE = /^(?:已更新\s*cookie|代理已修改|已同步|待验证|测试未确认)/i;
 // 网络探测失败不会证明 Cookie 失效。保留上一次可用状态，并用信息色提示用户稍后重试。
-const TRANSIENT_NOTE_RE = /(?:保活未确认|暂时无法确认|网络请求失败|连接失败|连接超时|安全连接失败|ReadTimeout|SSLError|ConnectionError|请求超时)/i;
+const TRANSIENT_NOTE_RE = /(?:保活未确认|暂时无法确认|网络请求失败|连接失败|连接超时|安全连接失败|连接中断|Timeout|SSLError|ConnectionError|ProxyError|请求超时)/i;
+
+export function hasMuseNetworkIssue(account: MuseAccountInfo) {
+    return TRANSIENT_NOTE_RE.test(account.note || "");
+}
+
+export function museAccountNote(account: MuseAccountInfo) {
+    const note = account.note || "";
+    if (hasMuseNetworkIssue(account)) {
+        const reason = /超时|Timeout/i.test(note) ? "连接超时" : /SSL|安全连接/i.test(note) ? "安全连接失败"
+            : /ProxyError|代理连接失败/i.test(note) ? "代理连接失败" : "暂时无法确认连接";
+        return reason + "，请检查网络后再点「检查登录」。本次未确认登录失效。";
+    }
+    if (isMuseLoginInvalid(account)) return "登录已失效，请重新登录。若不再使用，可移除本机记录。";
+    return note;
+}
 
 /** 清理建议只针对明确的登录失效，不能把整个「异常或停用」分组当作失效。 */
 export function isMuseLoginInvalid(account: MuseAccountInfo) {
@@ -55,11 +70,11 @@ export function isMuseLoginInvalid(account: MuseAccountInfo) {
 export function classifyAccountNote(note?: string | null, status?: string): NoteSeverity {
     const text = (note || "").trim();
     if (!text) return "none";
+    if (TRANSIENT_NOTE_RE.test(text)) return "info";
     if (status === "error" || status === "expired") return "error";
     if (OK_NOTE_RE.test(text) && !/(失败|异常|过期|失效|error|timeout|超时|denied|401|403)/i.test(text)) {
         return "ok";
     }
-    if (TRANSIENT_NOTE_RE.test(text)) return "info";
     if (INFO_NOTE_RE.test(text)) return "info";
     return "error";
 }

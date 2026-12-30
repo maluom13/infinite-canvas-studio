@@ -4,6 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
     classifyAccountNote,
+    hasMuseNetworkIssue,
+    isMuseLoginInvalid,
+    museAccountNote,
+    type MuseAccountInfo,
     getQuotaFreshness,
     groupMuseAccounts,
     videoTimeoutsToday,
@@ -16,7 +20,7 @@ import {
 } from "@/lib/muse-account-health";
 import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 import { addedMuseAccount, parseMuseLogin } from "@/lib/muse-login";
-import { removeMuseAccount } from "@/lib/muse-removal";
+import { assignedMuseAccounts, mediaTestUrl, removeSelectedMuseAccounts } from "@/lib/muse-removal";
 import { MuseAccountRemoval } from "./muse-account-removal";
 
 /**
@@ -144,7 +148,6 @@ function shortPath(value: string) {
 }
 
 type MediaTest = { duration?:number; actual_seconds?:number|null; stage?: string; queue_elapsed?: number; elapsed?: number; total_elapsed?: number; account?: string; account_label?: string; id: string; kind: "image" | "video"; status: "queued" | "running" | "failed" | "done"; filename?: string; error?: string };
-const mediaTestUrl = "/muse2api/v1/media-tests";
 
 function MuseMonitor() {
     const [state, setState] = useState<{minutes:number;checked:number;checking:boolean;results:string[]}>();
@@ -188,6 +191,7 @@ export function ConfigMuse2api() {
     const [setup, setSetup] = useState<SetupState>({});
     const [openingAccount,setOpeningAccount]=useState("");
     const openMuseAccount=async (id:string)=>{
+        if (removing.current.has(id)) return;
         setOpeningAccount(id);
         try {
             const result=await fetch("/muse2api/account/window?id="+encodeURIComponent(id),{method:"POST",headers:{"X-Canvas-Local":"1"}});
@@ -208,7 +212,15 @@ export function ConfigMuse2api() {
     const [testSeconds,setTestSeconds] = useState(5);
     const [mode,setMode] = useState("both");
     const [jobs,setJobs] = useState<MediaTest[]>([]);
-    const [submitting,setSubmitting] = useState(false);
+    const [submittingIds, setSubmittingIds] = useState<string[]>([]);
+    const submitting = submittingIds.length > 0;
+    const [quotaId, setQuotaId] = useState("");
+    const [deletingId, setDeletingId] = useState("");
+    const [deleteTarget, setDeleteTarget] = useState<Account | null>(null);
+    const singleCheck = useRef<AbortController | null>(null);
+    useEffect(() => () => singleCheck.current?.abort(), []);
+    const skipDuringBatch = useRef(new Set<string>());
+    const removing = useRef(new Set<string>());
     const running = jobs.some(j => j.status === "queued" || j.status === "running");
     useEffect(() => {
         let active = true;
@@ -393,7 +405,7 @@ export function ConfigMuse2api() {
     };
 
     const readQuota = async (account: Account, afterLogin = false) => {
-        if (!account.id) return;
+        if (!account.id || removing.current.has(account.id)) return;
         setBusy(`quota:${account.id}`);
         const prefix = afterLogin ? `账号 ${account.label || account.id} 已接入。` : "";
         setMessage(afterLogin ? prefix + "正在查询额度…" : "");
@@ -421,10 +433,13 @@ export function ConfigMuse2api() {
             return;
         }
         setBusy("quota:all");
+        skipDuringBatch.current.clear();
         setMessage("");
         let done = 0;
         for (let i = 0; i < targets.length; i += 1) {
             const account = targets[i];
+            if (!account.id || skipDuringBatch.current.has(account.id) || removing.current.has(account.id)) continue;
+            setQuotaId(account.id);
             const name = account.label || account.id?.slice(0, 8) || `账号${i + 1}`;
             setCheckProgress(`正在查额度 ${i + 1}/${targets.length}（${name}）…`);
             try {
@@ -439,6 +454,7 @@ export function ConfigMuse2api() {
                 // 单个失败不影响后面的账号
             }
         }
+        setQuotaId("");
         setCheckProgress("");
         setMessage(done ? `已刷新 ${done}/${targets.length} 个账号的实时额度。` : "没读到额度，请稍后再试。");
         setBusy("");
@@ -452,13 +468,19 @@ export function ConfigMuse2api() {
             .filter((a): a is Account & { id: string } => Boolean(a.id));
         if (!targets.length) return setMessage("没有可测试的已启用账号。");
         setBusy(single ? "test:" + single.id : "test:all");
+        skipDuringBatch.current.clear();
         setMessage("");
         if (!single) setTestResults({});
         let passed = 0;
         let updated = 0;
+        let skipped = 0;
         try {
             for (const [i, account] of targets.entries()) {
                 const id = account.id;
+                if (skipDuringBatch.current.has(id) || removing.current.has(id)) {
+                    skipped++;
+                    continue;
+                }
                 setTestingId(id);
                 setCheckProgress("正在测试 " + (i + 1) + "/" + targets.length + " · " + (account.label || id.slice(0,8)) + "（验证登录并读取额度）");
                 let ok = false;
@@ -484,7 +506,8 @@ export function ConfigMuse2api() {
             setTestingId("");
             setCheckProgress("正在刷新账号列表…");
             await loadAccounts(true);
-            setMessage("测试完成 · 登录有效 " + passed + "/" + targets.length + "，额度更新 " + updated + " 个，未通过 " + (targets.length - passed) + " 个。");
+            const checked = targets.length - skipped;
+            setMessage(`测试完成 · 登录有效 ${passed}/${checked}，额度更新 ${updated} 个，未通过 ${checked - passed} 个${skipped ? `，跳过 ${skipped} 个` : ""}。`);
         } finally {
             setTestingId("");
             setCheckProgress("");
@@ -493,15 +516,15 @@ export function ConfigMuse2api() {
     };
 
     const mediaButton = (single?: Account) => {
-        const ids = (single ? [single] : accounts).filter(a => a.id && a.enabled !== false).map(a => a.id);
+        const ids = (single ? [single] : accounts).filter(a => a.id && a.enabled !== false && a.id !== deletingId).map(a => a.id!);
         const disabled = !ids.length || running || submitting || Boolean(busy) || polling;
         const count = ids.length;
         const summary = [mode !== "video" && count + " 张图片", mode !== "image" && count + " 条视频（请求 " + (mode==="video"?testSeconds:5) + " 秒）"].filter(Boolean).join("、");
         return <Popconfirm disabled={disabled} title={"确认消耗 Muse 额度生成 " + summary + "？"}
             description={count + " 个账号各用一路，同账号依次生成。关闭面板后仍会继续。"} okText="确认生成" cancelText="取消"
             onConfirm={async () => {
-                if (disabled) return;
-                setSubmitting(true);
+                if (disabled || ids.some(id => removing.current.has(id))) return;
+                setSubmittingIds(ids);
                 try {
                     const res = await fetch(mediaTestUrl, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ids,mode,duration:mode==="video" && testSeconds!==5 ? testSeconds : undefined})});
                     const data = await res.json();
@@ -509,14 +532,14 @@ export function ConfigMuse2api() {
                     setJobs(data);
                     setMessage("");
                 } catch (e) { setMessage(e instanceof Error ? e.message : "无法确认提交结果，请先查看测试进度"); }
-                finally { setSubmitting(false); }
+                finally { setSubmittingIds([]); }
             }}>
             <Button type="primary" size={single ? "small" : "middle"} disabled={disabled}>{single ? "实测此账号" : "实测全部账号"}</Button>
         </Popconfirm>;
     };
 
     const toggleAccount = async (account: Account) => {
-        if (!account.id) return;
+        if (!account.id || removing.current.has(account.id)) return;
         const nextEnabled = account.enabled === false;
         setBusy(`toggle:${account.id}`);
         setMessage("");
@@ -537,18 +560,46 @@ export function ConfigMuse2api() {
         }
     };
 
+    // 等待新账号登录、查询其他账号和生成实测都不应锁住整张账号表。
+    const active = assignedMuseAccounts(dispatch || [], jobs);
+    for (const id of submittingIds) active.add(id);
+    const checking = new Set([openingAccount, testingId, quotaId, deletingId].filter(Boolean));
+    for (const a of accounts) {
+        if (a.id && (busy === "quota:" + a.id || busy === "toggle:" + a.id)) checking.add(a.id);
+    }
+    const removeAccounts = async (selected: MuseAccountInfo[], progress: (n: number) => void, signal: AbortSignal) => {
+        const ids = selected.map(a => a.id!).filter(Boolean);
+        if (ids.some(id => active.has(id) || checking.has(id) || removing.current.has(id))) {
+            throw new Error("账号当前有操作，请重新核对。");
+        }
+        ids.forEach(id => removing.current.add(id));
+        try {
+            const result = await removeSelectedMuseAccounts(base, selected, progress, signal);
+            // 批量查额度和检查登录使用开始时的名单，不能对已移除的账号发新请求。
+            result.removed.forEach(id => skipDuringBatch.current.add(id));
+            return result;
+        } finally {
+            ids.forEach(id => removing.current.delete(id));
+        }
+    };
+
     const deleteAccount = async (account: Account) => {
-        if (!account.id) return;
-        setBusy(`delete:${account.id}`);
+        if (!account.id || singleCheck.current) return;
+        const controller = new AbortController();
+        singleCheck.current = controller;
+        setDeletingId(account.id);
         setMessage("");
         try {
-            await removeMuseAccount(base, account.id);
-            await loadAccounts(true);
-            setMessage(`已删除账号 ${account.label || account.id.slice(0, 8)}。`);
-        } catch (error) {
-            setMessage(`删除账号失败：${error instanceof Error ? error.message : String(error)}`);
+            const { removed, skipped, unverified } = await removeAccounts([account], () => {}, controller.signal);
+            void loadAccounts(true);
+            setMessage(removed.length ? `已删除账号 ${account.label || account.id.slice(0, 8)}。`
+                : unverified?.length ? "已停止核对，未删除。"
+                : skipped.length ? "账号状态已变化或任务进行中，未删除。" : "删除失败，请刷新后核对账号状态。");
+        } catch {
+            setMessage("无法核对账号或任务状态，未删除。请刷新后再试。");
         } finally {
-            setBusy("");
+            singleCheck.current = null;
+            setDeletingId("");
         }
     };
 
@@ -641,11 +692,13 @@ export function ConfigMuse2api() {
     // 排序：真正可出片 > 周限额已满 > 异常/过期/停用，同档内按选定维度降序。
     const sortedAccounts = useMemo(() => sortMuseAccounts(accounts, orderBy), [accounts, orderBy]);
     const groups = groupMuseAccounts(sortedAccounts);
+    const invalidCount = groups.offline.filter(isMuseLoginInvalid).length;
+    const networkCount = groups.offline.filter(a => a.enabled !== false && hasMuseNetworkIssue(a)).length;
     const tabs = [
         ["available", "视频可用", "有可用余额，暂未发现视频限额。"],
         ["limited", "额度已用完", "视频次数和词元分开计算。视频限额不影响有余额的账号生成图片。"],
         ["unknown", "额度待确认", "额度信息不完整或已过期。查额度后会自动重新分区。"],
-        ["offline", "异常或停用", "检查登录、工作区或启用状态。"],
+        ["offline", "异常或停用", `登录失效 ${invalidCount} · 网络待确认 ${networkCount} · 其他或停用 ${groups.offline.length - invalidCount - networkCount}`],
         ["timeouts", "今日超时", "按本机视频超时次数从多到少显示。超时不等于账号失效，不会自动停用。"],
         ["all", "全部", "按视频可用状态分组排序。"],
     ] as const;
@@ -773,8 +826,8 @@ export function ConfigMuse2api() {
                 {overview.exhausted ? <Tag color="warning">{overview.exhausted} 个周额度已满且未确认赠送余额</Tag> : null}
                 {overview.stale ? <Tag color="processing">{overview.stale} 个额度待更新</Tag> : null}
                 {stats?.expiring ? <Tag color="warning">{stats.expiring} 个 7 天内到期</Tag> : null}
-                {stats?.error ? <Tag color="error">{stats.error} 个会话异常</Tag> : null}
-                {stats?.expired ? <Tag color="error">{stats.expired} 个已过期</Tag> : null}
+                {invalidCount > 0 && <Tag color="error">{invalidCount} 个登录失效</Tag>}
+                {networkCount > 0 && <Tag color="warning">{networkCount} 个网络待确认</Tag>}
                 {stats?.disabled ? <Tag>{stats.disabled} 个已停用</Tag> : null}
             </div>
 
@@ -960,8 +1013,8 @@ export function ConfigMuse2api() {
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs opacity-80">
                         <span className="mr-auto">{tabs.find(([key]) => key === activeGroup)?.[2]}</span>
-                        <MuseAccountRemoval key={base} base={base} accounts={sortedAccounts} tasks={dispatch}
-                            disabled={!!busy || polling || running || submitting}
+                        <MuseAccountRemoval key={base} accounts={sortedAccounts} active={active} checking={checking}
+                            removeAccounts={removeAccounts}
                             onFinish={summary => { setMessage(summary); void loadAccounts(true); }} />
                         <span>排序</span>
                         <Select
@@ -983,7 +1036,8 @@ export function ConfigMuse2api() {
                         const freshness = getQuotaFreshness(account.quota);
                         const noteKind = classifyAccountNote(account.note, account.status);
                         const result = account.id ? testResults[account.id] : undefined;
-                        const rowBusy = busy === `quota:${account.id}` || busy === `toggle:${account.id}` || busy === `delete:${account.id}`;
+                        const deleting = deletingId === account.id;
+                        const cannotDelete = !account.id || active.has(account.id) || checking.has(account.id) || !!deletingId;
                         const capabilitySummary = Object.entries(account.videoCapabilities || {})
                             .filter(([, value]) => Number(value?.success || 0) > Number(value?.failure || 0))
                             .sort(([a], [b]) => Number(a) - Number(b))
@@ -998,7 +1052,9 @@ export function ConfigMuse2api() {
                                 {account.enabled !== false && /工作区暂未分配|未返回 assigned/.test(account.note || "") ? <Tag color="warning">工作区未就绪</Tag> : account.ready && limit ? null : account.ready && weeklyExhausted ? (
                                     hasMuseExtraQuota(account.quota) ? <Tag color="success">周额度已满 · 赠送有余额</Tag> : <Tag color="warning">周额度已满 · 请核对赠送余额</Tag>
                                 ) : (
-                                    <StatusTag status={account.status} />
+                                    isMuseLoginInvalid(account) ? <Tag color="error">登录失效</Tag>
+                                    : hasMuseNetworkIssue(account) && !account.ready ? <Tag color="warning">网络待确认</Tag>
+                                    : <StatusTag status={account.status} />
                                 )}
                                 {account.enabled === false ? <Tag>已停用</Tag> : null}
                                 {freshness.resetPassed ? <Tag color="processing">已过重置日</Tag> : null}
@@ -1035,7 +1091,7 @@ export function ConfigMuse2api() {
                                         <span className="opacity-70">额外额度</span>
                                         <span className="font-medium">{account.quota.extraLeft.replace(/^剩余\s*/, "")}</span>
                                         {account.quota.extraUsedPct != null ? <span className="opacity-60">· 已用 {formatPct(account.quota.extraUsedPct)}</span> : null}
-                                        {account.quota.extraExpires ? <span className="opacity-45">· {account.quota.extraExpires}</span> : null}
+                                        {account.quota.extraExpires ? <span className="opacity-45">· {/^never$/i.test(account.quota.extraExpires) ? "从不过期" : account.quota.extraExpires}</span> : null}
                                     </span>
                                 ) : null}
                                 {!account.quota ? <span className="text-xs opacity-55">额度还没读过，点下面「查额度」</span> : null}
@@ -1060,7 +1116,7 @@ export function ConfigMuse2api() {
 
                             {noteKind === "error" ? (
                                 <div className="rounded-md border border-amber-300/50 bg-amber-50/40 px-2 py-1 text-xs text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/20 dark:text-amber-300">
-                                    最近一次异常：{account.note}
+                                    {museAccountNote(account)}
                                 </div>
                             ) : noteKind === "ok" ? (
                                 <div className="rounded-md border border-emerald-400/30 bg-emerald-50/40 px-2 py-1 text-xs text-emerald-700 dark:border-emerald-800/50 dark:bg-emerald-950/20 dark:text-emerald-300">
@@ -1068,7 +1124,7 @@ export function ConfigMuse2api() {
                                 </div>
                             ) : noteKind === "info" ? (
                                 <div className="rounded-md border border-stone-300/40 bg-stone-50/40 px-2 py-1 text-xs opacity-75 dark:border-white/10 dark:bg-white/5">
-                                    网络探测提示：{humanizeAccountNote(account.note)}
+                                    {museAccountNote(account)}
                                 </div>
                             ) : null}
 
@@ -1088,19 +1144,19 @@ export function ConfigMuse2api() {
                                     size="small"
                                     icon={<ShieldCheck className="size-3.5" />}
                                     loading={testingId === account.id}
-                                    disabled={!account.id || Boolean(busy) || polling}
+                                    disabled={!account.id || deleting || Boolean(busy) || polling}
                                     onClick={() => void runTests(account)}
                                 >
                                     {testingId === account.id ? "测试中" : "检查登录"}
                                 </Button>
-                                <Button size="small" loading={openingAccount===account.id} disabled={!account.id || Boolean(openingAccount)}
+                                <Button size="small" loading={openingAccount===account.id} disabled={!account.id || deleting || Boolean(openingAccount)}
                                     onClick={()=>void openMuseAccount(account.id!)}>打开 Muse</Button>
                                 {mediaButton(account)}
                                 <Button
                                     size="small"
                                     icon={<Gauge className="size-3.5" />}
                                     loading={busy === `quota:${account.id}`}
-                                    disabled={Boolean(busy && !rowBusy) || polling}
+                                    disabled={deleting || Boolean(busy) || polling}
                                     onClick={() => void readQuota(account)}
                                 >
                                     查额度
@@ -1109,28 +1165,35 @@ export function ConfigMuse2api() {
                                     size="small"
                                     icon={account.enabled === false ? <PlayCircle className="size-3.5" /> : <PauseCircle className="size-3.5" />}
                                     loading={busy === `toggle:${account.id}`}
-                                    disabled={Boolean(busy && !rowBusy) || polling}
+                                    disabled={deleting || Boolean(busy) || polling}
                                     onClick={() => void toggleAccount(account)}
                                 >
                                     {account.enabled === false ? "启用" : "停用"}
                                 </Button>
                                 <Popconfirm
-                                    title="确定删除这个 Muse 账号？"
+                                    title={`确定删除 ${deleteTarget?.label || account.label || account.id?.slice(0, 8)}？`}
+                                    disabled={cannotDelete}
+                                    onOpenChange={open => setDeleteTarget(open ? account : null)}
                                     description="只移除本机保存的会话，不影响 Muse 原账号。"
                                     okText="删除"
                                     cancelText="取消"
-                                    onConfirm={() => void deleteAccount(account)}
+                                    onConfirm={() => {
+                                        if (deleteTarget && deleteTarget.id === account.id) void deleteAccount(deleteTarget);
+                                    }}
                                 >
                                     <Button
                                         size="small"
                                         danger
                                         icon={<Trash2 className="size-3.5" />}
-                                        loading={busy === `delete:${account.id}`}
-                                        disabled={Boolean(busy && !rowBusy) || polling}
+                                        loading={deletingId === account.id}
+                                        disabled={cannotDelete}
+                                        title={cannotDelete ? "账号有任务或操作正在进行，暂时不能删除" : "移除本机登录记录"}
                                     >
                                         删除
                                     </Button>
                                 </Popconfirm>
+                                {deleting && <Button size="small" onClick={() => singleCheck.current?.abort()}
+                                    title="停止核对，已提交的删除无法撤回">停止核对</Button>}
                                 {account.quota?.checkedAt ? (
                                     <span className="text-xs opacity-50">
                                         额度更新于 {timeText(account.quota.checkedAt)}
@@ -1272,13 +1335,4 @@ function expiryText(account: Account) {
     const stamp = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
     if (days <= 0) return `已于 ${stamp} 过期`;
     return `有效期至 ${stamp}（剩 ${days} 天${account.expiresEstimated ? "，估算" : ""}）`;
-}
-
-function humanizeAccountNote(note?: string | null) {
-    return (note || "")
-        .replace(/SSLError/gi, "安全连接失败")
-        .replace(/ReadTimeout|ConnectTimeout|Timeout/gi, "连接超时")
-        .replace(/ConnectionError/gi, "连接中断")
-        .replace(/ProxyError/gi, "代理连接失败")
-        .replace(/网络请求失败（安全连接失败）/g, "网络请求失败（安全连接失败）");
 }
