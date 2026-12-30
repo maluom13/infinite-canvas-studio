@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { audioFormatOptions, audioPerformancePresets, audioSpeedLabel, audioVoiceLabel, audioVoiceOptions, localAudioVoiceLabels, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
+import { doubaoVoices } from "@/lib/doubao-voice";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import type { AiConfig } from "@/stores/use-config-store";
 
@@ -24,6 +25,7 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const format = normalizeAudioFormatValue(config.audioFormat);
     const speed = normalizeAudioSpeedValue(config.audioSpeed);
     const localModel = /cosy|真人|克隆/i.test(String(config.model || ""));
+    const doubao = /doubao-voice$/i.test(config.model || "");
     const [localVoices, setLocalVoices] = useState<Array<{ id: string; label: string }>>([]);
 
     useEffect(() => {
@@ -70,7 +72,7 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 {!localModel || !localVoices.length ? (
                     <SettingGroup title={t("settingsPanels.audio.voice")} color={theme.node.muted}>
                         <div className="grid grid-cols-3 gap-2.5">
-                            {audioVoiceOptions.map((item) => (
+                            {(doubao ? doubaoVoices : audioVoiceOptions).map((item) => (
                                 <OptionPill key={item.value} selected={voice === item.value} theme={theme} onClick={() => onConfigChange("audioVoice", item.value)}>
                                     {item.label}
                                 </OptionPill>
@@ -78,7 +80,7 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </div>
                     </SettingGroup>
                 ) : null}
-                <SettingGroup title={t("settingsPanels.audio.format")} color={theme.node.muted}>
+                {doubao ? <div className="text-xs" style={{ color: theme.node.muted }}>将台词发到豆包工作模式，输出 MP3。声音和语速为表演要求，以试听为准。</div> : <SettingGroup title={t("settingsPanels.audio.format")} color={theme.node.muted}>
                     <div className="grid grid-cols-3 gap-2.5">
                         {audioFormatOptions.map((item) => (
                             <OptionPill key={item.value} selected={format === item.value} theme={theme} onClick={() => onConfigChange("audioFormat", item.value)}>
@@ -86,7 +88,7 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             </OptionPill>
                         ))}
                     </div>
-                </SettingGroup>
+                </SettingGroup>}
                 <SettingGroup title={t("settingsPanels.audio.speed")} color={theme.node.muted}>
                     <div className="grid grid-cols-4 gap-2.5">
                         {speedOptions.map((value) => (

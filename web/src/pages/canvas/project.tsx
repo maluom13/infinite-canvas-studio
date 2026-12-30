@@ -135,6 +135,7 @@ import { CanvasJobCapsule } from "@/components/canvas/canvas-job-capsule";
 import { FreeBgmDialog } from "@/components/canvas/free-bgm-dialog";
 import { PromoFilmDialog, type MediaPickerMode, type MediaPickerResult, type PromoFilmItem } from "@/components/canvas/promo-film-dialog";
 import { CaptionFilmDialog, VoiceScriptDialog, type CaptionConfirmPayload, type VoiceScriptConfirmPayload } from "@/components/canvas/script-media-dialogs";
+import { DoubaoVoiceDialog } from "@/components/canvas/doubao-voice-dialog";
 import { useCanvasJobsStore } from "@/stores/canvas/use-canvas-jobs-store";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
@@ -478,6 +479,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
     const [freeBgmOpen, setFreeBgmOpen] = useState(false);
     const [mediaPickerMode, setMediaPickerMode] = useState<MediaPickerMode | null>(null);
     const [voiceScriptOpen, setVoiceScriptOpen] = useState(false);
+    const [doubaoVoiceOpen, setDoubaoVoiceOpen] = useState(false);
     const [captionDialogOpen, setCaptionDialogOpen] = useState(false);
     const [autoFilmOpen, setAutoFilmOpen] = useState(false);
     const [autoFilmMode, setAutoFilmMode] = useState<"story" | "music" | "product">("story");
@@ -9446,6 +9448,7 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         })();
                     }}
                     onVoiceScript={runVoiceScript}
+                    onDoubaoVoice={() => setDoubaoVoiceOpen(true)}
                     onPromoFilm={runPromoFilm}
                     onPoster={runPoster}
                     onCaption={runCaption}
@@ -9914,6 +9917,22 @@ const loadedProjectIdRef = useRef<string | null>(null);
                         }
                     }}
                 />
+                {doubaoVoiceOpen && <DoubaoVoiceDialog
+                    key={currentProject?.id}
+                    selected={canvasTextNodes.filter(node => selectedNodeIds.has(node.id)).map(node => ({ id: node.id, text: node.metadata?.content || "" }))}
+                    onClose={() => setDoubaoVoiceOpen(false)}
+                    onSave={async (blob, label, ids) => {
+                        const audio = await storeGeneratedAudio(blob);
+                        const target = { ...createCanvasNode(CanvasNodeType.Audio, getCanvasCenter(), audioMetadata(audio)), title: "豆包配音 · " + label };
+                        const sources = ids.filter(id => nodesRef.current.some(n => n.id === id));
+                        setNodes(prev => [...prev, sources.length ? placeGeneratedResult(prev, target, sources[0], connectionsRef.current) : avoidResizedResultOverlap(prev, target)]);
+                        if (sources.length) setConnections(prev => [...prev, ...sources.map(fromNodeId => ({ id: nanoid(), fromNodeId, toNodeId: target.id }))]);
+                        setSelectedNodeIds(new Set([target.id]));
+                        setSelectedConnectionId(null);
+                        setDoubaoVoiceOpen(false);
+                        message.success("配音已放入画布");
+                    }}
+                />}
                 <VoiceScriptDialog
                     open={voiceScriptOpen}
                     canvasTexts={canvasTextNodes}

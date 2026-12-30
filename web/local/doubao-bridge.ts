@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 
 import { extractMultipartImage } from "./multipart-image";
-import { dataPath } from "./runtime-paths";
+import { dataPath, FFMPEG, FFPROBE } from "./runtime-paths";
+import { doubaoVoicePrompt } from "../src/lib/doubao-voice";
 
 /** 豆包是独立账号与独立生成通道：登录态、浏览器、任务、作品都在自己的目录，不碰 Muse。 */
 const defaultHome = process.env.DOUBAO_HOME || dataPath("doubao");
@@ -29,7 +30,7 @@ const chatUrl = "https://www.doubao.com/chat/";
 const waitingTtlMs = 20 * 60 * 1000;
 
 type LoginState = { state: string; message: string; at?: number };
-type Job = { id: string; kind: "image" | "video"; status: string; message?: string; file?: string; createdAt?: number; updatedAt?: number };
+type Job = { id: string; kind: "image" | "video" | "audio"; status: string; message?: string; file?: string; createdAt?: number; updatedAt?: number };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -128,6 +129,7 @@ async function readJobStats(home: string) {
         total: 0,
         image: 0,
         video: 0,
+        audio: 0,
         done: 0,
         failed: 0,
         running: 0,
@@ -152,7 +154,8 @@ async function readJobStats(home: string) {
         }
         const status = jobStatus(job);
         stats.total += 1;
-        if (job.kind === "video") stats.video += 1;
+        if (job.kind === "audio") stats.audio += 1;
+        else if (job.kind === "video") stats.video += 1;
         else stats.image += 1;
         if (status === "completed") stats.done += 1;
         else if (status === "failed") stats.failed += 1;
@@ -173,10 +176,10 @@ async function writeJob(home: string, job: Job) {
     await writeFile(path.join(home, "jobs", `${job.id}.json`), JSON.stringify(job), "utf8");
 }
 
-const queue: Array<{ id: string; kind: "image" | "video"; prompt: string; image?: string }> = [];
+const queue: Array<{ id: string; kind: Job["kind"]; prompt: string; image?: string; finish?: () => void; cancelled?: () => boolean }> = [];
 let draining = false;
 
-async function runGenerate(home: string, jobId: string, kind: "image" | "video", prompt: string, image?: string) {
+async function runGenerate(home: string, jobId: string, kind: Job["kind"], prompt: string, image?: string) {
     if (!existsSync(pythonPath)) {
         await writeJob(home, {
             id: jobId,
@@ -187,16 +190,20 @@ async function runGenerate(home: string, jobId: string, kind: "image" | "video",
         });
         return;
     }
-    const pyArgs = [generateScript, "--job", jobId, "--kind", kind, "--prompt", prompt, "--timeout", kind === "video" ? "900" : "300"];
+    const pyArgs = [generateScript, "--job", jobId, "--kind", kind, "--prompt", kind === "audio" ? "-" : prompt, "--timeout", kind === "video" ? "900" : "300"];
     if (image) pyArgs.push("--image", image);
     let stderrText = "";
     const exitCode = await new Promise<number>((resolve) => {
         const child = spawn(pythonPath, pyArgs, {
             cwd: path.dirname(generateScript),
-            env: { ...process.env, DOUBAO_HOME: home, DOUBAO_CDP: `http://127.0.0.1:${cdpPort}`, PYTHONIOENCODING: "utf-8" },
-            stdio: ["ignore", "ignore", "pipe"],
+            env: { ...process.env, DOUBAO_HOME: home, DOUBAO_CDP: `http://127.0.0.1:${cdpPort}`, PYTHONIOENCODING: "utf-8", CANVAS_FFMPEG: FFMPEG, CANVAS_FFPROBE: FFPROBE },
+            stdio: [kind === "audio" ? "pipe" : "ignore", "ignore", "pipe"],
             windowsHide: true,
         });
+        if (kind === "audio") {
+            child.stdin?.on("error", () => { /* 子进程提前退出，由 close 分支报告错误 */ });
+            child.stdin?.end(prompt);
+        }
         child.stderr?.on("data", (chunk: Buffer) => {
             stderrText = (stderrText + chunk.toString("utf8")).slice(-2000);
         });
@@ -213,7 +220,7 @@ async function runGenerate(home: string, jobId: string, kind: "image" | "video",
             id: jobId,
             kind,
             status: "failed",
-            message: tail ? `豆包执行异常：${tail}` : `豆包进程异常退出（code ${exitCode}）`,
+            message: kind === "audio" ? "豆包配音未完成，请检查登录和音频工具。" : tail ? `豆包执行异常：${tail}` : `豆包进程异常退出（code ${exitCode}）`,
             updatedAt: Date.now(),
         });
     }
@@ -227,6 +234,10 @@ async function drain() {
             const task = queue.shift()!;
             const home = await doubaoHome();
             try {
+                if (task.cancelled?.()) {
+                    await writeJob(home, { id: task.id, kind: task.kind, status: "failed", message: "配音已取消，未提交到豆包。", updatedAt: Date.now() });
+                    continue;
+                }
                 await ensureBrowser(home);
                 await mkdir(path.join(home, "logs"), { recursive: true });
                 let refImage = task.image;
@@ -253,6 +264,8 @@ async function drain() {
                 await runGenerate(home, task.id, task.kind, task.prompt, refImage);
             } catch (error) {
                 await writeJob(home, { id: task.id, kind: task.kind, status: "failed", message: error instanceof Error ? error.message : "豆包生成失败", updatedAt: Date.now() });
+            } finally {
+                task.finish?.();
             }
         }
     } finally {
@@ -260,11 +273,13 @@ async function drain() {
     }
 }
 
-async function enqueue(home: string, kind: "image" | "video", prompt: string, image?: string) {
+async function enqueue(home: string, kind: Job["kind"], prompt: string, image?: string, cancelled?: () => boolean) {
     const id = `db_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     await writeJob(home, { id, kind, status: "queued", message: "排队中", createdAt: Date.now(), updatedAt: Date.now() });
-    queue.push({ id, kind, prompt, image });
+    // 图片与视频异步返回任务号，语音沿用画布的音频接口，在同一队列等待原任务的文件。
+    const done = new Promise<void>(finish => queue.push({ id, kind, prompt, image, finish, cancelled }));
     void drain();
+    if (kind === "audio") await done;
     return id;
 }
 
@@ -279,7 +294,7 @@ async function extractReferenceImage(home: string, raw: Buffer): Promise<string 
     return file;
 }
 
-const mediaTypes: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", mp4: "video/mp4" };
+const mediaTypes: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", mp4: "video/mp4", mp3: "audio/mpeg" };
 
 /** 豆包网页默认按提示词自己定比例，这里把画布选的尺寸翻译成一句构图要求。 */
 function ratioHint(size: unknown) {
@@ -330,8 +345,8 @@ export function doubaoBridge(): Plugin {
                         if (url.pathname === "/doubao/status" && req.method === "GET") {
                             const [session, login, jobs] = await Promise.all([readSession(home), readLoginState(home), readJobStats(home)]);
                             return json(200, {
-                                loggedIn: session.loggedIn,
-                                state: login.state,
+                                loggedIn: session.loggedIn && !running && !["waiting", "expired", "closed", "timeout", "error"].includes(login.state),
+                                state: running ? "waiting" : login.state,
                                 message: login.message,
                                 loginAt: login.state === "done" ? Math.floor((login.at || 0) / 1000) : 0,
                                 home,
@@ -341,6 +356,7 @@ export function doubaoBridge(): Plugin {
                             });
                         }
                         if (url.pathname === "/doubao/login" && req.method === "POST") {
+                            if (draining) return json(409, { error: "还有豆包任务在运行，请等任务结束后再登录。" });
                             if (running) return json(409, { error: "登录窗口已经打开了，请先在窗口里完成登录。" });
                             running = true;
                             // 先停掉可能存在的后台无头实例，避免占用 profile 导致可见登录窗口打不开
@@ -370,8 +386,23 @@ export function doubaoBridge(): Plugin {
                                 data: [
                                     { id: "doubao-image", object: "model", owned_by: "doubao", description: "豆包图片生成（网页额度）" },
                                     { id: "doubao-video", object: "model", owned_by: "doubao", description: "豆包视频生成（网页额度）" },
+                                    { id: "doubao-voice", object: "model", owned_by: "doubao", description: "豆包网页配音" },
                                 ],
                             });
+                        }
+                        if (url.pathname === "/doubao/v1/audio/speech" && req.method === "POST") {
+                            const body = JSON.parse((await readBody()).toString("utf8") || "{}");
+                            if (body?.model !== "doubao-voice" || typeof body.input !== "string" || !body.input.trim())
+                                return json(400, { error: { message: "请选择豆包配音并填写台词。" } });
+                            const login = await readLoginState(home);
+                            if (running || login.state === "waiting") return json(409, { error: { message: "请先在豆包窗口完成登录。" } });
+                            if (!(await readSession(home)).loggedIn || ["expired", "closed", "timeout", "error"].includes(login.state))
+                                return json(401, { error: { message: "请在画布的豆包设置中重新登录。" } });
+                            const id = await enqueue(home, "audio", doubaoVoicePrompt(body), undefined, () => res.destroyed);
+                            if (res.destroyed) return;
+                            const job = await readJob(home, id);
+                            if (job?.status !== "done" || job.file !== id + ".mp3") return json(422, { error: { message: job?.message || "豆包未返回可用配音。" } });
+                            return serveMedia(home, job.file, res, json);
                         }
                         if (url.pathname === "/doubao/v1/images/generations" && req.method === "POST") {
                             const body = JSON.parse((await readBody()).toString("utf8") || "{}") as { prompt?: string; model?: string; size?: string };

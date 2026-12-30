@@ -1,4 +1,4 @@
-"""独立豆包生成：连接常驻的豆包浏览器窗口，走网页自动生成图片或视频。
+"""独立豆包生成：连接常驻的豆包浏览器窗口，走网页自动生成图片、视频或配音。
 
 - 浏览器由画布桥接启动并保持打开（见 doubao-bridge.ts），登录态在 doubao/profile；
 - 遇到豆包人机验证时把状态写成 verify，等用户在窗口里完成后自动继续；
@@ -11,10 +11,13 @@ import base64
 import json
 import os
 import re
+import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 
-from playwright.async_api import async_playwright
+from playwright.async_api import Error as PlaywrightError, async_playwright
 
 ROOT = Path(os.environ.get("DOUBAO_HOME") or os.path.join(os.environ.get("CANVAS_DATA_ROOT", "D:/CodexData/.codex/infinite-canvas"), "doubao"))
 JOBS = ROOT / "jobs"
@@ -35,7 +38,7 @@ def write_job(job_id: str, **fields) -> None:
         except Exception:
             current = {}
     current.update(fields)
-    current["updatedAt"] = int(time.time())
+    current["updatedAt"] = int(time.time() * 1000)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
     os.replace(temporary, path)
@@ -261,6 +264,114 @@ async def is_logged_out(page) -> bool:
     return False
 
 
+def save_voice(source: Path, target: Path) -> None:
+    """只接受本次下载的独立音频。拒绝网页、播放清单和带画面的视频。"""
+    formats = ["-protocol_whitelist", "file", "-format_whitelist", "mp3,wav,flac,ogg,mov,aac,matroska,webm"]
+    info = subprocess.run(
+        [os.environ.get("CANVAS_FFPROBE", "ffprobe"), "-v", "error", *formats,
+         "-show_entries", "stream=codec_type", "-of", "json", str(source)],
+        capture_output=True, check=True,
+    )
+    if [s["codec_type"] for s in json.loads(info.stdout).get("streams", [])] != ["audio"]:
+        raise ValueError("未收到单独的音频文件")
+    output = source.parent / "voice.mp3"
+    subprocess.run(
+        [os.environ.get("CANVAS_FFMPEG", "ffmpeg"), "-nostdin", "-v", "error", *formats,
+         "-i", str(source), "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "libmp3lame", "-q:a", "2", str(output)],
+        capture_output=True, check=True,
+    )
+    if not output.stat().st_size:
+        raise ValueError("音频内容为空")
+    output.replace(target)
+
+
+class VoiceLoginRequired(Exception):
+    pass
+
+
+async def voice_chat(page, args):
+    """在独立新对话只发送一次台词，只点本次回复里的音频下载入口。"""
+    await page.goto(CHAT_URL, wait_until="domcontentloaded", timeout=60000)
+    await find_input_box(page)
+    login = page.get_by_text("登录", exact=True).first
+    if await login.is_visible() or await is_logged_out(page):
+        raise VoiceLoginRequired()
+    # 普通对话只返回文字建议。先确认工作模式已加载，再发送台词。
+    work = page.get_by_role("button", name="工作", exact=True).first
+    if not await work.is_visible():
+        raise RuntimeError("当前豆包页面未提供「工作」模式，未发送台词。可导入已下载的音频。")
+    await work.click()
+    await page.get_by_text("随时开工", exact=True).first.wait_for(state="visible")
+    box = page.locator('div.ProseMirror:visible, textarea[data-testid="chat_input_input"]:visible, [contenteditable="true"]:visible').first
+    replies = page.locator('[data-testid="receive_message"]')
+    if await replies.count():
+        raise RuntimeError("没有打开空白工作对话，未发送台词。")
+    await box.fill(args.prompt)
+    await box.press("Enter")
+    write_job(args.job, status="running", message="台词已提交，等待豆包返回音频…")
+    await receive_voice(page, args)
+
+
+async def receive_voice(page, args):
+    login = page.get_by_text("登录", exact=True).first
+    replies = page.locator('[data-testid="receive_message"]')
+    download = None
+    clicked = False
+    def received(item):
+        nonlocal download
+        if clicked and not download:
+            download = item
+    page.on("download", received)
+    while not download:
+        if await login.is_visible() or await is_logged_out(page):
+            raise VoiceLoginRequired()
+        if await page.get_by_text(CAPTCHA_HINT, exact=False).first.is_visible():
+            raise RuntimeError("豆包要求人工验证，请打开豆包完成验证后核对原对话。")
+        if not clicked and await replies.count():
+            scope = replies.last
+            card = scope.locator('[data-testid="super-task-product"]').filter(
+                has_text=re.compile(r"\.(?:wav|mp3|ogg|flac|m4a|aac|opus|webm)\b", re.I))
+            button = card.get_by_role("button", name="下载", exact=True).first
+            if await button.is_visible():
+                clicked = True
+                await button.click()
+                write_job(args.job, status="running", message="正在接收并检查豆包配音…")
+            elif re.search("无法直接生成音频|暂不支持配音|无法生成配音|配音失败|今日配音次数已用完|没办法直接生成并输出", await scope.inner_text()):
+                raise RuntimeError("豆包未生成音频，请检查原对话是否支持配音，或将豆包导出的音频导入画布。")
+        if not download:
+            await asyncio.sleep(0.6)
+    with tempfile.TemporaryDirectory(dir=MEDIA) as directory:
+        source = Path(directory) / "download"
+        try:
+            await download.save_as(str(source))
+        except PlaywrightError:
+            raise RuntimeError("豆包已返回音频，但下载没有完成。请从原工作对话下载，再点「导入已有音频」，无需重新配音。") from None
+        target = MEDIA / f"{args.job}.mp3"
+        await asyncio.to_thread(save_voice, source, target)
+    write_job(args.job, status="done", message="豆包配音完成", file=target.name)
+
+
+async def run_voice(context, args):
+    page = await context.new_page()
+    try:
+        await asyncio.wait_for(voice_chat(page, args), timeout=args.timeout)
+    except VoiceLoginRequired:
+        message = "豆包网页登录已失效，请在画布的豆包设置中重新登录。"
+        (ROOT / "status.json").write_text(json.dumps({"state": "expired", "message": message, "at": time.time()}), encoding="utf-8")
+        write_job(args.job, status="failed", message=message)
+    except asyncio.TimeoutError:
+        write_job(args.job, status="failed", message="未收到可下载的配音。请先核对豆包原对话，可将导出的音频拖入画布，未重复提交。")
+    except RuntimeError as exc:
+        write_job(args.job, status="failed", message=str(exc))
+    except (ValueError, subprocess.CalledProcessError, FileNotFoundError):
+        write_job(args.job, status="failed", message="无法读取豆包返回的音频。请检查文件是否可播放及本机音频工具是否可用。")
+    except Exception:
+        write_job(args.job, status="failed", message="豆包配音窗口不可用或网页操作未完成，请先核对豆包原对话。")
+    finally:
+        if not page.is_closed():
+            await page.close()
+
+
 async def run(args) -> None:
     JOBS.mkdir(parents=True, exist_ok=True)
     MEDIA.mkdir(parents=True, exist_ok=True)
@@ -268,6 +379,8 @@ async def run(args) -> None:
     async with async_playwright() as p:
         browser = await p.chromium.connect_over_cdp(CDP)
         context = browser.contexts[0] if browser.contexts else await browser.new_context()
+        if args.kind == "audio":
+            return await run_voice(context, args)
         page = await open_chat(context)
 
         if await is_logged_out(page):
@@ -375,11 +488,13 @@ async def run(args) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--job", required=True)
-    parser.add_argument("--kind", choices=["image", "video"], required=True)
+    parser.add_argument("--kind", choices=["image", "video", "audio"], required=True)
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--image", default="", help="参考图绝对路径；豆包视频生成必须提供")
     parser.add_argument("--timeout", type=int, default=420)
     args = parser.parse_args()
+    if args.kind == "audio" and args.prompt == "-":
+        args.prompt = sys.stdin.read()
     try:
         asyncio.run(run(args))
     except Exception as error:  # noqa: BLE001

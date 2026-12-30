@@ -17,6 +17,7 @@ const doubaoChannel = () => ({
     models: [
         { name: "doubao-image", capability: "image" as const },
         { name: "doubao-video", capability: "video" as const },
+        { name: "doubao-voice", capability: "audio" as const },
     ],
 });
 
@@ -27,6 +28,7 @@ const stateText: Record<string, string> = {
     timeout: "登录超时",
     error: "登录失败",
     done: "已登录",
+    expired: "请重新登录",
 };
 
 /** 豆包是独立账号体系：单独登录、单独保存，完全不走 Muse 的账号、额度或浏览器。 */
@@ -81,8 +83,11 @@ export function ConfigDoubao() {
     useEffect(() => {
         if (!status?.loggedIn) return;
         const config = useConfigStore.getState().config;
-        if (config.channels.some((channel) => channel.id === DOUBAO_CHANNEL_ID)) return;
-        const next = [...config.channels, doubaoChannel()];
+        const existing = config.channels.find(channel => channel.id === DOUBAO_CHANNEL_ID);
+        if (existing?.models.some(model => model.name === "doubao-voice")) return;
+        const next = existing ? config.channels.map(channel => channel !== existing ? channel : {
+            ...channel, models: [...channel.models, { name: "doubao-voice", capability: "audio" as const }],
+        }) : [...config.channels, doubaoChannel()];
         useConfigStore.setState({ config: { ...config, channels: next, models: modelOptionsFromChannels(next) } });
     }, [status?.loggedIn]);
 
@@ -141,7 +146,7 @@ export function ConfigDoubao() {
                     : {}),
             },
         });
-        setMessage("豆包已接入画布，模型里可以选 doubao-image / doubao-video。");
+        setMessage("豆包已接入画布，可用于图片、视频和配音。");
     };
 
     const setAsDefault = () => {
@@ -166,17 +171,11 @@ export function ConfigDoubao() {
                 models: modelOptionsFromChannels(next),
                 imageModel: config.imageModel.startsWith(DOUBAO_CHANNEL_ID) ? "" : config.imageModel,
                 videoModel: config.videoModel.startsWith(DOUBAO_CHANNEL_ID) ? "" : config.videoModel,
+                audioModel: config.audioModel.startsWith(DOUBAO_CHANNEL_ID) ? "" : config.audioModel,
             },
         });
         setMessage("已取消豆包接入，画布模型里不再显示豆包。");
     };
-
-    /** 已登录时自动把豆包渠道加进画布（不改默认模型，避免顶掉用户原来的选择）。 */
-    useEffect(() => {
-        if (!status?.loggedIn || connected) return;
-        connect(false);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [status?.loggedIn, connected]);
 
     return (
         <section className="space-y-5 py-2">
@@ -220,7 +219,7 @@ export function ConfigDoubao() {
                             <div className="opacity-55">累计生成</div>
                             <div className="text-sm font-semibold">
                                 {status.jobs.total} 次
-                                <span className="ml-1 text-[11px] font-normal opacity-55">图 {status.jobs.image} · 视 {status.jobs.video}</span>
+                                <span className="ml-1 text-[11px] font-normal opacity-55">图 {status.jobs.image} · 视 {status.jobs.video} · 配音 {status.jobs.audio ?? 0}</span>
                             </div>
                         </div>
                         <div className="rounded-md border p-2">
@@ -243,7 +242,7 @@ export function ConfigDoubao() {
                         </div>
                         {status.jobs.lastMessage ? (
                             <div className="col-span-2 rounded-md border px-2 py-1 text-[11px] leading-5 sm:col-span-4">
-                                <span className="opacity-55">最近任务（{status.jobs.lastKind === "video" ? "视频" : "图片"} · {status.jobs.lastStatus}）：</span>
+                                <span className="opacity-55">最近任务（{status.jobs.lastKind === "video" ? "视频" : status.jobs.lastKind === "audio" ? "配音" : "图片"}）</span>
                                 <span className={status.jobs.lastStatus === "failed" ? "text-red-500" : "opacity-80"}>{status.jobs.lastMessage}</span>
                             </div>
                         ) : null}
@@ -271,7 +270,7 @@ export function ConfigDoubao() {
                     <span className="text-xs opacity-55">豆包窗口：{status?.browserOpen ? "运行中" : "未启动"}</span>
                 </div>
                 <p className="text-xs leading-5 opacity-65">
-                    接入后，画布模型里会出现 <b>doubao-image</b>（图片）和 <b>doubao-video</b>（视频）。图片通常几十秒，视频约 3–5 分钟；生成时会复用同一只豆包窗口，遇到人机验证在窗口里完成一次即可继续。
+                    登录后可从画布底部「配音 → 豆包配音」输入台词。接入后也可在生成配置中选择豆包图片、视频或配音模型。三者共用豆包窗口，按顺序执行。
                 </p>
                 <div className="flex flex-wrap gap-2">
                     {connected ? <Button type="primary" icon={<Zap className="size-4" />} onClick={setAsDefault}>设为默认模型</Button> : <Button type="primary" icon={<Zap className="size-4" />} disabled={!loggedIn} onClick={() => connect()}>接入画布</Button>}

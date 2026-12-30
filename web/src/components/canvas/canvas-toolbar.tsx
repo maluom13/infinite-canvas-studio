@@ -42,6 +42,7 @@ export function CanvasToolbar({
     onAutoShortFilm,
     onSmartNextStep,
     onSpeakSelection,
+    onDoubaoVoice,
     onVoiceScript,
     onPromoFilm,
     canPromoFilm = false,
@@ -87,6 +88,7 @@ export function CanvasToolbar({
     onSmartNextStep: () => void;
     /** 开口：把选中的文本节点用本地真人音色念出来，各自生成一个音频节点 */
     onSpeakSelection: () => void;
+    onDoubaoVoice?: () => void;
     /** 配全本：选中的几段文字按「角色：台词」拆句，每个角色一个音色，拼成一条完整音轨 */
     onVoiceScript: () => void;
     /** 15 秒片：把选中的画面做成一支 15 秒卡片片（Guanmo Studio，本机渲染） */
@@ -339,6 +341,16 @@ export function CanvasToolbar({
                                         onSpeakSelection();
                                     }}
                                 />
+                                {onDoubaoVoice && <WorkflowMenuItem
+                                    icon={<AudioLines className="size-4" />}
+                                    title="豆包配音"
+                                    desc="选台词和声音，试听后放入画布"
+                                    theme={theme}
+                                    onClick={() => {
+                                        setWorkflowMenu(null);
+                                        onDoubaoVoice();
+                                    }}
+                                />}
                                 <WorkflowMenuItem
                                     icon={<Sparkles className="size-4" />}
                                     title="配全本"

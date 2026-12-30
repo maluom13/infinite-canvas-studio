@@ -16,6 +16,8 @@ import {
 } from "@/lib/muse-account-health";
 import { syncMuse2apiChannel } from "@/services/muse2api-sync";
 import { addedMuseAccount, parseMuseLogin } from "@/lib/muse-login";
+import { removeMuseAccount } from "@/lib/muse-removal";
+import { MuseAccountRemoval } from "./muse-account-removal";
 
 /**
  * Muse 账号区。
@@ -540,15 +542,9 @@ export function ConfigMuse2api() {
         setBusy(`delete:${account.id}`);
         setMessage("");
         try {
-            const params = new URLSearchParams({ base, id: account.id });
-            const response = await fetch(`/muse2api/account/delete?${params.toString()}`, { method: "POST" });
-            const data = (await response.json()) as { ok?: boolean; error?: string };
-            if (!response.ok || !data.ok) {
-                setMessage(data.error || "删除账号失败");
-            } else {
-                await loadAccounts(true);
-                setMessage(`已删除账号 ${account.label || account.id.slice(0, 8)}。`);
-            }
+            await removeMuseAccount(base, account.id);
+            await loadAccounts(true);
+            setMessage(`已删除账号 ${account.label || account.id.slice(0, 8)}。`);
         } catch (error) {
             setMessage(`删除账号失败：${error instanceof Error ? error.message : String(error)}`);
         } finally {
@@ -964,6 +960,9 @@ export function ConfigMuse2api() {
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs opacity-80">
                         <span className="mr-auto">{tabs.find(([key]) => key === activeGroup)?.[2]}</span>
+                        <MuseAccountRemoval key={base} base={base} accounts={sortedAccounts} tasks={dispatch}
+                            disabled={!!busy || polling || running || submitting}
+                            onFinish={summary => { setMessage(summary); void loadAccounts(true); }} />
                         <span>排序</span>
                         <Select
                             size="small"

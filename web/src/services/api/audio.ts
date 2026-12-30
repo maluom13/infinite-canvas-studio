@@ -1,6 +1,7 @@
 import axios from "axios";
 
 import { extractApiCode, explainStatus } from "./api-error";
+import { requestDoubaoVoice } from "./doubao";
 
 import i18n from "@/i18n";
 import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
@@ -47,6 +48,9 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
     }
     assertAudioConfig(requestConfig, model);
     const instructions = config.audioInstructions.trim();
+    if (model === "doubao-voice" && requestConfig.baseUrl === "/doubao/v1") {
+        return requestDoubaoVoice(prompt, config.audioVoice, instructions, Number(normalizeAudioSpeedValue(config.audioSpeed)), options?.signal);
+    }
 
     try {
         const response = await axios.post<Blob>(

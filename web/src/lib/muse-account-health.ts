@@ -38,6 +38,16 @@ const INFO_NOTE_RE = /^(?:已更新\s*cookie|代理已修改|已同步|待验证
 // 网络探测失败不会证明 Cookie 失效。保留上一次可用状态，并用信息色提示用户稍后重试。
 const TRANSIENT_NOTE_RE = /(?:保活未确认|暂时无法确认|网络请求失败|连接失败|连接超时|安全连接失败|ReadTimeout|SSLError|ConnectionError|请求超时)/i;
 
+/** 清理建议只针对明确的登录失效，不能把整个「异常或停用」分组当作失效。 */
+export function isMuseLoginInvalid(account: MuseAccountInfo) {
+    const note = account.note || "";
+    if (account.enabled === false || account.ready || TRANSIENT_NOTE_RE.test(note)
+        || /(?:额度|次数|限额).{0,8}(?:不足|已满|用完|耗尽|达到|上限)|验证码|待验证/.test(note)) return false;
+    if (account.status === "expired" && !account.expiresEstimated) return true;
+    return (account.status === "error" || account.status === "expired") &&
+        /会话认证失败|保活认证失败|(?:登录态?|会话|cookie)(?:已|已被)?(?:过期|失效|无效)|未登录|session (?:expired|invalid)/i.test(note);
+}
+
 /**
  * 区分 Muse2API 写入的 account.note 到底是「正常检测结果」还是「真正异常」。
  * 以前只要 note 非空就套橙色「最近一次异常：」框，导致「会话正常 (VM: UNKNOWN)」也被当成报错。
