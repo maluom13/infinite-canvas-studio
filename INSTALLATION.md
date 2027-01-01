@@ -4,13 +4,13 @@
 
 ## 已有旧版
 
-先检查已有画布和桌面快捷方式。已有 v0.24.69 或更高版本时，直接启动并验证，无需重复安装。使用 v0.24.65 至 v0.24.68 时，等生成、发布和导出任务结束，在原画布右上角点击版本号，检查更新并选择「立即更新」。沿用原安装目录、用户数据目录、浏览器资料和端口。不要下载另外一份覆盖运行中程序，不要修改开发工作区。在未确认环境时避免多装。更新后如需重新打开，请使用原来的「无限画布」快捷方式。
+先检查已有画布和桌面快捷方式。已有 v0.24.70 或更高版本时，直接启动并验证，无需重复安装。使用 v0.24.65 至 v0.24.69 时，等生成、发布和导出任务结束，在原画布右上角点击版本号，检查更新并选择「立即更新」。沿用原安装目录、用户数据目录、浏览器资料和端口。不要下载另外一份覆盖运行中程序，不要修改开发工作区。在未确认环境时避免多装。更新后如需重新打开，请使用原来的「无限画布」快捷方式。
 
 ## 全新安装
 
 1. 检查是否有 Node.js 及 npm、Chrome 或 Edge。建议使用 Node.js 22 或 24 LTS。缺少依赖时可通过官方渠道或 Windows 包管理器安装，尊重系统权限提示。可选媒体功能使用 Python 3.11 或 3.12。登录、扫码和验证码均由使用者本人操作。
-2. 只使用仓库 maluom13/infinite-canvas-studio 的正式发行版。先读 https://api.github.com/repos/maluom13/infinite-canvas-studio/releases/tags/v0.24.69 ，下载其中名为 lingjing-canvas-install-v0.24.69.zip 的附件，核对该附件的 digest（SHA-256）。校验失败必须停止，不能用旧版本替代。
-3. 将核验过的压缩包解压到本机新的临时目录，进入含 VERSION 的目录，确认版本为 v0.24.69。优先选 D 盘下空的 LingJingCanvas 目录，其次是 E 盘，只有系统盘时可用用户目录。不要覆盖已有文件。示例命令如下。
+2. 只使用仓库 maluom13/infinite-canvas-studio 的正式发行版。先读 https://api.github.com/repos/maluom13/infinite-canvas-studio/releases/tags/v0.24.70 ，下载其中名为 lingjing-canvas-install-v0.24.70.zip 的附件，核对该附件的 digest（SHA-256）。校验失败必须停止，不能用旧版本替代。
+3. 将核验过的压缩包解压到本机新的临时目录，进入含 VERSION 的目录，确认版本为 v0.24.70。优先选 D 盘下空的 LingJingCanvas 目录，其次是 E 盘，只有系统盘时可用用户目录。不要覆盖已有文件。示例命令如下。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\install.ps1" -Destination "D:\LingJingCanvas"

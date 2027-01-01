@@ -6,7 +6,7 @@
 
 复制下面这段话，发给能操作 Windows 电脑的 AI。
 
-> 请按照 https://raw.githubusercontent.com/maluom13/infinite-canvas-studio/v0.24.69/INSTALLATION.md 帮我安装灵境画布 v0.24.69。已有旧版就从原画布更新，保留作品、配置和登录信息。新装请校验官方安装包，创建桌面快捷方式，打开画布并验证版本与智能体连接。登录由我本人完成。
+> 请按照 https://raw.githubusercontent.com/maluom13/infinite-canvas-studio/v0.24.70/INSTALLATION.md 帮我安装灵境画布 v0.24.70。已有旧版就从原画布更新，保留作品、配置和登录信息。新装请校验官方安装包，创建桌面快捷方式，打开画布并验证版本与智能体连接。登录由我本人完成。
 
 ## 手动安装
 
