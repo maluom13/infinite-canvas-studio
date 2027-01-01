@@ -15,12 +15,33 @@ MIN_TAIL = int(0.75 * SAMPLE_RATE)
 PAD = int(0.12 * SAMPLE_RATE)
 
 
-def valley(audio, low, high):
-    """在候选范围内选能量最低的短窗口中心，尽量不截断单词。"""
+def speech_start(audio, previous, start, end):
+    """VAD 可能从重读音节才起算。只补紧接着该音节、明显高于底噪的连续音频。"""
+    # 只看相邻空隙中一小段（最多 MIN_TAIL 的语音和一个底噪窗），不扫描整片。
+    windows = min((start - previous) // PAD, MIN_TAIL // PAD + 1)
+    if windows < 2:
+        return start
+    before = audio[start - windows * PAD:start].reshape(windows, PAD)
+    power = np.mean(np.square(before), axis=1)
+    opening = float(np.mean(np.square(audio[start:min(end, start + PAD)])))
+    # 功率比相当于高于底噪 12 dB 且不低于开口 20 dB，避免把微弱底噪当人声。
+    quiet_level = max(float(np.min(power)) * 16, opening * 0.01)
+    if opening <= quiet_level:
+        return start
+    quiet = np.flatnonzero(power <= quiet_level)
+    return start - (windows - 1 - int(quiet[-1])) * PAD
+
+
+def valley(audio, low, high, target=None):
+    """优先在短时低能量处切分。恢复过开头的长句还要兼顾相邻句的时长。"""
     frame = int(0.08 * SAMPLE_RATE)
     step = int(0.04 * SAMPLE_RATE)
     positions = range(low, high + 1, step)
-    return min(positions, key=lambda i: float(np.mean(np.square(audio[max(0, i-frame//2):min(len(audio), i+frame//2)]))), default=low)
+    power = np.array([np.mean(np.square(audio[max(0, i-frame//2):i+frame//2])) for i in positions])
+    if target is not None:
+        # 快速切换语种时，最深的谷可能已经在下一句内。用局部能量约束切点偏移。
+        power += np.median(power) * np.square((np.asarray(positions) - target) / PAD)
+    return positions[np.argmin(power)]
 
 
 def split_regions(audio, regions=None):
@@ -44,13 +65,18 @@ def split_regions(audio, regions=None):
         # VAD 的边缘补一点上下文，但不能重复隔壁的说话。
         previous = cleaned[index - 1][1] if index else 0
         following = cleaned[index + 1][0] if index + 1 < len(cleaned) else size
-        begin = max(0, start-PAD, (previous+start)//2)
+        onset = speech_start(audio, previous, start, end)
+        begin = max(0, onset-PAD, (previous+start)//2)
         finish = min(size, end+PAD, (end+following)//2)
         cursor = begin
         while finish-cursor > MAX_PHRASE:
             low = max(cursor+MIN_TAIL, cursor+TARGET_PHRASE-int(0.65*SAMPLE_RATE))
             high = min(cursor+MAX_PHRASE, finish-MIN_TAIL, cursor+TARGET_PHRASE+int(0.45*SAMPLE_RATE))
-            cut = valley(audio, low, max(low, high))
+            target = None
+            if onset < start:
+                remaining = max(2, round((end - cursor) / TARGET_PHRASE))
+                target = cursor + (end - cursor) // remaining
+            cut = valley(audio, low, max(low, high), target)
             parts.append((cursor, cut))
             cursor = cut
         if finish > cursor:
