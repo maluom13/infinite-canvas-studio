@@ -2058,59 +2058,59 @@ class MuseEngine:
     def _clear_attachments(self):
         """清除聊天输入框里遗留的附件缩略图（兼容中/英文 UI）。"""
         try:
-            self.page.js(
-                "(function(){"
-                "var btns=Array.from(document.querySelectorAll('button[aria-label]')).filter(function(b){"
-                "var al=b.getAttribute('aria-label')||'';"
-                "return /remove\\s*attachment|移除附件|删除附件|移除|删除/i.test(al);"
-                "});"
-                "btns.forEach(function(b){b.click();});"
-                "Array.from(document.querySelectorAll('input[type=\"file\"]')).forEach(function(inp){inp.value='';});"
-                "return btns.length;"
-                "})()")
+            self.page.js(self._CLEAR_ATTACHMENTS_JS)
             time.sleep(0.3)
-        except Exception:
-            pass
+            if self.page.js(self._ATTACHED_COUNT_JS) != 0:
+                raise MuseGenerationError("输入框仍有旧附件，已停止生成，请先核对原会话")
+        except MuseGenerationError:
+            raise
+        except Exception as exc:
+            raise MuseGenerationError("无法确认输入框内的旧附件已清空，已停止生成") from exc
 
-    # 新版 muse 页面已没有 hatch-composer-placeholder-overlay，也不包 <form>：
-    # 输入框所在容器是 textarea 往上第二层，附件的「Remove attachment」按钮在那里。
-    # 旧结构（overlay / form）优先，新结构从 textarea 逐级向上找最近的一层。
-    _COMPOSER_ROOTS_JS = """
+    # 占位文字、上传控件与附件条可能在三层不同的容器。不能在找到占位文字时
+    # 提前返回，否则文件已经选中，但位于外一层的「移除附件」会被计为 0。
+    _COMPOSER_ROOTS_JS = r"""
+        var outside = '[class*="chat-user-bubble"],[class*="group/msg"],[class*="hatch-chat-groupable-bubble"],[data-testid^="hatch-chat-attachment-presentation-"],aside,nav,[hidden],[aria-hidden="true"],[inert]';
         function __composerRoots(){
-            var ov = document.querySelector('[data-testid="hatch-composer-placeholder-overlay"]');
-            var legacy = ov ? (ov.closest('form') || ov.parentElement.parentElement.parentElement) : null;
-            if (legacy) return [legacy];
-            var ta = document.querySelector('textarea');
+            var editors = Array.from(document.querySelectorAll('textarea')).filter(
+                x => !x.closest(outside) && x.getClientRects().length && !x.disabled);
+            var ta = editors.includes(document.activeElement) ? document.activeElement
+                     : editors.length === 1 ? editors[0] : null;
             if (!ta) return [];
-            var form = ta.closest('form');
+            var form = ta.closest("form");
             if (form) return [form];
             var out = [], el = ta.parentElement;
-            for (var i = 0; i < 4 && el && el !== document.body; i++) { out.push(el); el = el.parentElement; }
+            for (var i = 0; i < 4 && el && el !== document.body; i++) {
+                if (el.matches('main,[role="main"]') || editors.some(x => x !== ta && el.contains(x))) break;
+                out.push(el);
+                el = el.parentElement;
+            }
             return out;
+        }
+        function __controls(selector, predicate){
+            for (var root of __composerRoots()){
+                var matches = Array.from(root.querySelectorAll(selector)).filter(x =>
+                    !x.parentElement.closest(outside) && predicate(x));
+                if (matches.length) return matches;
+            }
+            return [];
+        }
+        function __files(){
+            // 文件控件本身常常是隐藏的。
+            return __controls('input[type="file"]', x => !x.disabled);
+        }
+        function __removers(){
+            return __controls('button,[role="button"]', x => x.getClientRects().length &&
+                /remove\s*attachment|移除附件|删除附件/i.test(x.getAttribute("aria-label") || x.title || ""));
         }
     """
 
-    _FILE_INPUT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
-        var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-        var roots = __composerRoots();
-        for (var r of roots) {
-            var hit = inputs.find(function(x){ return r.contains(x); });
-            if (hit) return hit;
-        }
-        return null;
-    })()"""
-
-    _ATTACHED_COUNT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
-        var rx = /remove\\s*attachment|移除附件|删除附件/i;
-        var bubble = '[class*=chat-user-bubble], [class*="group/msg"], [class*=hatch-chat-groupable-bubble]';
-        var roots = __composerRoots();
-        for (var r of roots) {
-            var n = Array.from(r.querySelectorAll('button[aria-label]')).filter(function(b){
-                return rx.test(b.getAttribute('aria-label') || '') && !b.closest(bubble);
-            }).length;
-            if (n) return n;
-        }
-        return 0;
+    _FILE_INPUT_JS = "(function(){" + _COMPOSER_ROOTS_JS + "return __files()[0] || null;})()"
+    _ATTACHED_COUNT_JS = "(function(){" + _COMPOSER_ROOTS_JS + "return __removers().length;})()"
+    _CLEAR_ATTACHMENTS_JS = "(function(){" + _COMPOSER_ROOTS_JS + """
+        __removers().forEach(x => x.click());
+        __files().forEach(x => x.value = '');
+        return true;
     })()"""
 
     def _set_input_files(self, paths: list[str]):
@@ -2179,13 +2179,17 @@ class MuseEngine:
             attached_count = 0
             while time.monotonic() < deadline:
                 attached_count = self.page.js(self._ATTACHED_COUNT_JS)
-                if int(attached_count or 0) >= len(files):
+                if int(attached_count or 0) > len(files):
+                    raise MuseGenerationError("输入框附件多于本次选择，已停止生成，请先核对原会话")
+                if int(attached_count or 0) == len(files):
                     break
                 time.sleep(0.3)
             else:
                 raise MuseGenerationError(
                     f"参考素材上传未确认（{int(attached_count or 0)}/{len(files)}），已停止生成")
             time.sleep(0.5)
+            if self.page.js(self._ATTACHED_COUNT_JS) != len(files):
+                raise MuseGenerationError("发送前参考素材数量发生变化，已停止生成，请检查附件")
             return {"dir": upload_dir, "hashes": hashes}
         except Exception:
             shutil.rmtree(upload_dir, ignore_errors=True)
