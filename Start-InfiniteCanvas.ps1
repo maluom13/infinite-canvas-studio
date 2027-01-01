@@ -1,8 +1,9 @@
-﻿param([switch]$NoBrowser, [switch]$KeepLegacyMuse)
+﻿param([switch]$NoBrowser, [switch]$KeepLegacyMuse = $true, [switch]$CoreOnly)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
+$client = Test-Path -LiteralPath (Join-Path $root 'client-files.json')
 
 # 某些环境（同时跑着 Git Bash、或代理软件写入过）会在进程环境块里留下
 # HTTPS_PROXY 和 https_proxy 两份。Windows 变量名不区分大小写，但 Start-Process
@@ -32,7 +33,7 @@ try {
 $configFile = Join-Path $root 'canvas.config.json'
 $cfg = $null
 if (Test-Path -LiteralPath $configFile) {
-    $cfg = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+    $cfg = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
 function Get-Cfg($name, $default) {
@@ -119,6 +120,7 @@ function Test-Endpoint($url) {
 # 客户看到的就是「两个东西打架」。这里只处理一次：停掉占端口的旧版进程、
 # 关掉它的开机自启，不卸载、不删它的目录和账号数据。想保留旧版：加 -KeepLegacyMuse
 # ---------------------------------------------------------------------------
+if (-not $CoreOnly) {
 $museHome = Join-Path $root 'muse2api'
 # 账号数据（accounts.json / .env / media）放画布数据目录，不放程序目录：
 # 一键更新只覆盖程序文件，客户整目录重装也不该把 Muse 登录态冲掉。
@@ -270,16 +272,34 @@ if (-not $KeepLegacyMuse -and -not (Test-Path -LiteralPath $legacyMarker) -and (
     }
 }
 
+}
 # 豆包通道：安装脚本准备的 Python 在配置里，传给前端进程用
 $doubaoPython = Get-Cfg 'doubaoPython' ''
 if ($doubaoPython -and (Test-Path -LiteralPath $doubaoPython)) { $env:DOUBAO_PYTHON = $doubaoPython }
 
+function Start-CanvasClientService([string]$Service) {
+    # 用独立窗口句柄启动短生命周期的进程，避免常驻服务占用安装器的输出管道。
+    $launcher = New-Object System.Diagnostics.ProcessStartInfo
+    $launcher.FileName = $node
+    $launcher.WorkingDirectory = $root
+    $launcher.Arguments = '"{0}" {1} {2}' -f (Join-Path $root 'tools\start-client.cjs'), $Service, ([int]$webPort)
+    $launcher.UseShellExecute = $true
+    $launcher.WindowStyle = 'Hidden'
+    $proc = [Diagnostics.Process]::Start($launcher)
+    try {
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) { throw "无法启动 $Service 服务，请检查日志。" }
+    } finally { $proc.Dispose() }
+}
 if (-not (Test-Endpoint "http://127.0.0.1:$agentPort/health")) {
+    if ($client) { Start-CanvasClientService agent } else {
     # 不重定向 stdout：Start-Process 的重定向句柄会随本脚本退出而关闭，导致 node 写日志时报错退出；改用 --debug 让日志落到文件
     $agent = Start-Process -FilePath $node -ArgumentList @("`"$root\canvas-agent\dist\index.js`"", '--debug') -WorkingDirectory $root -WindowStyle Hidden -PassThru
     $agent.Id | Set-Content (Join-Path $state 'agent.pid')
+    }
 }
 if (-not (Test-Endpoint "http://127.0.0.1:$webPort")) {
+    if ($client) { Start-CanvasClientService web } else {
     # 兜底自检：部分新装机器因 npm 漏装 optionalDependencies 原生包，Vite 会报
     # Cannot find module '../lightningcss.win32-x64-msvc.node'。启动前检查一次，缺失则自动补装。
     $webDir = Join-Path $root 'web'
@@ -320,7 +340,9 @@ if (-not (Test-Endpoint "http://127.0.0.1:$webPort")) {
 
     $web = Start-Process -FilePath $node -ArgumentList @("`"$root\web\node_modules\vite\bin\vite.js`"", '--host', '127.0.0.1', '--port', "$webPort", '--strictPort') -WorkingDirectory $webDir -WindowStyle Hidden -RedirectStandardOutput (Join-Path $state 'logs\web.log') -RedirectStandardError (Join-Path $state 'logs\web-error.log') -PassThru
     $web.Id | Set-Content (Join-Path $state 'web.pid')
+    }
 }
+if (-not $CoreOnly) {
 # 随包带的 Muse2API：装了就在后台一起拉起来，客户不用记着单独启动
 $musePy = Join-Path $museHome 'venv\Scripts\python.exe'
 
@@ -432,6 +454,7 @@ if ((Test-Path -LiteralPath $musePy) -and -not (Test-Endpoint "http://127.0.0.1:
         } catch { }
     }
 }
+}
 for ($i = 0; $i -lt 200; $i++) {
     if ((Test-Endpoint "http://127.0.0.1:$agentPort/health") -and (Test-Endpoint "http://127.0.0.1:$webPort")) { break }
     # 服务一起来就能被探到，没必要每秒才看一次——更新后恢复的快慢主要差在这里
@@ -439,6 +462,18 @@ for ($i = 0; $i -lt 200; $i++) {
 }
 if (-not (Test-Endpoint "http://127.0.0.1:$webPort")) { throw "前端启动失败，请查看 $(Join-Path $state 'logs')" }
 if (-not (Test-Endpoint "http://127.0.0.1:$agentPort/health")) { throw "画布 Agent 启动失败，请查看 $(Join-Path $state 'logs')" }
+
+if ($client) {
+    $status = Invoke-RestMethod -Uri "http://127.0.0.1:$webPort/update/status" -Proxy $null
+    $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
+    if ($status.bootVersion -ne $version -or $status.projectRoot -ne $root) { throw '当前端口仍在运行其他版本或目录的画布，未迁移任何旧文件。请关闭旧画布后再次启动。' }
+    if ((Test-Path -LiteralPath (Join-Path $root 'web\src')) -or (Test-Path -LiteralPath (Join-Path $root 'canvas-agent\src'))) {
+        try {
+            & (Join-Path $root 'tools\verify-client.ps1') -Root $root -KeepLocalLauncher
+            & (Join-Path $root 'tools\complete-client-migration.ps1') -Root $root
+        } catch { Write-Warning "保留旧开发文件，未完成归档。$($_.Exception.Message)" }
+    }
+}
 
 if (-not $NoBrowser) {
     $agentConfig = Get-Content (Join-Path $state 'agent\canvas-agent.json') -Raw | ConvertFrom-Json

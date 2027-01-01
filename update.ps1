@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.23.78',
+    [string]$Version = 'v0.24.66',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart,
@@ -94,7 +94,7 @@ if (-not $Destination) {
     $cfgPath = Join-Path $PSScriptRoot 'canvas.config.json'
     if (Test-Path -LiteralPath $cfgPath) {
         try {
-            $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+            $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($cfg.webPort) { $ports = @([int]$cfg.webPort) + $ports | Select-Object -Unique }
         } catch { }
     }
@@ -188,6 +188,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $Destination 'VERSION'))) {
     Write-Bad "$Destination 不像是程序目录（里面没有 VERSION 文件）。"
     exit 1
 }
+if (Test-Path -LiteralPath (Join-Path $Destination '.git')) { throw '此目录为开发工作区，不允许用客户端安装包覆盖。请使用独立安装目录。' }
 Write-Ok "程序目录：$Destination"
 
 $current = (Get-Content -LiteralPath (Join-Path $Destination 'VERSION') -Raw).Trim()
@@ -219,14 +220,10 @@ $repo = 'maluom13/infinite-canvas-studio'
 $asset = "lingjing-canvas-update-$Version.zip"
 $releaseUrl = "https://github.com/$repo/releases/download/$Version/$asset"
 $tagUrl = "https://github.com/$repo/archive/refs/tags/$Version.zip"
-# 标签归档在推完 tag 后立刻存在，优先下载并配合国内镜像 + 极短连接超时，避免在 404/慢线路上白等。
+# 优先使用官方发布附件。客户端版标签归档也是预编译版。
 $urls = @(
-    @{ Url = $tagUrl; Timeout = 35 },
-    @{ Url = "https://gh-proxy.com/$tagUrl"; Timeout = 30 },
-    @{ Url = "https://ghproxy.net/$tagUrl"; Timeout = 30 },
-    @{ Url = "https://ghfast.top/$tagUrl"; Timeout = 25 },
     @{ Url = $releaseUrl; Timeout = 35 },
-    @{ Url = "https://gh-proxy.com/$releaseUrl"; Timeout = 25 }
+    @{ Url = $tagUrl; Timeout = 35 }
 )
 
 $work = Join-Path $env:TEMP ("canvas-update-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -310,7 +307,7 @@ foreach ($item in $urls) {
     try {
         if ($curlExe) {
             $curlArgs = @('-fSL', '--silent', '--connect-timeout', '6', '--max-time', "$($item.Timeout)", '-o', $zip)
-            # 访问国内镜像时不强走代理，访问 github.com 时走探测到的代理
+            # 访问 GitHub 时沿用探测到的代理
             if ($downloadProxy -and $hostName -eq 'github.com') { $curlArgs += @('--proxy', $downloadProxy) }
             $curlArgs += $item.Url
             & $curlExe @curlArgs 2>$null
@@ -338,7 +335,7 @@ foreach ($item in $urls) {
 if (-not $downloaded) {
     Write-Bad '所有下载源都失败。'
     Write-Host ''
-    Write-Host '  这说明这台机器访问不了 GitHub 及其镜像。可以：' -ForegroundColor Gray
+    Write-Host '  这说明这台机器访问不了 GitHub。可以：' -ForegroundColor Gray
     Write-Host '   1) 换网络（手机热点）后重跑本脚本' -ForegroundColor Gray
     Write-Host '   2) 在能上网的电脑下载后，用 U 盘/微信把 ZIP 传过来：' -ForegroundColor Gray
     Write-Host "      https://github.com/$repo/archive/refs/tags/$Version.zip" -ForegroundColor Gray
@@ -386,6 +383,9 @@ if ($newVersion -ne $Version) {
     Write-Bad "包里是 $newVersion，不是要更新的 $Version，已中止。"
     exit 1
 }
+if (Test-Path -LiteralPath (Join-Path $Destination 'client-files.json')) {
+    & (Join-Path $Destination 'tools\verify-client.ps1') -Root $root.FullName
+}
 Write-Ok "包内版本核对一致：$newVersion"
 }
 
@@ -402,7 +402,7 @@ $stateDir = $env:CANVAS_DATA_ROOT
 if (-not $stateDir) {
     $canvasConfig = Join-Path $Destination 'canvas.config.json'
     if (Test-Path -LiteralPath $canvasConfig) {
-        try { $stateDir = (Get-Content -LiteralPath $canvasConfig -Raw | ConvertFrom-Json).stateDir } catch { }
+        try { $stateDir = (Get-Content -LiteralPath $canvasConfig -Raw -Encoding UTF8 | ConvertFrom-Json).stateDir } catch { }
     }
 }
 if (-not $stateDir) {
@@ -435,7 +435,7 @@ $agentPort = 17381
 $canvasConfig = Join-Path $Destination 'canvas.config.json'
 if (Test-Path -LiteralPath $canvasConfig) {
     try {
-        $cfg = Get-Content -LiteralPath $canvasConfig -Raw | ConvertFrom-Json
+        $cfg = Get-Content -LiteralPath $canvasConfig -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($cfg.webPort) { $webPort = [int]$cfg.webPort }
         if ($cfg.agentPort) { $agentPort = [int]$cfg.agentPort }
     } catch { }
@@ -487,6 +487,7 @@ if ($rcCode -lt 8) {
     Write-Ok "已覆盖（robocopy 退出码 $rcCode）"
 } else {
     Write-Bad "覆盖时有文件失败（robocopy 退出码 $rcCode）"
+    exit 1
     Write-Host '  常见原因：文件正被占用。重启电脑后再跑一次通常就好了。' -ForegroundColor Gray
 }
 
@@ -532,7 +533,10 @@ if ((Test-Path -LiteralPath (Join-Path $vendorMuse 'app.py')) -and (Test-Path -L
 # 于是 canvas-agent 的修复永远到不了客户机器上——只有前端（web/local 插件）会生效。
 # 这里用客户机自己的 Node 跑 tsc，不依赖 npm 是否在 PATH 里。
 # ---------------------------------------------------------------------------
-if (-not $skipInstall) {
+if (-not $skipInstall -and (Test-Path -LiteralPath (Join-Path $Destination 'client-files.json'))) {
+    & (Join-Path $Destination 'tools\verify-client.ps1') -Root $Destination -KeepLocalLauncher
+    Write-Ok '预编译客户端已校验，无需重新编译'
+} elseif (-not $skipInstall) {
 Write-Step '重建本地 Agent'
 
 $agentRoot = Join-Path $Destination 'canvas-agent'

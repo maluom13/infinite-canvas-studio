@@ -5,12 +5,9 @@
     [switch]$NoShortcut,
     [switch]$NoStart,
     [switch]$InstallPython,
-    # 把 MuseCanvas 自带的启动器从桌面移走，避免对方点进去买别人的账号。默认执行；
-    # 想保留桌面图标就用 -KeepMuseLauncher。
-    [switch]$KeepMuseLauncher,
-    # 老版本带的 Muse Canvas 会和新版 Muse 通道抢 18610。默认停掉它的后台进程和开机自启
-    # （不卸载、不删数据）；想保留旧版就加这个开关。
-    [switch]$KeepLegacyMuse
+    [switch]$CoreOnly,
+    [switch]$KeepMuseLauncher = $true,
+    [switch]$KeepLegacyMuse = $true
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,6 +62,17 @@ if ($driveLetter -ieq 'C') {
     Add-Result 'pass' '安装位置' "$Destination$(if ($null -ne $freeGB) { "（剩余 $freeGB GB）" })"
 }
 
+$client = Test-Path -LiteralPath (Join-Path $source 'client-files.json')
+if ($client) {
+    if (Test-Path -LiteralPath (Join-Path $Destination '.git')) { throw '这是开发目录，请选择独立的客户端安装目录。' }
+    if (-not $installingInPlace -and (Test-Path -LiteralPath (Join-Path $Destination 'VERSION'))) {
+        throw '此目录已经安装了画布，请在原画布右上角点击版本号更新，避免覆盖现有程序。'
+    }
+    if (-not $installingInPlace -and (Test-Path -LiteralPath $Destination) -and (Get-ChildItem -LiteralPath $Destination -Force -ErrorAction Stop | Select-Object -First 1)) {
+        throw '安装位置已有其他文件，请选择新的空目录。'
+    }
+    & (Join-Path $source 'tools\verify-client.ps1') -Root $source
+}
 if (-not $installingInPlace) {
     Write-Host "    正在复制程序文件到 $Destination ..." -ForegroundColor DarkGray
     New-Item -ItemType Directory -Force $Destination | Out-Null
@@ -74,7 +82,7 @@ if (-not $installingInPlace) {
     if ($excludeDirs.Count) { $robocopyArgs += '/XD'; $robocopyArgs += $excludeDirs }
     if ($excludeFiles.Count) { $robocopyArgs += '/XF'; $robocopyArgs += $excludeFiles }
     & robocopy.exe @robocopyArgs | Out-Null
-    if ($LASTEXITCODE -ge 8) { Add-Result 'fail' '复制程序文件' "robocopy 返回 $LASTEXITCODE，请检查目标目录权限" }
+    if ($LASTEXITCODE -ge 8) { Add-Result 'fail' '复制程序文件' "robocopy 返回 $LASTEXITCODE，请检查目标目录权限"; exit 1 }
     else { Add-Result 'pass' '复制程序文件' '' }
 }
 
@@ -251,7 +259,15 @@ if (-not $legacyMuseFound) {
 # ---------------------------------------------------------------------------
 # 5. 安装依赖
 # ---------------------------------------------------------------------------
-if (-not $SkipDeps) {
+if ($client -and -not $SkipDeps) {
+    Write-Step '安装本地智能体运行依赖（画布和智能体已编译）'
+    Push-Location (Join-Path $Destination 'canvas-agent')
+    try {
+        & $npm ci --omit=dev --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw '智能体运行依赖安装失败，请检查 npm 网络设置后在原目录重新运行 install.cmd。' }
+        Add-Result 'pass' '预编译客户端和智能体运行依赖' ''
+    } finally { Pop-Location }
+} elseif (-not $SkipDeps) {
     Write-Step '安装依赖（首次需要几分钟，请勿关闭窗口）'
 
     Push-Location (Join-Path $Destination 'web')
@@ -386,7 +402,9 @@ $doubaoVenv = Join-Path $effectiveData 'publisher\venv'
 $doubaoPython = Join-Path $doubaoVenv 'Scripts\python.exe'
 $doubaoReady = $false
 
-if ((Test-Path -LiteralPath $doubaoPython) -and ((Invoke-Quiet $doubaoPython @('-c', 'import playwright')) -eq 0)) {
+if ($CoreOnly) {
+    Add-Result 'untested' '豆包通道' '仅安装画布与智能体'
+} elseif ((Test-Path -LiteralPath $doubaoPython) -and ((Invoke-Quiet $doubaoPython @('-c', 'import playwright')) -eq 0)) {
     $doubaoReady = $true
     Add-Result 'pass' '豆包通道' "已就绪（$doubaoPython）"
 } elseif ($SkipDeps) {
@@ -494,7 +512,9 @@ $musePython = Join-Path $museVenv 'Scripts\python.exe'
 $museVendor = Join-Path $PSScriptRoot 'vendor\muse2api'
 
 # 已经部署过就沿用，绝不覆盖 .env 和 data（那里有客户的账号会话）
-if (Test-Path -LiteralPath $musePython) {
+if ($CoreOnly) {
+    Add-Result 'untested' 'Muse 通道' '仅安装画布与智能体'
+} elseif (Test-Path -LiteralPath $musePython) {
     Add-Result 'pass' 'Muse 通道' "已就绪（$museHome）"
 } elseif (-not (Test-Path -LiteralPath (Join-Path $museVendor 'app.py'))) {
     Add-Result 'warn' 'Muse 通道' '安装包里没带 Muse2API 源码，跳过这一项。豆包通道不受影响'
@@ -625,7 +645,6 @@ if (Test-Path -LiteralPath $museVenvFinal) {
 # ---------------------------------------------------------------------------
 # 8. 快捷方式
 # ---------------------------------------------------------------------------
-$museLauncherRenamed = $false
 if (-not $NoShortcut) {
     Write-Step '创建桌面快捷方式'
     try {
@@ -660,55 +679,6 @@ if (-not $NoShortcut) {
 
         Add-Result 'pass' '桌面快捷方式' '「无限画布」与「无限画布 - 停止」'
 
-        # 桌面上 MuseCanvas 自带的启动器点进去是「别人的画布」，首页就在卖 Muse 账号，
-        # 会把本该找本程序的客户引走。仅改名没用——名字里带 MuseCanvas 照样有人点。
-        # 默认把这类启动器移出桌面、收进程序目录下的「不常用工具」文件夹；
-        # 这是移动不是删除，随时能拿回来。浏览器 PWA 快捷方式（Muse.lnk）不动。
-        $moved = 0
-        $park = Join-Path $Destination '不常用工具'
-        $desktops = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory')) | Where-Object { $_ }
-        if (-not $KeepMuseLauncher) {
-            foreach ($desk in $desktops) {
-                foreach ($item in Get-ChildItem -LiteralPath $desk -Filter '*.lnk' -ErrorAction SilentlyContinue) {
-                    if ($item.Name -like '无限画布*') { continue }
-                    try {
-                        $shortcut = $shell.CreateShortcut($item.FullName)
-                        $signature = "$($shortcut.TargetPath) $($shortcut.Arguments)"
-                        if ($signature -notmatch 'MuseCanvas-Launcher\.ps1|Manage\.ps1|MuseCanvas\.exe|MuseCanvas\.bat') { continue }
-                        if ($shortcut.TargetPath -match 'chrome|msedge|firefox') { continue }
-                        New-Item -ItemType Directory -Path $park -Force | Out-Null
-                        $target = Join-Path $park $item.Name
-                        if (Test-Path -LiteralPath $target) { $target = Join-Path $park ("{0}_{1}.lnk" -f [IO.Path]::GetFileNameWithoutExtension($item.Name), [guid]::NewGuid().ToString('N').Substring(0,6)) }
-                        Move-Item -LiteralPath $item.FullName -Destination $target -ErrorAction Stop
-                        $moved++
-                    } catch { }
-                }
-            }
-            if ($moved -gt 0) {
-                $museLauncherRenamed = $true
-                Add-Result 'pass' '已移走别人的画布入口' "桌面上的 MuseCanvas 启动器（$moved 个）已移到「$park」，没有删除，随时可移回。客户只会看到本程序的「无限画布」。"
-            }
-        } else {
-            # 用户明确要保留：至少改成醒目的警告名
-            $renamed = 0
-            $newName = '【别点·别人的画布】MuseCanvas 启动器.lnk'
-            foreach ($desk in $desktops) {
-                foreach ($item in Get-ChildItem -LiteralPath $desk -Filter '*.lnk' -ErrorAction SilentlyContinue) {
-                    if ($item.Name -like '无限画布*') { continue }
-                    try {
-                        $shortcut = $shell.CreateShortcut($item.FullName)
-                        $signature = "$($shortcut.TargetPath) $($shortcut.Arguments)"
-                        if ($signature -notmatch 'MuseCanvas-Launcher\.ps1|Manage\.ps1|MuseCanvas\.exe|MuseCanvas\.bat') { continue }
-                        if ($shortcut.TargetPath -match 'chrome|msedge|firefox') { continue }
-                        if ($item.Name -ne $newName) { Rename-Item -LiteralPath $item.FullName -NewName $newName -ErrorAction Stop; $renamed++ }
-                    } catch { }
-                }
-            }
-            if ($renamed -gt 0) {
-                $museLauncherRenamed = $true
-                Add-Result 'pass' 'MuseCanvas 启动器已标记' '已改名为「【别点·别人的画布】」，避免客户点错。'
-            }
-        }
     } catch {
         Add-Result 'warn' '桌面快捷方式' "创建失败：$($_.Exception.Message)。可直接运行 Start-InfiniteCanvas.ps1"
     }
@@ -720,7 +690,10 @@ if (-not $NoShortcut) {
 if (-not $NoStart) {
     Write-Step '启动'
     try {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Destination 'Start-InfiniteCanvas.ps1') | Out-Null
+        $startParams = @()
+        if ($CoreOnly) { $startParams += '-CoreOnly' }
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Destination 'Start-InfiniteCanvas.ps1') @startParams
+        if ($LASTEXITCODE -ne 0) { throw '启动失败，请检查程序目录及日志。' }
         Add-Result 'pass' '启动' '画布应已在浏览器中打开'
     } catch {
         Add-Result 'fail' '启动' $_.Exception.Message
@@ -754,21 +727,9 @@ if ($legacyMuseFound) {
     Write-Host '     新版已经不用它了，它的后台进程和开机自启已停用（文件和数据没动）' -ForegroundColor Gray
 }
 Write-Host '   - 本程序的画布是 localhost:3010，桌面「无限画布」快捷方式打开的就是它，会自动接好 Agent' -ForegroundColor Gray
-if ($museLauncherRenamed) {
-    if ($KeepMuseLauncher) {
-        Write-Host '   - MuseCanvas 启动器已改名为「【别点·别人的画布】」，提醒客户不要点' -ForegroundColor Gray
-    } else {
-        Write-Host "   - 桌面上的 MuseCanvas 启动器已移到「$park」，没有删除；客户不会误点进别人的画布买账号" -ForegroundColor Gray
-    }
-}
 if ($legacyMuseFound) {
     Write-Host '   - 旧版 MuseCanvas 的后台已经停用，它的画布数据与本程序互不相通：在 3000 里看不到你在 3010 做的图' -ForegroundColor Gray
 }
-
-Write-Host ''
-Write-Host '  桌面乱了怎么办' -ForegroundColor Gray
-Write-Host "   - 双击程序目录里的「整理桌面.cmd」：把别的画布软件的快捷方式收进备份文件夹（移动，不删除），" -ForegroundColor Gray
-Write-Host '     同时把「无限画布」的图标刷成品牌图标。想放回来就双击「恢复桌面图标.cmd」' -ForegroundColor Gray
 
 Write-Host ''
 Write-Host '------------------------------------------------------------' -ForegroundColor DarkGray
