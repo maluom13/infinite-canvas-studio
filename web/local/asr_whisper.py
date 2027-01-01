@@ -122,13 +122,17 @@ def main() -> None:
         print(json.dumps(transcribe_mixed(model, audio, regions, allowed.split(",") if allowed else None), ensure_ascii=False))
         return
 
+    # 仅智能体话筒提供画布术语作识别上下文，保留实际口述内容，不做谐音替换。
+    prompt = "以下是普通话的句子，请用简体中文输出。"
+    if "--microphone" in sys.argv[4:]:
+        prompt = "画布、节点、连线、分镜、第几镜、首帧、尾帧、镜头、场景、角色、运镜、横屏、竖屏、视频、旁白、配音、字幕、豆包。"
     result = model.transcribe(
         wav_path,
         language="zh",
         task="transcribe",
         fp16=(device == "cuda"),
         # 不加这句中文会输出繁体；关掉 condition_on_previous_text 能显著减少重复刷屏，也更快
-        initial_prompt="以下是普通话的句子，请用简体中文输出。",
+        initial_prompt=prompt,
         condition_on_previous_text=False,
         verbose=None,
     )
