@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Destination = '',
-    [string]$Version = 'v0.24.71',
+    [string]$Version = 'v0.24.75',
     [string]$FromZip = '',
     [switch]$Force,
     [switch]$NoStart,
@@ -536,6 +536,25 @@ if ((Test-Path -LiteralPath (Join-Path $vendorMuse 'app.py')) -and (Test-Path -L
 if (-not $skipInstall -and (Test-Path -LiteralPath (Join-Path $Destination 'client-files.json'))) {
     & (Join-Path $Destination 'tools\verify-client.ps1') -Root $Destination -KeepLocalLauncher
     Write-Ok '预编译客户端已校验，无需重新编译'
+    # 正常更新由新版服务在启动时异步完成。显式不启动时在这里处理，避免遗漏。
+    if ($NoStart) {
+        Write-Step '检查豆包组件（缺少运行环境时会尝试安装 Python 3.12）'
+        $data = $stateDir
+        $configPath = Join-Path $Destination 'canvas.config.json'
+        if (Test-Path -LiteralPath $configPath) {
+            try {
+                $configuredState = (Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json).stateDir
+                if ($configuredState) { $data = $configuredState }
+            } catch { }
+        }
+        try {
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Destination 'tools\setup-doubao.ps1') -State $data -Automatic -InstallPython
+            if ($LASTEXITCODE -eq 0) { Write-Ok '豆包驱动检查通过' }
+            else { Write-Warn2 '豆包组件尚未就绪，请检查网络和系统权限。下次正常启动画布时会自动检查。' }
+        } catch { Write-Warn2 '无法启动豆包组件检查。下次正常启动画布时会自动检查。' }
+    } else {
+        Write-Ok '新版画布启动后会在后台自动检查豆包组件，缺少运行环境时会尝试安装 Python 3.12。'
+    }
 } elseif (-not $skipInstall) {
 Write-Step '重建本地 Agent'
 

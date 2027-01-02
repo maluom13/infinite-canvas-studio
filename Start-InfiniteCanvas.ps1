@@ -1,4 +1,4 @@
-﻿param([switch]$NoBrowser, [switch]$KeepLegacyMuse = $true, [switch]$CoreOnly)
+﻿param([switch]$NoBrowser, [switch]$KeepLegacyMuse = $true, [switch]$CoreOnly, [switch]$SkipDoubaoSetup)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -299,7 +299,11 @@ if (-not (Test-Endpoint "http://127.0.0.1:$agentPort/health")) {
     }
 }
 if (-not (Test-Endpoint "http://127.0.0.1:$webPort")) {
-    if ($client) { Start-CanvasClientService web } else {
+    if ($client) {
+        # 从旧版本升级时，执行的是旧更新器。由新版服务在监听成功后后台补齐依赖。
+        $env:CANVAS_PREPARE_DOUBAO = if (!$CoreOnly -and !$SkipDoubaoSetup) { '1' } else { '0' }
+        Start-CanvasClientService web
+    } else {
     # 兜底自检：部分新装机器因 npm 漏装 optionalDependencies 原生包，Vite 会报
     # Cannot find module '../lightningcss.win32-x64-msvc.node'。启动前检查一次，缺失则自动补装。
     $webDir = Join-Path $root 'web'

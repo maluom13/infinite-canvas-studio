@@ -375,16 +375,14 @@ if ($DataDirectory) {
 # ---------------------------------------------------------------------------
 # 7. 豆包通道（可选兜底：没有 MuseCanvas 也能出图/出视频）
 # ---------------------------------------------------------------------------
-Write-Step '准备豆包通道（没有 MuseCanvas 时靠它兜底）'
+Write-Step '检查豆包登录、配音和生成组件'
 
 # 数据目录的规则要和 Start 脚本一致，否则这里装好了运行时也找不到
-$effectiveData = $DataDirectory
-if (-not $effectiveData) {
-    try {
-        $cfgNow = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($cfgNow.stateDir) { $effectiveData = $cfgNow.stateDir }
-    } catch { }
-}
+$effectiveData = $env:CANVAS_DATA_ROOT
+try {
+    $cfgNow = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($cfgNow.stateDir) { $effectiveData = $cfgNow.stateDir }
+} catch { }
 if (-not $effectiveData) {
     $legacyData = 'D:\CodexData\.codex\infinite-canvas'
     if (Test-Path -LiteralPath $legacyData) { $effectiveData = $legacyData }
@@ -398,107 +396,47 @@ function Invoke-Quiet {
     try { & $Exe @Arguments *> $null; return $LASTEXITCODE } catch { return 1 } finally { $ErrorActionPreference = $prev }
 }
 
-$doubaoVenv = Join-Path $effectiveData 'publisher\venv'
-$doubaoPython = Join-Path $doubaoVenv 'Scripts\python.exe'
 $doubaoReady = $false
-
-if ($CoreOnly) {
-    Add-Result 'untested' '豆包通道' '仅安装画布与智能体'
-} elseif ((Test-Path -LiteralPath $doubaoPython) -and ((Invoke-Quiet $doubaoPython @('-c', 'import playwright')) -eq 0)) {
-    $doubaoReady = $true
-    Add-Result 'pass' '豆包通道' "已就绪（$doubaoPython）"
-} elseif ($SkipDeps) {
-    Add-Result 'warn' '豆包通道' '已按参数跳过依赖安装。没有 MuseCanvas 时无法用它兜底，去掉 -SkipDeps 重跑一次即可'
+$basePython = $null
+if ($CoreOnly -or $SkipDeps) {
+    Add-Result 'untested' '豆包通道' '已按参数跳过可选依赖。'
 } else {
-    # 找一个真实的 Python 3 作为虚拟环境的基础解释器（跳过应用商店的占位 exe）
-    $basePython = $null
-    $pyCommand = Get-Command py.exe -ErrorAction SilentlyContinue
-    if ($pyCommand) {
-        $prev = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try {
-            # 不能用 py -3：它只看「默认版本」，而默认版本的注册路径可能已经失效
-            # （常见于装过又卸载的 WPS / AI 工具，留下一个指向不存在目录的 Python）。
-            # py -0p 会列出所有已注册版本的真实路径，逐个验证是否存在，取最新的可用的。
-            $listed = & $pyCommand.Source -0p 2>$null
-            if ($LASTEXITCODE -eq 0 -and $listed) {
-                $paths = foreach ($line in $listed) {
-                    $match = [regex]::Match("$line", '([A-Za-z]:\\[^\r\n]*?python\.exe)')
-                    if ($match.Success) { $match.Groups[1].Value.Trim() }
-                }
-                $basePython = $paths | Where-Object { (Test-Path -LiteralPath $_) -and ($_ -notlike '*WindowsApps*') } | Select-Object -First 1
-            }
-            if (-not $basePython) {
-                $candidate = (& $pyCommand.Source -3 -c 'import sys;print(sys.executable)' 2>$null | Select-Object -First 1)
-                if ($LASTEXITCODE -eq 0 -and $candidate -and "$candidate".Trim() -notlike '*WindowsApps*') { $basePython = "$candidate".Trim() }
-            }
-        } catch { } finally { $ErrorActionPreference = $prev }
+    $setup = Join-Path $Destination 'tools\setup-doubao.ps1'
+    $setupArgs = @('-State', $effectiveData, '-Automatic', '-InitialInstall')
+    if ($InstallPython -or ($client -and !$PSBoundParameters.ContainsKey('InstallPython'))) {
+        $setupArgs += '-InstallPython'
+        Write-Host '    如缺少运行环境，将尝试通过系统包管理器安装 Python 3.12。' -ForegroundColor Gray
     }
-    if (-not $basePython) {
-        $basePython = @(
-            (Get-Command python.exe -ErrorAction SilentlyContinue).Source,
-            (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\python.exe'),
-            (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'),
-            (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'),
-            (Join-Path $env:ProgramFiles 'Python313\python.exe'),
-            (Join-Path $env:ProgramFiles 'Python312\python.exe')
-        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) -and ($_ -notlike '*WindowsApps*') } | Select-Object -First 1
-    }
-
-    if (-not $basePython -and $InstallPython) {
-        $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
-        if ($winget) {
-            Write-Host '    正在通过 winget 安装 Python 3.12 ...' -ForegroundColor DarkGray
-            [void](Invoke-Quiet $winget.Source @('install', '-e', '--id', 'Python.Python.3.12', '--silent', '--accept-package-agreements', '--accept-source-agreements'))
-            $basePython = @(
-                (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'),
-                (Join-Path $env:ProgramFiles 'Python312\python.exe')
-            ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-            if (-not $basePython) { Add-Result 'warn' 'Python' 'winget 装完仍找不到 python.exe，重开一个终端再运行本脚本通常就好了' }
-        } else {
-            Add-Result 'warn' 'Python' '本机没有 winget，无法自动装。请从 https://www.python.org/downloads/ 装 3.10 以上（勾选 Add python.exe to PATH）'
-        }
-    }
-
-    if (-not $basePython) {
-        $stub = $false
-        $pythonCommand = Get-Command python.exe -ErrorAction SilentlyContinue
-        if ($pythonCommand -and $pythonCommand.Source -like '*WindowsApps*') { $stub = $true }
-        $reason = if ($stub) { '检测到的 python.exe 是应用商店占位程序，不是真正的 Python。' } else { '本机没有可用的 Python 3。' }
-        Add-Result 'warn' '豆包通道' ($reason + '没有 MuseCanvas 时需要它才能兜底出图：装好 Python 3.10+ 后重跑本脚本，或直接加 -InstallPython 让它自动装')
-    } else {
-        if (-not (Test-Path -LiteralPath $doubaoPython)) {
-            Write-Host "    正在创建 Python 虚拟环境（$doubaoVenv）..." -ForegroundColor DarkGray
-            [void](Invoke-Quiet $basePython @('-m', 'venv', $doubaoVenv))
-        }
-        if (-not (Test-Path -LiteralPath $doubaoPython)) {
-            Add-Result 'warn' '豆包通道' "虚拟环境创建失败：$doubaoVenv（基础 Python：$basePython）"
-        } else {
-            Write-Host '    正在安装 playwright（只装 Python 包，不下载浏览器）...' -ForegroundColor DarkGray
-            $pipCode = Invoke-Quiet $doubaoPython @('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', 'playwright')
-            if ($pipCode -ne 0) {
-                # 直连 PyPI 慢或不通时换国内镜像，只影响安装，不改任何系统设置
-                [void](Invoke-Quiet $doubaoPython @('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', 'playwright', '-i', 'https://pypi.tuna.tsinghua.edu.cn/simple'))
-            }
-            if ((Invoke-Quiet $doubaoPython @('-c', 'import playwright')) -eq 0) {
-                $doubaoReady = $true
-                Add-Result 'pass' '豆包通道' "已准备好（$doubaoPython）。它驱动系统已装的 Chrome/Edge，不额外下载浏览器"
-            } else {
-                Add-Result 'warn' '豆包通道' 'playwright 安装失败（多半是网络）。没有 MuseCanvas 时无法兜底出图，可稍后重跑本脚本'
-            }
-        }
-    }
-}
-
-# 路径写进配置：以后换 Python 或换机器，以这里为准
-if ($doubaoReady) {
     try {
-        $cfgObj = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($cfgObj.doubaoPython -ne $doubaoPython) {
-            $cfgObj | Add-Member -NotePropertyName doubaoPython -NotePropertyValue $doubaoPython -Force
-            [System.IO.File]::WriteAllText($configPath, ($cfgObj | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $setup @setupArgs
+        $setupCode = $LASTEXITCODE
+        if ($setupCode -eq 0) {
+            $record = Get-Content -LiteralPath (Join-Path $effectiveData 'logs\doubao-ready.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($record.version -ne $productVersion -or !(Test-Path -LiteralPath $record.python -PathType Leaf)) { throw '运行环境记录无效' }
+            $doubaoReady = $true
+            Add-Result 'pass' '豆包通道' '浏览器驱动已通过启动检查。进入「配置 → 豆包」即可登录。'
+            # 只将已验证的基础解释器供后续 Muse 部署使用，不把账号或临时路径写进用户配置。
+            foreach ($known in @('publisher\venv\Scripts\python.exe', 'venvs\doubao\Scripts\python.exe')) {
+                $exe = Join-Path $effectiveData $known
+                if ($exe -ne $record.python) { continue }
+                $base = & $exe -I -B -c 'import sys,base64;print(base64.b64encode(sys._base_executable.encode()).decode())' 2>$null
+                if ($LASTEXITCODE -eq 0 -and $base) { $basePython = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($base)) }
+                break
+            }
+        } else {
+            $reason = switch ($setupCode) {
+                2 { '未找到可用的 Python，请检查系统包管理器或安装 Python 3.12。' }
+                3 { '请检查数据盘空间和目录写入权限。' }
+                4 { '组件下载失败，请检查网络。' }
+                5 { '浏览器驱动启动失败，请检查系统权限。' }
+                6 { '其他画布进程正在准备组件。' }
+                default { '请检查系统权限和网络。' }
+            }
+            Add-Result 'warn' '豆包通道' $reason
         }
-    } catch { }
+    } catch {
+        if (!$doubaoReady) { Add-Result 'warn' '豆包通道' '未能确认组件状态，请检查安装文件和本机数据目录权限。' }
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -690,7 +628,8 @@ if (-not $NoShortcut) {
 if (-not $NoStart) {
     Write-Step '启动'
     try {
-        $startParams = @()
+        # 安装阶段已处理，或用户明确要求跳过依赖；本次启动不重复安装。
+        $startParams = @('-SkipDoubaoSetup')
         if ($CoreOnly) { $startParams += '-CoreOnly' }
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Destination 'Start-InfiniteCanvas.ps1') @startParams
         if ($LASTEXITCODE -ne 0) { throw '启动失败，请检查程序目录及日志。' }
@@ -734,14 +673,9 @@ if ($legacyMuseFound) {
 Write-Host ''
 Write-Host '------------------------------------------------------------' -ForegroundColor DarkGray
 if ($doubaoReady) {
-    Write-Host '豆包通道已就绪，装完就能出图出视频' -ForegroundColor Green
-    Write-Host '在画布顶部把生成通道切到豆包，登录你的豆包账号即可（不需要再装别的软件）。' -ForegroundColor Gray
-    Write-Host '豆包的限制要知道：图片带水印、视频固定 10 秒 720p、不支持参考图，人机验证需你本人点。' -ForegroundColor Gray
-} else {
-    Write-Host '豆包通道还没准备好，现在出不了图' -ForegroundColor Yellow
-    Write-Host '先确认豆包通道：装 Python 3.10+ 后重跑本脚本（缺 Python 可加 -InstallPython），' -ForegroundColor Gray
-    Write-Host '然后在画布顶部把生成通道切到豆包、登录你的豆包账号，就能出图出视频。' -ForegroundColor Gray
-    Write-Host '豆包的限制：图片带水印、视频固定 10 秒 720p、不支持参考图，人机验证要本人点。' -ForegroundColor Gray
+    Write-Host '豆包组件已就绪。打开「配置 → 豆包」点击「登录豆包」，由本人完成登录。' -ForegroundColor Green
+} elseif (!$CoreOnly -and !$SkipDeps) {
+    Write-Host '豆包组件未就绪，不影响其他功能。可根据上方提示处理后重新启动画布，或在「配置 → 豆包」中修复。' -ForegroundColor Yellow
 }
 Write-Host ''
 Write-Host '需要无水印、参考图一致性、更长的视频？用随包带的 Muse 通道：' -ForegroundColor Gray
