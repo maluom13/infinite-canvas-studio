@@ -4,13 +4,13 @@
 
 ## 已有旧版
 
-先检查已有画布和桌面快捷方式。已有 v0.24.71 或更高版本时，直接启动并验证，无需重复安装。使用 v0.24.65 至 v0.24.70 时，等生成、发布和导出任务结束，在原画布右上角点击版本号，检查更新并选择「立即更新」。沿用原安装目录、用户数据目录、浏览器资料和端口。不要下载另外一份覆盖运行中程序，不要修改开发工作区。在未确认环境时避免多装。更新后如需重新打开，请使用原来的「无限画布」快捷方式。
+先检查已有画布和桌面快捷方式。已有 v0.24.74 或更高版本时，直接启动并验证，无需重复安装。使用 v0.24.65 至 v0.24.73 时，等生成、发布和导出任务结束，在原画布右上角点击版本号，检查更新并选择「立即更新」。沿用原安装目录、用户数据目录、浏览器资料和端口。不要下载另外一份覆盖运行中程序，不要修改开发工作区。在未确认环境时避免多装。更新后如需重新打开，请使用原来的「无限画布」快捷方式。
 
 ## 全新安装
 
 1. 检查是否有 Node.js 及 npm、Chrome 或 Edge。建议使用 Node.js 22 或 24 LTS。缺少依赖时可通过官方渠道或 Windows 包管理器安装，尊重系统权限提示。可选媒体功能使用 Python 3.11 或 3.12。登录、扫码和验证码均由使用者本人操作。
-2. 只使用仓库 maluom13/infinite-canvas-studio 的正式发行版。先读 https://api.github.com/repos/maluom13/infinite-canvas-studio/releases/tags/v0.24.71 ，下载其中名为 lingjing-canvas-install-v0.24.71.zip 的附件，核对该附件的 digest（SHA-256）。校验失败必须停止，不能用旧版本替代。
-3. 将核验过的压缩包解压到本机新的临时目录，进入含 VERSION 的目录，确认版本为 v0.24.71。优先选 D 盘下空的 LingJingCanvas 目录，其次是 E 盘，只有系统盘时可用用户目录。不要覆盖已有文件。示例命令如下。
+2. 只使用仓库 maluom13/infinite-canvas-studio 的正式发行版。先读 https://api.github.com/repos/maluom13/infinite-canvas-studio/releases/tags/v0.24.74 ，下载其中名为 lingjing-canvas-install-v0.24.74.zip 的附件，核对该附件的 digest（SHA-256）。校验失败必须停止，不能用旧版本替代。
+3. 将核验过的压缩包解压到本机新的临时目录，进入含 VERSION 的目录，确认版本为 v0.24.74。优先选 D 盘下空的 LingJingCanvas 目录，其次是 E 盘，只有系统盘时可用用户目录。不要覆盖已有文件。示例命令如下。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\install.ps1" -Destination "D:\LingJingCanvas"
@@ -18,6 +18,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\install.ps1" -Destina
 
 4. 等安装程序完成。程序会创建桌面快捷方式并打开画布。不要替用户登录、读取密钥或发送生成请求。Python、媒体通道等可选组件失败时单独说明，不能把未测试的功能报为成功。
 5. 根据安装目录的 canvas.config.json 中 webPort 和 agentPort 确认运行状态。默认打开 http://127.0.0.1:3010/canvas ，在 /update/status 中核对 bootVersion、version 和 projectRoot，默认 http://127.0.0.1:17381/health 应返回 ok。确认画布界面能够打开。最后告诉用户安装位置、版本、桌面入口及需要本人登录的内容。
+
+## 豆包登录
+
+若点击「登录豆包」没有窗口，先核对画布已更新并重启。在「配置与用户偏好」里找到豆包，点击「修复豆包组件」。配音窗口提示组件缺失时也有修复入口。确认后会联网配置独立环境，若缺少 Python，会尝试用系统包管理器安装 Python 3.12。安装失败时按界面提示检查网络、磁盘或系统权限。若提示缺少浏览器，请安装或配置 Chrome 或 Edge。
+
+完成后点击「登录豆包」，由本人在弹出的窗口登录。修复组件本身不会登录，不需要向他人提供验证码。
 
 ## 更新与恢复
 
